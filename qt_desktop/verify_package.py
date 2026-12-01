@@ -22,7 +22,8 @@ def verify(application, output):
         application.processEvents()
         assert not window.content.bank_ready() and window.api.client is None
         assert len(window.book.items) >= 60 and window.papers.download.isEnabled()
-        assert window.content.manifest["bank"]["seed/cet6.db"]["packed"] == 23895962
+        assert 20 * 1024**2 <= window.content.bank_download_bytes() <= 26 * 1024**2
+        assert all(item["id"] > 0 for item in window.content.manifest["archives"].values())
         assert not any(path.suffix.lower() in {".db", ".mp3", ".m4a"} for path in ASSETS.rglob("*"))
         assert window.grab().save(str(output / "installed-home.png"))
         window.go("words")

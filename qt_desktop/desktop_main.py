@@ -65,7 +65,8 @@ class Papers(QWidget):
 
         self.gate, gate_body = box("Card", 21, 8)
         gate_body.addWidget(label("下载真题资料", "Heading"))
-        self.gate_caption = label("首次做题需要获取题库和导入报告，下载量约 23 MiB。", "Muted")
+        download_mib = self.window.content.bank_download_bytes() / (1024 * 1024)
+        self.gate_caption = label(f"首次做题从私有素材仓库下载题库，约 {download_mib:.0f} MiB。", "Muted")
         gate_body.addWidget(self.gate_caption)
         self.progress = QProgressBar()
         self.progress.setAccessibleName("题库下载进度")
