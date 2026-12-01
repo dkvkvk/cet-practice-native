@@ -129,7 +129,7 @@ def main():
         from PySide6.QtTest import QTest
         QTest.qWait(350)
     write_json(report / "flow-check.json", {"windows_qt": True, "cued_audio": True, "offline_words": True,
-        "selective_audio": True, "private_release_images": True, "grading": True, "notes_favorites": True,
+        "selective_audio": True, "public_release_images": True, "grading": True, "notes_favorites": True,
         "annotations": True, "backup": True})
     print("Windows Qt flows passed.")
 

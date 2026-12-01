@@ -7,18 +7,17 @@ from pathlib import Path, PurePosixPath
 import shutil
 import ssl
 import struct
-import subprocess
 import sys
 import threading
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import quote
 import urllib.request
 from uuid import uuid4
 import zlib
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
-ASSET_API = "https://api.github.com/repos/dkvkvk/cet-practice-native/releases/assets/"
+CONTENT_RELEASE = "https://github.com/dkvkvk/cet-practice-native/releases/download/cet-content-v1.5.0/"
 EXAMS = {"cet4": "大学英语四级", "cet6": "大学英语六级", "kaoyan": "考研英语"}
 SECTION_NAMES = {
     "listening": "听力", "cloze": "选词填空", "matching": "段落匹配",
@@ -78,28 +77,6 @@ class Cancelled(Exception):
     pass
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def github_token():
-    token = os.environ.get("CET_QT_GITHUB_TOKEN")
-    if token:
-        return token
-    cli = shutil.which("gh")
-    if cli:
-        try:
-            session = subprocess.run([cli, "auth", "token", "--hostname", "github.com"], capture_output=True,
-                                     text=True, timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                                     env={**os.environ, "GH_PROMPT_DISABLED": "1"})
-            if session.returncode == 0 and session.stdout.strip():
-                return session.stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    raise RuntimeError("资料在私有仓库。请安装 GitHub CLI，并用有仓库权限的账号运行 gh auth login，然后重试。")
-
-
 class Content:
     def __init__(self, profile):
         self.profile = profile
@@ -108,7 +85,6 @@ class Content:
         self.database = self.data / "cet6.db"
         self.manifest = read_json(ASSETS / "content-index.json", {"bank": {}, "audio": {}})
         self._guard = threading.Lock()
-        self._signed_urls = {}
 
     def bank_download_bytes(self):
         return sum(self.manifest["bank"].get(key, {}).get("packed", 0)
@@ -158,58 +134,20 @@ class Content:
         stop = start + count - 1
         if not 0 <= start <= stop < total:
             raise ValueError("内容索引超出发布包边界")
-        headers = {
-            "Range": f"bytes={start}-{stop}", "User-Agent": "CETPracticeDesktop/2.0.1",
+        filename = quote(archive["name"], safe="")
+        request = urllib.request.Request(CONTENT_RELEASE + filename + f"?cet_range={start}", headers={
+            "Range": f"bytes={start}-{stop}", "User-Agent": "CETPracticeDesktop/2.0.2",
             "Accept-Encoding": "identity",
-        }
-        opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
-        url = self._signed_urls.get(collection)
-        if url:
-            try:
-                connection = self._open_asset(opener, url, start, headers)
-            except HTTPError as error:
-                error.close()
-                if error.code not in {401, 403, 404}:
-                    raise RuntimeError(f"GitHub 素材下载失败（{error.code}）。") from None
-                self._signed_urls.pop(collection, None)
-                url = None
-        if not url:
-            connection = self._open_private_archive(opener, collection, archive["id"], start, headers)
+        })
+        try:
+            connection = urllib.request.urlopen(request, timeout=25, context=ssl.create_default_context())
+        except HTTPError as error:
+            error.close()
+            raise RuntimeError(f"GitHub 素材下载失败（{error.code}）。") from None
         if (connection.status != 206 or connection.headers.get("Content-Range") != f"bytes {start}-{stop}/{total}"
                 or connection.headers.get("Content-Length") not in {None, str(count)}):
             connection.close()
             raise RuntimeError("GitHub 暂未返回所需的资料片段，请稍后重试。")
-        return connection
-
-    @staticmethod
-    def _open_asset(opener, url, start, headers):
-        # Include the offset in the CDN URL so each range has its own cache key.
-        separator = "&" if "?" in url else "?"
-        return opener.open(urllib.request.Request(f"{url}{separator}cet_range={start}", headers=headers), timeout=25)
-
-    def _open_private_archive(self, opener, collection, asset_id, start, headers):
-        request = urllib.request.Request(ASSET_API + str(asset_id), headers={**headers,
-            "Accept": "application/octet-stream", "Authorization": "Bearer " + github_token(),
-            "X-GitHub-Api-Version": "2022-11-28",
-        })
-        try:
-            return opener.open(request, timeout=25)
-        except HTTPError as error:
-            error.close()
-            if error.code != 302:
-                if error.code in {401, 403, 404}:
-                    raise RuntimeError("无法访问私有素材仓库。请确认 GitHub CLI 已登录且账号有仓库权限。") from None
-                raise RuntimeError(f"GitHub 素材下载失败（{error.code}）。") from None
-            url = error.headers.get("Location", "")
-        address = urlsplit(url)
-        if address.scheme != "https" or address.netloc not in {"release-assets.githubusercontent.com", "objects.githubusercontent.com"}:
-            raise RuntimeError("GitHub 素材下载地址无效。")
-        try:
-            connection = self._open_asset(opener, url, start, headers)
-        except HTTPError as error:
-            error.close()
-            raise RuntimeError(f"GitHub 素材下载失败（{error.code}）。") from None
-        self._signed_urls[collection] = url
         return connection
 
     def _download(self, collection, asset, target, progress, stop):

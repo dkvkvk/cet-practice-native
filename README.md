@@ -1,22 +1,33 @@
-# 英语研习室 · CET Practice 桌面版
+# 英语研习室 · CET Practice
 
-在私有仓库的 GitHub Actions 下载 CET-Practice-Windows-x64-Setup，解压下载的文件并双击 CET-Practice-Setup-2.0.0-win-x64.exe。安装后从开始菜单打开「英语研习室」。
+## Windows 原生安装版
 
-## 学习流程
+在 [本仓库的 Releases](https://github.com/dkvkvk/cet-practice-native/releases/latest) 下载 Windows x64 安装程序。原生桌面版支持真题、听力专项、错题复习和离线词卡，题库与录音按需下载。详见 [桌面版使用说明](qt_desktop/README.md)。
 
-- 试卷库支持英语四级、六级和考研英语。可按年份、卷别、练习进度或关键字找真题。
-- 首次做题点「下载题库」。应用从作者的公开发布包读取数据库和题库报告所需的片段，传输约 23 MiB。安装包已带 Python 和 Qt 功能组件。
-- 整卷和听力专项可保存续做。听力在首次播放时下载当套录音，可调倍速、音量和跳到篇目。题库和录音缓存后可离线使用。
-- 试卷内有原文、参考译文、解析与句子精讲。可标注、收藏、写笔记，也能手动纠正题干或参考答案。
-- 复习空间提供答题历史、按题型重做错题、收藏与标记导出。学习记录与词卡可以一起备份，也支持旧版学习记录 JSON。
-- 词卡可直接使用。支持添加和管理词汇、导入 TXT、TSV、CSV 和兼容 JSON、使用 Windows 已安装的英文语音朗读。
+## 原项目便携版
 
-手动选择的原卷 PDF 可在系统 PDF 阅读器打开。考研题图按需从作者发布包读取。听力和真题的原始权利归相应权利人。
+Windows / macOS 本地英语练习工具，支持四六级与考研英语。
 
-## 存储和构建
+六级覆盖到最新2026年6月，共 76 套；
 
-学习记录和下载资料默认在 %LOCALAPPDATA%\CETPracticeQt。Windows 安装程序可卸载应用，用户数据目录独立。
+四级从2020年覆盖到最新2026年6月，共 46 套；
 
-GitHub Actions 在 Windows x64 上运行 PySide6 验收、PyInstaller 和 Inno Setup，构建完成后上传安装包和校验文件。
+考研划分为 英一/英二/早年统考，共 46 套；
 
-首页插图由 Codex 内置 imagegen 生成，素材见 assets/study-hero.png，生成提示见 assets/artwork-prompt.md。
+在这里祝福大家都可以取到理想的成绩，之后还会持续更新和优化，如果对你有帮助，欢迎点个 star⭐~
+感谢 [Linux Do 社区](https://linux.do/)。
+
+## 下载使用
+
+在 [Releases](https://github.com/o-Sakurajimamai-o/cet-practice/releases/latest) 选择系统及版本，无需安装 Python 或 Node.js：
+
+- Windows 选择 `Windows-x64`；Mac M 系列选择 `macOS-arm64`，Intel 选择 `macOS-x86_64`（macOS 14 及以上）。
+- `WithAudio` 附带四六级听力音频；`NoAudio` 不含音频，保留听力题目、原文和解析。
+- Windows 解压后双击 `CET-Practice.exe`，使用 `Stop.bat` 退出。Mac 解压后将应用拖到「应用程序」，首次打开及退出方式见 [Mac 使用说明](docs/MACOS.md)。
+
+包含四级 46 套、六级 76 套及考研英语 46 套，支持记录进度、错题、收藏、笔记、划词统计和阅读中英切换。考研整卷 PDF 从练习页链接下载。四六级原 PDF 可选下载 [v1.1.0 的 Optional-PDF 补充包](https://github.com/o-Sakurajimamai-o/cet-practice/releases/tag/v1.1.0)。
+
+Windows 旧版请解压到新目录，再通过「备份与恢复」迁移记录。Mac 数据保存在 `~/Library/Application Support/CET-Practice/data`，替换应用前建议先备份。分享时请发送原始发布压缩包。
+源码运行与打包见 [构建说明](docs/BUILD.md)，第三方许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+
