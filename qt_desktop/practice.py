@@ -117,7 +117,7 @@ class Audio(QWidget):
         elif self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             text = "暂停"
         elif self.content.audio_available(self.asset) and not self.content.audio_path(self.asset):
-            text = "下载并播放"
+            text = "读取并播放" if read_json(self.content.archive_paths, {}).get("audio") else "下载并播放"
         else:
             text = "播放"
         self.toggle.setText(text)
@@ -147,7 +147,7 @@ class Audio(QWidget):
 
         def progress(percent):
             if job == self.job:
-                self.feedback.setText(f"正在下载本套听力 · {percent}%")
+                self.feedback.setText(f"正在获取本套听力 · {percent}%")
 
         def done(path):
             if job == self.job:

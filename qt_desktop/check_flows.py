@@ -1,4 +1,5 @@
 """Run in Windows CI against a fresh profile and selected official release assets."""
+from io import BytesIO
 from pathlib import Path
 import os
 import shutil
@@ -6,10 +7,11 @@ import sys
 import tempfile
 import threading
 import time
+from zipfile import ZipFile
 
 from desktop_main import Window, create_application
 from practice import Practice, QuestionDetail
-from runtime import write_json
+from runtime import CONTENT_RELEASE, Content, SourceUnavailable, archive_names, write_json
 
 
 def until(app, result, seconds=45):
@@ -20,6 +22,52 @@ def until(app, result, seconds=45):
             return
         time.sleep(0.04)
     raise AssertionError("Timed out in the native event loop")
+
+
+def verify_recovery(online, audio_key, root):
+    class InterruptedContent(Content):
+        def _range(self, release, archive, start, count):
+            if start == 0 and count == 7:
+                return BytesIO(b"CET")
+            assert (start, count) == (3, 4)
+            return BytesIO(b"2026")
+
+    class BackupContent(Content):
+        def _range(self, release, archive, start, count):
+            if release == CONTENT_RELEASE:
+                raise SourceUnavailable("Primary release unavailable during test")
+            with local_zip.open("rb") as stream:
+                stream.seek(start)
+                return BytesIO(stream.read(count))
+
+    class OfflineContent(Content):
+        def _range(self, release, archive, start, count):
+            raise AssertionError("Offline ZIP import attempted a network request")
+
+    stop = threading.Event()
+    def progress(_):
+        pass
+
+    interrupted = InterruptedContent(root / "interrupted")
+    assert b"".join(interrupted._transfer(CONTENT_RELEASE, {}, 0, 7, stop)) == b"CET2026"
+
+    local_zip = root / "existing-materials.zip"
+    with ZipFile(local_zip, "w") as archive:
+        report_key = "seed/import-report.json"
+        archive.write(online.cache / "seed/cet6.db", archive_names("bank", "seed/cet6.db")[1])
+        archive.write(online.cache / report_key, archive_names("bank", report_key)[1])
+        archive.write(online.audio_path(audio_key), archive_names("audio", audio_key)[1])
+        report = archive.getinfo(archive_names("bank", report_key)[1])
+
+    backup = BackupContent(root / "backup")
+    backup.upstream["bank"][report_key] = {"header": report.header_offset, "packed": report.compress_size,
+                                         "method": report.compress_type}
+    assert backup.fetch("bank", report_key, progress, stop).read_bytes() == (online.cache / report_key).read_bytes()
+    offline = OfflineContent(root / "offline")
+    assert set(offline.use_local_archive(local_zip)) == {"bank", "audio"}
+    offline.prepare_bank(progress, stop)
+    assert offline.bank_ready()
+    assert offline.fetch("audio", audio_key, progress, stop).is_file()
 
 
 def main():
@@ -118,6 +166,8 @@ def main():
         backup = api.request("backup/export")
         api.request("backup/import", "POST", params={"merge": "true"}, data={"data": backup})
         assert window.content.audio_path(paper["audio_path"]).is_file()
+        print("Verifying interrupted transfers, an unavailable primary release and offline ZIP reading.")
+        verify_recovery(window.content, paper["audio_path"], Path(path))
         if len(sys.argv) > 2:
             fixture = Path(sys.argv[2])
             shutil.copytree(window.content.cache, fixture / "content-v1.5.0", dirs_exist_ok=True)
@@ -130,7 +180,8 @@ def main():
         QTest.qWait(350)
     write_json(report / "flow-check.json", {"windows_qt": True, "cued_audio": True, "offline_words": True,
         "selective_audio": True, "public_release_images": True, "grading": True, "notes_favorites": True,
-        "annotations": True, "backup": True})
+        "annotations": True, "backup": True, "resumed_transfer": True, "fallback_on_primary_failure": True,
+        "offline_zip": True})
     print("Windows Qt flows passed.")
 
 

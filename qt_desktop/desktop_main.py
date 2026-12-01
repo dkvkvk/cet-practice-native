@@ -6,8 +6,8 @@ import os
 import sys
 import threading
 
-from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt
-from PySide6.QtGui import QFont, QFontDatabase, QIcon
+from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
     QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
@@ -73,7 +73,8 @@ class Papers(QWidget):
         self.progress.setVisible(False)
         gate_body.addWidget(self.progress)
         self.download = button("下载题库", self.window.prepare, "Primary")
-        gate_body.addLayout(toolbar(self.download, None))
+        self.local_archive = button("选择本地素材包", self.window.choose_archive)
+        gate_body.addLayout(toolbar(self.download, self.local_archive, None))
         body.addWidget(self.gate)
 
         self.library, sheet = box("Card", 17, 10)
@@ -466,6 +467,11 @@ class Preferences(QWidget):
         content.addWidget(self.cache)
         content.addLayout(toolbar(button("打开数据目录", lambda: opened_file(window.content.profile)),
                                   button("清除已缓存听力", self.clear_audio), None))
+        content.addLayout(toolbar(button("选择本地素材包", window.choose_archive),
+                                  button("打开素材下载页", lambda: QDesktopServices.openUrl(QUrl(
+                                      "https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0"))), None))
+        self.sources = label("", "Muted")
+        content.addWidget(self.sources)
         body.addWidget(settings)
         backups, content = box()
         content.addWidget(label("学习记录", "Heading"))
@@ -478,6 +484,9 @@ class Preferences(QWidget):
         files = list((self.window.content.cache / "audio").rglob("*.m4a"))
         total = sum(file.stat().st_size for file in files)
         self.cache.setText(f"已缓存 {len(files)} 套听力 · {total / 1048576:.1f} MiB")
+        configured = read_json(self.window.content.archive_paths, {})
+        status = "、".join(dict.fromkeys(Path(path).name for path in configured.values()))
+        self.sources.setText(f"已选本地素材包 · {status}" if status else "可选择已下载的 ZIP，程序会按需读取其中的资料。")
 
     @safe
     def choose_pdf(self):
@@ -631,6 +640,22 @@ class Window(QMainWindow):
         else:
             page.refresh()
 
+    @safe
+    def choose_archive(self):
+        if self.job:
+            QMessageBox.information(self, "本地素材包", "请等待当前题库任务结束，或先取消下载。")
+            return
+        filename, _ = QFileDialog.getOpenFileName(self, "选择本地题库或听力素材包", "", "ZIP 素材包 (*.zip)")
+        if not filename:
+            return
+        selected = self.content.use_local_archive(Path(filename))
+        self.preferences.refresh()
+        if "bank" in selected and not self.api.client:
+            self.go("papers")
+            self.prepare()
+        else:
+            QMessageBox.information(self, "本地素材包", "已设置，使用时会优先读取这个 ZIP。请将文件留在原位置。")
+
     def prepare(self):
         if self.job:
             self.job.stop.set()
@@ -644,6 +669,7 @@ class Window(QMainWindow):
         self.papers.gate_caption.setText("正在准备本地题库…")
         self.papers.download.setText("打开题库…" if ready else "取消下载")
         self.papers.download.setEnabled(not ready)
+        self.papers.local_archive.setEnabled(False)
         def perform(progress, stop):
             if not self.content.bank_ready():
                 self.content.prepare_bank(progress, stop)
@@ -659,6 +685,7 @@ class Window(QMainWindow):
         self.job = None
         self.papers.progress.setVisible(False)
         self.papers.download.setEnabled(True)
+        self.papers.local_archive.setEnabled(True)
         self.papers.download.setText("下载题库")
         self.status.setText("题库已就绪" if self.api.client else "词卡可离线使用")
         self.go(self.current)

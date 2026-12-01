@@ -1,6 +1,6 @@
 # 英语研习室 · CET Practice 桌面版
 
-在 [GitHub Releases](https://github.com/dkvkvk/cet-practice-native/releases/latest) 下载 `CET-Practice-Setup-2.0.2-win-x64.exe`，双击安装后从开始菜单打开「英语研习室」。
+在 [GitHub Releases](https://github.com/dkvkvk/cet-practice-native/releases/latest) 下载 Windows x64 安装程序，双击安装后从开始菜单打开「英语研习室」。
 
 ## 学习流程
 
@@ -12,6 +12,12 @@
 - 词卡可直接使用。支持添加和管理词汇、导入 TXT、TSV、CSV 和兼容 JSON、使用 Windows 已安装的英文语音朗读。
 
 手动选择的原卷 PDF 可在系统 PDF 阅读器打开。考研题图按需从同一仓库下载。听力和真题来自原作者 v1.5.0，原始权利归相应权利人。
+
+## 连接不稳时获取素材
+
+- 下载中断时会在当次任务中重试剩余部分。主素材源不可用时会尝试 [原作者的 v1.5.0 发布](https://github.com/o-Sakurajimamai-o/cet-practice/releases/tag/v1.5.0)。每个素材都会校验 SHA-256 后再保存。
+- 可以预先从 [本站的素材发布](https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0) 保存 `cet-question-bank-v1.5.0.zip` 和可选的 `cet-listening-v1.5.0.zip`，也可使用原作者同版本的 Windows `NoAudio` 或 `WithAudio` ZIP。
+- 在试卷库或「设置与备份」点「选择本地素材包」，直接选择 ZIP。可以分别选择题库和听力包。保留 ZIP 在原位置，程序会离线读取需要的资料并缓存。
 
 ## 存储和构建
 

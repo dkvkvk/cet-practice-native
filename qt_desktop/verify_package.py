@@ -24,6 +24,8 @@ def verify(application, output):
         assert len(window.book.items) >= 60 and window.papers.download.isEnabled()
         assert 20 * 1024**2 <= window.content.bank_download_bytes() <= 26 * 1024**2
         assert all(item["id"] > 0 for item in window.content.manifest["archives"].values())
+        assert all(window.content.upstream[group].keys() == window.content.manifest[group].keys()
+                   for group in ("bank", "audio"))
         assert not any(path.suffix.lower() in {".db", ".mp3", ".m4a"} for path in ASSETS.rglob("*"))
         assert window.grab().save(str(output / "installed-home.png"))
         window.go("words")

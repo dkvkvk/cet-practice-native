@@ -1,0 +1,626 @@
+{
+  "bank": {
+    "seed/cet6.db": {
+      "header": 14341939,
+      "packed": 23895962,
+      "method": 8
+    },
+    "seed/import-report.json": {
+      "header": 38237966,
+      "packed": 3801,
+      "method": 8
+    },
+    "kaoyan-assets/082b9bedde41ea386fc1ce5db32bab12aca4e2ef5388381d3a10a1952eb0649f.jpg": {
+      "header": 1593507,
+      "packed": 37149,
+      "method": 8
+    },
+    "kaoyan-assets/0962f2d6072e68ea5be26dbf2aab8ba503cb6214c23fff9cd98e396d4e936805.jpg": {
+      "header": 1630805,
+      "packed": 142133,
+      "method": 8
+    },
+    "kaoyan-assets/2027797ea25c6e74a94845e94a214ae87906f880ed0005e0756706e1c46d7aa9.jpg": {
+      "header": 1773087,
+      "packed": 85151,
+      "method": 8
+    },
+    "kaoyan-assets/2b88be73178007f56e24a7c49845612a908a6f076dfe590a20f914333b1507f0.jpg": {
+      "header": 1858387,
+      "packed": 405985,
+      "method": 8
+    },
+    "kaoyan-assets/2d06bea1298f592ba2cb9b429ebc304e7a5c67da76c320632b684208dd4ad6a0.jpg": {
+      "header": 2264521,
+      "packed": 117801,
+      "method": 8
+    },
+    "kaoyan-assets/37a62d0196aba5ebe95ccb3db673bf9a013c20dcdf36ea0373879f36d4f3f064.jpg": {
+      "header": 2382471,
+      "packed": 254095,
+      "method": 8
+    },
+    "kaoyan-assets/3e9093d0592aa4dd69dc39490b502e39cdef03900aadcd4d861ec5ca5a26cc57.jpg": {
+      "header": 2636715,
+      "packed": 63212,
+      "method": 8
+    },
+    "kaoyan-assets/415f198074e6492ddca115513f8f04a3d3a7b7754f44e7b76cc5296c8c1e0930.jpg": {
+      "header": 2700076,
+      "packed": 66319,
+      "method": 8
+    },
+    "kaoyan-assets/442776bf46c4d8a4363e9f36cb7f92d8577cc4d8b2315897ee5d4332e7dc8a7d.jpg": {
+      "header": 2766544,
+      "packed": 31998,
+      "method": 8
+    },
+    "kaoyan-assets/52d09f12f453b8eeb842ee367cf4912ecdf5c07168e891be88c92e4e066a35e6.jpg": {
+      "header": 2798691,
+      "packed": 161074,
+      "method": 8
+    },
+    "kaoyan-assets/53e9301feec9013e8f84d67a62cd73b6d31bce209f83842dabdcabd6053f81b8.jpg": {
+      "header": 2959914,
+      "packed": 54796,
+      "method": 8
+    },
+    "kaoyan-assets/5a97cc91bd440233ed385303b9618663a48c838898624884e90e84a00626cfec.jpg": {
+      "header": 3014859,
+      "packed": 68601,
+      "method": 8
+    },
+    "kaoyan-assets/6ada5fb3c3dbd133294c169d93314f42339fafa9c4e9498523db486caab6b65a.jpg": {
+      "header": 3083609,
+      "packed": 113568,
+      "method": 8
+    },
+    "kaoyan-assets/6b2f9848a7a23fbfe9d9bcc600c8c91271d8778a2f160711a388a107a5a22fd1.jpg": {
+      "header": 3197326,
+      "packed": 212218,
+      "method": 8
+    },
+    "kaoyan-assets/6d297ab721acd5cbefa8b32494067d8cce5203c96140b4876cf65a101237f002.jpg": {
+      "header": 3409693,
+      "packed": 98745,
+      "method": 8
+    },
+    "kaoyan-assets/6eb98c95932161436e32c2395c69efb3624703d51f5f2a4e1000b45a5d80a83d.jpg": {
+      "header": 3508587,
+      "packed": 157739,
+      "method": 8
+    },
+    "kaoyan-assets/7656424997295b710826023ac8ea3ac0554896ef65d2f9da5068bfc7c68c7508.jpg": {
+      "header": 3666475,
+      "packed": 30334,
+      "method": 8
+    },
+    "kaoyan-assets/7f5afa442d25a805f8e2e81d9b7a3daffaba84c0d2c4765fc1fffe1377e5ed9b.jpg": {
+      "header": 3696958,
+      "packed": 36153,
+      "method": 8
+    },
+    "kaoyan-assets/88aa2f424b64dde7d7cc0bf00a8daad8f02bd002c40176be7b0bb03dc7ad2269.jpg": {
+      "header": 3733260,
+      "packed": 78255,
+      "method": 8
+    },
+    "kaoyan-assets/89aa061029abf5d12d126d8ec08b4b270f55ca922c537325afa70b0940ccd362.jpg": {
+      "header": 3811664,
+      "packed": 126654,
+      "method": 8
+    },
+    "kaoyan-assets/8ce98ff8581a1f7388acb15cf7fc2fa8dc77a226b6a6d8d50bdcba967d677b3a.jpg": {
+      "header": 3938467,
+      "packed": 275000,
+      "method": 8
+    },
+    "kaoyan-assets/8ed7893096680a717948ce56d2016ea8cfe3f30e95d0e46c5564c0982f2093ed.jpg": {
+      "header": 4213616,
+      "packed": 173769,
+      "method": 8
+    },
+    "kaoyan-assets/952c968df8c67a520762a618f70b6c4a2424b43034eb38ca8a7a4548723bfed7.jpg": {
+      "header": 4387534,
+      "packed": 100958,
+      "method": 8
+    },
+    "kaoyan-assets/a0a3fae981783134bfc516b9dbefac87f43ee1e497bd53d0fd6f872dda903109.jpg": {
+      "header": 4488641,
+      "packed": 45845,
+      "method": 8
+    },
+    "kaoyan-assets/a51bc094ea436bb91037c0e1b6c8dd4a9b21c8cf854fd72dfb211f07dabe8ebb.jpg": {
+      "header": 4534635,
+      "packed": 109168,
+      "method": 8
+    },
+    "kaoyan-assets/b763823a00c557f54d7fc950b7c3a08d05fb91bc5b9e86c7b94bfb5748673e4f.jpg": {
+      "header": 4643952,
+      "packed": 96172,
+      "method": 8
+    },
+    "kaoyan-assets/ba90062387313927becd868aa0e8d1194d2310a2893337b2075385c2cd85b9b7.jpg": {
+      "header": 4740273,
+      "packed": 147762,
+      "method": 8
+    },
+    "kaoyan-assets/be9ed372811efce94af11aede9e97c9de0ddf93c4494f218a964a9b6e36dbceb.jpg": {
+      "header": 4888184,
+      "packed": 179576,
+      "method": 8
+    },
+    "kaoyan-assets/c06fdd6389af3d45102507a73432bcaca17b4a74c306b7cccbbc2d978cc51daf.jpg": {
+      "header": 5067909,
+      "packed": 211138,
+      "method": 8
+    },
+    "kaoyan-assets/c0e83ebe7b270583644e4389e1b420cf82829019518fc4051538940253b398be.jpg": {
+      "header": 5279196,
+      "packed": 93623,
+      "method": 8
+    },
+    "kaoyan-assets/c3c3b303a5f6d1a860b5a250058323480fa3adc011ffd37097f1ce3be63b2313.jpg": {
+      "header": 5372968,
+      "packed": 103392,
+      "method": 8
+    },
+    "kaoyan-assets/c478e073a0ee03ff1515d3e2abb5ee5e8855a6488e574555dcd906f329bfe2fc.jpg": {
+      "header": 5476509,
+      "packed": 115222,
+      "method": 8
+    },
+    "kaoyan-assets/c7b50f1fa0bd2e9b78943086d5306a7f23cd9a20f53983046cfb7ebf47bdc116.jpg": {
+      "header": 5591880,
+      "packed": 145953,
+      "method": 8
+    },
+    "kaoyan-assets/c9de0437195664e839d62230ae415439f1fec0523182963768552880cadc0adb.jpg": {
+      "header": 5737982,
+      "packed": 71566,
+      "method": 8
+    },
+    "kaoyan-assets/c9f20c68a1d3dbe7eaa9d4e62ca40cf646cb8aa34f0f088906c21f3559ccd69d.jpg": {
+      "header": 5809697,
+      "packed": 156076,
+      "method": 8
+    },
+    "kaoyan-assets/cc0a0a70237b6afb0786faece2f3a46e7a576decf190396fe38a599123b76a0c.jpg": {
+      "header": 5965922,
+      "packed": 175212,
+      "method": 8
+    },
+    "kaoyan-assets/cc513229c5d22ce07e19a7766f729f48ea299b968b9693712cc8772ca5825b86.jpg": {
+      "header": 6141283,
+      "packed": 109243,
+      "method": 8
+    },
+    "kaoyan-assets/d01a10887d3c4701c09ed71ecf64dd367db9909646467cacc04c1184718cbf76.jpg": {
+      "header": 6250675,
+      "packed": 172209,
+      "method": 8
+    },
+    "kaoyan-assets/d53f27f88fc028ce0fb938207b8596cd92cc931d260940b5fdc222e67529bf50.jpg": {
+      "header": 6423033,
+      "packed": 196437,
+      "method": 8
+    },
+    "kaoyan-assets/e4027054d1fc473dc797cfee90d2dec357120d98fc7d273ef548e2fe7625ccb7.jpg": {
+      "header": 6619619,
+      "packed": 165359,
+      "method": 8
+    },
+    "kaoyan-assets/e5454557e63ed2accdaf96d40c84903f12a5623f4998ea0ece8f93e8f7a3c501.jpg": {
+      "header": 6785127,
+      "packed": 240773,
+      "method": 8
+    },
+    "kaoyan-assets/e54dcdb44de40c39483a8462d23fdf428b39315d92f080cc4cba56cac19abb78.jpg": {
+      "header": 7026049,
+      "packed": 89531,
+      "method": 8
+    },
+    "kaoyan-assets/e783dd9ef25200a44668d0d80bb54c6351b32591f7848f6d8ceffdfbd01796e2.jpg": {
+      "header": 7115729,
+      "packed": 73542,
+      "method": 8
+    },
+    "kaoyan-assets/ed42a151f617afc4972cb3f3a06ab5feb6756e02e04a4f26853cc0a163760b72.jpg": {
+      "header": 7189420,
+      "packed": 134215,
+      "method": 8
+    },
+    "kaoyan-assets/f0ab74e24b17a06306a18606425ab93fa4eab1aef764cb7b2d28edfc3638325e.jpg": {
+      "header": 7323784,
+      "packed": 29191,
+      "method": 8
+    },
+    "kaoyan-assets/f636357f9b74fec914c4d3f7caa31291f1c0b8483ce5730df4cb56e1ae90cdf9.jpg": {
+      "header": 7353124,
+      "packed": 76183,
+      "method": 8
+    }
+  },
+  "audio": {
+    "2015-06/第1套/听力/听力音频.m4a": {
+      "header": 46494746,
+      "packed": 10753034,
+      "method": 8
+    },
+    "2015-06/第2套/听力/听力音频.m4a": {
+      "header": 57247872,
+      "packed": 10253824,
+      "method": 8
+    },
+    "2015-06/第3套/听力/听力音频.m4a": {
+      "header": 67501788,
+      "packed": 8880145,
+      "method": 8
+    },
+    "2015-12/第1套/听力/听力音频.m4a": {
+      "header": 76382025,
+      "packed": 12249812,
+      "method": 8
+    },
+    "2015-12/第2套/听力/听力音频.m4a": {
+      "header": 88631929,
+      "packed": 11806147,
+      "method": 8
+    },
+    "2015-12/第3套/听力/听力音频.m4a": {
+      "header": 100438168,
+      "packed": 11904459,
+      "method": 8
+    },
+    "2016-06/第1套/听力/听力音频.m4a": {
+      "header": 112342719,
+      "packed": 12515576,
+      "method": 8
+    },
+    "2016-06/第2套/听力/听力音频.m4a": {
+      "header": 124858387,
+      "packed": 9681740,
+      "method": 8
+    },
+    "2016-12/第1套/听力/听力音频.m4a": {
+      "header": 134540219,
+      "packed": 11903184,
+      "method": 8
+    },
+    "2016-12/第2套/听力/听力音频.m4a": {
+      "header": 146443495,
+      "packed": 9885183,
+      "method": 8
+    },
+    "2017-06/第1套/听力/听力音频.m4a": {
+      "header": 156328770,
+      "packed": 11078935,
+      "method": 8
+    },
+    "2017-06/第2套/听力/听力音频.m4a": {
+      "header": 167407797,
+      "packed": 10236849,
+      "method": 8
+    },
+    "2017-12/第1套/听力/听力音频.m4a": {
+      "header": 177644738,
+      "packed": 10054672,
+      "method": 8
+    },
+    "2017-12/第2套/听力/听力音频.m4a": {
+      "header": 187699502,
+      "packed": 9792444,
+      "method": 8
+    },
+    "2018-06/第1套/听力/听力音频.m4a": {
+      "header": 197492038,
+      "packed": 12101071,
+      "method": 8
+    },
+    "2018-06/第2套/听力/听力音频.m4a": {
+      "header": 209593201,
+      "packed": 9848646,
+      "method": 8
+    },
+    "2018-12/第1套/听力/听力音频.m4a": {
+      "header": 219441939,
+      "packed": 11765517,
+      "method": 8
+    },
+    "2018-12/第2套/听力/听力音频.m4a": {
+      "header": 231207548,
+      "packed": 9256964,
+      "method": 8
+    },
+    "2019-06/第1套/听力/听力音频.m4a": {
+      "header": 240464604,
+      "packed": 12333308,
+      "method": 8
+    },
+    "2019-06/第2套/听力/听力音频.m4a": {
+      "header": 252798004,
+      "packed": 9978413,
+      "method": 8
+    },
+    "2019-12/第1套/听力/听力音频.m4a": {
+      "header": 262776509,
+      "packed": 11949955,
+      "method": 8
+    },
+    "2019-12/第2套/听力/听力音频.m4a": {
+      "header": 274726556,
+      "packed": 9866227,
+      "method": 8
+    },
+    "2020-07/第1套/听力/听力音频.m4a": {
+      "header": 284592875,
+      "packed": 12099881,
+      "method": 8
+    },
+    "2020-09/第1套/听力/听力音频.m4a": {
+      "header": 296692848,
+      "packed": 11959783,
+      "method": 8
+    },
+    "2020-12/第1套/听力/听力音频.m4a": {
+      "header": 308652723,
+      "packed": 11112787,
+      "method": 8
+    },
+    "2020-12/第2套/听力/听力音频.m4a": {
+      "header": 319765602,
+      "packed": 9277855,
+      "method": 8
+    },
+    "2021-06/第1套/听力/听力音频.m4a": {
+      "header": 329043549,
+      "packed": 12903332,
+      "method": 8
+    },
+    "2021-06/第2套/听力/听力音频.m4a": {
+      "header": 341946973,
+      "packed": 10039983,
+      "method": 8
+    },
+    "2021-12/第1套/听力/听力音频.m4a": {
+      "header": 351987048,
+      "packed": 8970373,
+      "method": 8
+    },
+    "2021-12/第2套/听力/听力音频.m4a": {
+      "header": 360957513,
+      "packed": 9006207,
+      "method": 8
+    },
+    "2022-06/第1套/听力/听力音频.m4a": {
+      "header": 369963812,
+      "packed": 9281896,
+      "method": 8
+    },
+    "2022-09/第1套/听力/听力音频.m4a": {
+      "header": 379245800,
+      "packed": 11904871,
+      "method": 8
+    },
+    "2022-12/第1套/听力/听力音频.m4a": {
+      "header": 391150763,
+      "packed": 12348113,
+      "method": 8
+    },
+    "2022-12/第2套/听力/听力音频.m4a": {
+      "header": 403498968,
+      "packed": 9772612,
+      "method": 8
+    },
+    "2023-03/第1套/听力/听力音频.m4a": {
+      "header": 413271672,
+      "packed": 9121281,
+      "method": 8
+    },
+    "2023-06/第1套/听力/听力音频.m4a": {
+      "header": 422393045,
+      "packed": 12589658,
+      "method": 8
+    },
+    "2023-06/第2套/听力/听力音频.m4a": {
+      "header": 434982795,
+      "packed": 9972703,
+      "method": 8
+    },
+    "2023-12/第1套/听力/听力音频.m4a": {
+      "header": 444955590,
+      "packed": 11670922,
+      "method": 8
+    },
+    "2023-12/第2套/听力/听力音频.m4a": {
+      "header": 456626604,
+      "packed": 8975195,
+      "method": 8
+    },
+    "2024-06/第1套/听力/听力音频.m4a": {
+      "header": 465601891,
+      "packed": 9667817,
+      "method": 8
+    },
+    "2024-06/第2套/听力/听力音频.m4a": {
+      "header": 475269800,
+      "packed": 9758835,
+      "method": 8
+    },
+    "2024-12/第1套/听力/听力音频.m4a": {
+      "header": 485028727,
+      "packed": 12933198,
+      "method": 8
+    },
+    "2024-12/第2套/听力/听力音频.m4a": {
+      "header": 497962017,
+      "packed": 9353390,
+      "method": 8
+    },
+    "2025-06/第1套/听力/听力音频.m4a": {
+      "header": 507315499,
+      "packed": 12474048,
+      "method": 8
+    },
+    "2025-06/第2套/听力/听力音频.m4a": {
+      "header": 519789639,
+      "packed": 9492553,
+      "method": 8
+    },
+    "2025-12/第1套/听力/听力音频.m4a": {
+      "header": 529282284,
+      "packed": 8681941,
+      "method": 8
+    },
+    "2025-12/第2套/听力/听力音频.m4a": {
+      "header": 537964317,
+      "packed": 9007734,
+      "method": 8
+    },
+    "2026-06/第1套/听力/听力音频.m4a": {
+      "header": 546972143,
+      "packed": 11907221,
+      "method": 8
+    },
+    "2026-06/第2套/听力/听力音频.m4a": {
+      "header": 558879456,
+      "packed": 12302893,
+      "method": 8
+    },
+    "cet4/2020-07/第1套/听力/听力音频.m4a": {
+      "header": 571182441,
+      "packed": 10713992,
+      "method": 8
+    },
+    "cet4/2020-09/第1套/听力/听力音频.m4a": {
+      "header": 581896530,
+      "packed": 10332744,
+      "method": 8
+    },
+    "cet4/2020-12/第1套/听力/听力音频.m4a": {
+      "header": 592229371,
+      "packed": 8042815,
+      "method": 8
+    },
+    "cet4/2020-12/第2套/听力/听力音频.m4a": {
+      "header": 600272283,
+      "packed": 7235396,
+      "method": 8
+    },
+    "cet4/2021-06/第1套/听力/听力音频.m4a": {
+      "header": 607507776,
+      "packed": 10050339,
+      "method": 8
+    },
+    "cet4/2021-06/第2套/听力/听力音频.m4a": {
+      "header": 617558212,
+      "packed": 10450217,
+      "method": 8
+    },
+    "cet4/2021-12/第1套/听力/听力音频.m4a": {
+      "header": 628008526,
+      "packed": 10305965,
+      "method": 8
+    },
+    "cet4/2021-12/第2套/听力/听力音频.m4a": {
+      "header": 638314588,
+      "packed": 10477796,
+      "method": 8
+    },
+    "cet4/2022-06/第1套/听力/听力音频.m4a": {
+      "header": 648792481,
+      "packed": 9575672,
+      "method": 8
+    },
+    "cet4/2022-09/第1套/听力/听力音频.m4a": {
+      "header": 658368250,
+      "packed": 11007705,
+      "method": 8
+    },
+    "cet4/2022-12/第1套/听力/听力音频.m4a": {
+      "header": 669376052,
+      "packed": 10256193,
+      "method": 8
+    },
+    "cet4/2022-12/第2套/听力/听力音频.m4a": {
+      "header": 679632342,
+      "packed": 7186990,
+      "method": 8
+    },
+    "cet4/2023-03/第1套/听力/听力音频.m4a": {
+      "header": 686819429,
+      "packed": 7454477,
+      "method": 8
+    },
+    "cet4/2023-06/第1套/听力/听力音频.m4a": {
+      "header": 694274003,
+      "packed": 10422578,
+      "method": 8
+    },
+    "cet4/2023-06/第2套/听力/听力音频.m4a": {
+      "header": 704696678,
+      "packed": 10538617,
+      "method": 8
+    },
+    "cet4/2023-12/第1套/听力/听力音频.m4a": {
+      "header": 715235392,
+      "packed": 10499788,
+      "method": 8
+    },
+    "cet4/2023-12/第2套/听力/听力音频.m4a": {
+      "header": 725735277,
+      "packed": 10274285,
+      "method": 8
+    },
+    "cet4/2024-06/第1套/听力/听力音频.m4a": {
+      "header": 736009659,
+      "packed": 7437040,
+      "method": 8
+    },
+    "cet4/2024-06/第2套/听力/听力音频.m4a": {
+      "header": 743446796,
+      "packed": 7293252,
+      "method": 8
+    },
+    "cet4/2024-12/第1套/听力/听力音频.m4a": {
+      "header": 750740145,
+      "packed": 10802009,
+      "method": 8
+    },
+    "cet4/2024-12/第2套/听力/听力音频.m4a": {
+      "header": 761542251,
+      "packed": 7262033,
+      "method": 8
+    },
+    "cet4/2025-06/第1套/听力/听力音频.m4a": {
+      "header": 768804381,
+      "packed": 11353013,
+      "method": 8
+    },
+    "cet4/2025-06/第2套/听力/听力音频.m4a": {
+      "header": 780157491,
+      "packed": 7955316,
+      "method": 8
+    },
+    "cet4/2025-12/第1套/听力/听力音频.m4a": {
+      "header": 788112904,
+      "packed": 6783792,
+      "method": 8
+    },
+    "cet4/2025-12/第2套/听力/听力音频.m4a": {
+      "header": 794896793,
+      "packed": 8636111,
+      "method": 8
+    },
+    "cet4/2026-06/第1套/听力/听力音频.m4a": {
+      "header": 803533001,
+      "packed": 11346710,
+      "method": 8
+    },
+    "cet4/2026-06/第2套/听力/听力音频.m4a": {
+      "header": 814879808,
+      "packed": 10903668,
+      "method": 8
+    }
+  }
+}

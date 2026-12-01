@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -14,10 +15,16 @@ from urllib.parse import quote
 import urllib.request
 from uuid import uuid4
 import zlib
+from zipfile import BadZipFile, ZipFile
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 CONTENT_RELEASE = "https://github.com/dkvkvk/cet-practice-native/releases/download/cet-content-v1.5.0/"
+UPSTREAM_RELEASE = "https://github.com/o-Sakurajimamai-o/cet-practice/releases/download/v1.5.0/"
+UPSTREAM_ARCHIVES = {
+    "bank": {"name": "CET-Practice-v1.5.0-Windows-x64-NoAudio.zip", "bytes": 46603132},
+    "audio": {"name": "CET-Practice-v1.5.0-Windows-x64-WithAudio.zip", "bytes": 825900729},
+}
 EXAMS = {"cet4": "大学英语四级", "cet6": "大学英语六级", "kaoyan": "考研英语"}
 SECTION_NAMES = {
     "listening": "听力", "cloze": "选词填空", "matching": "段落匹配",
@@ -77,6 +84,17 @@ class Cancelled(Exception):
     pass
 
 
+class SourceUnavailable(Exception):
+    pass
+
+
+def archive_names(collection, key):
+    if collection == "audio":
+        return key, "CET-Practice/resources/" + key
+    prefix = "CET-Practice/_internal/" + ("frontend/dist/" if key.startswith("kaoyan-assets/") else "")
+    return key, prefix + key
+
+
 class Content:
     def __init__(self, profile):
         self.profile = profile
@@ -84,6 +102,8 @@ class Content:
         self.cache = profile / "content-v1.5.0"
         self.database = self.data / "cet6.db"
         self.manifest = read_json(ASSETS / "content-index.json", {"bank": {}, "audio": {}})
+        self.upstream = read_json(ASSETS / "upstream-index.json", {})
+        self.archive_paths = profile / "content-sources.json"
         self._guard = threading.Lock()
 
     def bank_download_bytes(self):
@@ -126,70 +146,153 @@ class Content:
                 return target
             if stop.is_set():
                 raise Cancelled()
-            return self._download(collection, asset, target, progress, stop)
+            local = read_json(self.archive_paths, {}).get(collection)
+            if local:
+                try:
+                    return self._save_asset(asset, target, self._read_archive(Path(local), collection, key, asset, stop), progress, stop)
+                except SourceUnavailable:
+                    pass
+            candidates = [(CONTENT_RELEASE, self.manifest["archives"][collection], asset)]
+            original = self.upstream.get(collection, {}).get(key)
+            if original:
+                candidates.append((UPSTREAM_RELEASE, UPSTREAM_ARCHIVES[collection], {**asset, **original}))
+            error = ""
+            for release, archive, indexed in candidates:
+                try:
+                    return self._save_asset(asset, target, self._read_remote(release, archive, indexed, stop), progress, stop)
+                except (SourceUnavailable, zlib.error) as problem:
+                    error = str(problem)
+            raise SourceUnavailable(f"暂时无法获取资料。{error} 可重试，或选择本地素材包。")
 
-    def _range(self, collection, start, count):
-        archive = self.manifest["archives"][collection]
+    def use_local_archive(self, path):
+        sources = read_json(self.archive_paths, {})
+        recognized = []
+        with ZipFile(path) as archive:
+            bank = self.manifest["bank"]
+            audio = self.manifest["audio"]
+            if bank and all(self._member(archive, "bank", key, bank[key]) for key in ("seed/cet6.db", "seed/import-report.json")):
+                recognized.append("bank")
+            if any(self._member(archive, "audio", key, asset) for key, asset in audio.items()):
+                recognized.append("audio")
+        if not recognized:
+            raise ValueError("这个 ZIP 未包含当前版本的题库或听力。")
+        sources.update(dict.fromkeys(recognized, str(path.resolve())))
+        write_json(self.archive_paths, sources)
+        return recognized
+
+    @staticmethod
+    def _member(archive, collection, key, asset):
+        for name in archive_names(collection, key):
+            try:
+                member = archive.getinfo(name)
+            except KeyError:
+                continue
+            if member.file_size == asset["bytes"]:
+                return member
+        return None
+
+    def _read_archive(self, path, collection, key, asset, stop):
+        try:
+            with ZipFile(path) as archive:
+                member = self._member(archive, collection, key, asset)
+                if member is None:
+                    raise SourceUnavailable("本地素材包缺少匹配的资料。")
+                with archive.open(member) as source:
+                    for chunk in iter(lambda: source.read(65536), b""):
+                        if stop.is_set():
+                            raise Cancelled()
+                        yield chunk
+        except (OSError, BadZipFile, RuntimeError, NotImplementedError, zlib.error):
+            raise SourceUnavailable("无法读取本地素材包。") from None
+
+    def _range(self, release, archive, start, count):
         total = archive["bytes"]
         stop = start + count - 1
         if not 0 <= start <= stop < total:
             raise ValueError("内容索引超出发布包边界")
         filename = quote(archive["name"], safe="")
-        request = urllib.request.Request(CONTENT_RELEASE + filename + f"?cet_range={start}", headers={
-            "Range": f"bytes={start}-{stop}", "User-Agent": "CETPracticeDesktop/2.0.2",
+        request = urllib.request.Request(release + filename + f"?cet_range={start}", headers={
+            "Range": f"bytes={start}-{stop}", "User-Agent": "CETPracticeDesktop/2.0.3",
             "Accept-Encoding": "identity",
         })
         try:
-            connection = urllib.request.urlopen(request, timeout=25, context=ssl.create_default_context())
+            connection = urllib.request.urlopen(request, timeout=15, context=ssl.create_default_context())
         except HTTPError as error:
             error.close()
-            raise RuntimeError(f"GitHub 素材下载失败（{error.code}）。") from None
+            if error.code in {408, 429, 500, 502, 503, 504}:
+                raise OSError(f"GitHub 暂时无法响应（{error.code}）。") from None
+            raise SourceUnavailable(f"GitHub 下载失败（{error.code}）。") from None
         if (connection.status != 206 or connection.headers.get("Content-Range") != f"bytes {start}-{stop}/{total}"
                 or connection.headers.get("Content-Length") not in {None, str(count)}):
             connection.close()
-            raise RuntimeError("GitHub 暂未返回所需的资料片段，请稍后重试。")
+            raise SourceUnavailable("服务器未返回所需的资料片段。")
         return connection
 
-    def _download(self, collection, asset, target, progress, stop):
-        with self._range(collection, asset["header"], 30) as response:
-            header = response.read(30)
+    def _transfer(self, release, archive, start, count, stop):
+        received = 0
+        retries = 0
+        while received < count:
+            if stop.is_set():
+                raise Cancelled()
+            try:
+                with self._range(release, archive, start + received, count - received) as response:
+                    while received < count:
+                        if stop.is_set():
+                            raise Cancelled()
+                        chunk = response.read(min(65536, count - received))
+                        if not chunk:
+                            raise OSError("Connection ended before the requested range was received")
+                        received += len(chunk)
+                        yield chunk
+            except (OSError, HTTPException):
+                if retries >= 2:
+                    raise SourceUnavailable("连接中断，已尝试续传。") from None
+                retries += 1
+                if stop.wait(retries * 0.5):
+                    raise Cancelled()
+
+    def _read_remote(self, release, archive, asset, stop):
+        header = b"".join(self._transfer(release, archive, asset["header"], 30, stop))
         if len(header) != 30 or header[:4] != b"PK\x03\x04":
-            raise RuntimeError("发布包与内容索引不一致。")
+            raise SourceUnavailable("发布包与内容索引不一致。")
         flags, method = struct.unpack_from("<HH", header, 6)
         name, extra = struct.unpack_from("<HH", header, 26)
         if flags & 1 or method != asset["method"] or method not in {0, 8}:
-            raise RuntimeError("发布资料的压缩格式已变化。")
+            raise SourceUnavailable("发布资料的压缩格式已变化。")
         decoder = zlib.decompressobj(-15) if method == 8 else None
+        written = 0
+        for chunk in self._transfer(release, archive, asset["header"] + 30 + name + extra, asset["packed"], stop):
+            data = decoder.decompress(chunk, asset["bytes"] - written + 1) if decoder else chunk
+            written += len(data)
+            if written > asset["bytes"] or (decoder and decoder.unconsumed_tail):
+                raise SourceUnavailable("解包大小超出预期。")
+            yield data
+        if decoder and not decoder.eof:
+            raise SourceUnavailable("压缩数据未接收完整。")
+
+    @staticmethod
+    def _save_asset(asset, target, chunks, progress, stop):
         hasher = hashlib.sha256()
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(target.name + "." + uuid4().hex + ".partial")
         try:
             written = 0
-            received = 0
             last_percent = -1
-            with self._range(collection, asset["header"] + 30 + name + extra, asset["packed"]) as response, temp.open("wb") as out:
-                while received < asset["packed"]:
-                    if stop.is_set():
-                        raise Cancelled()
-                    chunk = response.read(min(65536, asset["packed"] - received))
-                    if not chunk:
-                        break
-                    received += len(chunk)
-                    data = decoder.decompress(chunk, asset["bytes"] - written + 1) if decoder else chunk
+            with temp.open("wb") as out:
+                for data in chunks:
                     written += len(data)
-                    if written > asset["bytes"] or (decoder and decoder.unconsumed_tail):
-                        raise RuntimeError("解包大小超出预期。")
+                    if written > asset["bytes"]:
+                        raise SourceUnavailable("素材大小超出预期。")
                     out.write(data)
                     hasher.update(data)
-                    percent = int(100 * received / asset["packed"])
+                    percent = int(100 * written / asset["bytes"])
                     if percent != last_percent:
                         last_percent = percent
                         progress(percent)
             if stop.is_set():
                 raise Cancelled()
-            if (received != asset["packed"] or written != asset["bytes"] or hasher.hexdigest() != asset["sha256"]
-                    or (decoder and not decoder.eof)):
-                raise RuntimeError("下载文件未通过完整性校验，请重试。")
+            if written != asset["bytes"] or hasher.hexdigest() != asset["sha256"]:
+                raise SourceUnavailable("素材未通过完整性校验。")
             temp.replace(target)
             return target
         finally:
