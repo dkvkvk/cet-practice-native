@@ -1,0 +1,53 @@
+name: CET Practice Native Lite
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'native/**'
+      - 'frontend/src/cet4ListeningCues.json'
+      - 'frontend/src/cet6ListeningCues.json'
+      - 'LICENSE-NOTICE.md'
+      - '.github/workflows/native-lite.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Build Windows x64 Lite
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check out build sources
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Compile Windows desktop application
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'CET-Practice-Lite'
+          New-Item -ItemType Directory -Path $package | Out-Null
+          ./native/build.ps1 -OutputDirectory $package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath native/README.md,LICENSE-NOTICE.md -Destination $package
+
+          $exe = Join-Path $package 'CET-Practice.exe'
+          $image = [System.IO.File]::ReadAllBytes($exe)
+          $header = [BitConverter]::ToInt32($image, 0x3c)
+          if ([BitConverter]::ToUInt16($image, $header + 4) -ne 0x8664) {
+            throw 'Expected a Windows x64 executable.'
+          }
+          if ($image.Length -gt 1048576) { throw 'Unexpected size for the native shell.' }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  CET-Practice.exe" | Set-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt') -Encoding ascii
+          "CET-Practice.exe · $($image.Length) bytes · SHA-256 $hash" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload the lightweight application
+        uses: actions/upload-artifact@v4
+        with:
+          name: CET-Practice-Native-Windows-x64-Lite
+          path: ${{ runner.temp }}/CET-Practice-Lite/
+          if-no-files-found: error
