@@ -1,0 +1,3 @@
+Built-in imagegen prompt
+
+> Use case: illustration-story. Asset type: small horizontal hero illustration for an English exam desktop study app. Primary request: a precisely composed, quietly engaging editorial still life of ivory over-ear headphones resting on an open blank notebook with a pale mint bookmark, a pencil and gentle paper shadows. Warm off-white studio ground, dark teal details, light clay, understated natural grain, elegant contemporary product illustration with a little hand-drawn texture. The illustrated subjects sit within the central 70% so the app can crop the edges. Horizontal 3:2 composition. No people, no lettering, no labels, no logos or watermarks.

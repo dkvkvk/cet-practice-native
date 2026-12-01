@@ -1,0 +1,764 @@
+import json
+from pathlib import Path, PurePosixPath
+import time
+from datetime import datetime
+from uuid import uuid4
+
+from PySide6.QtCore import QThreadPool, QTimer, QUrl, Qt
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout,
+    QInputDialog, QLabel, QListWidget, QMessageBox, QRadioButton, QScrollArea, QSlider, QSplitter,
+    QTextEdit, QVBoxLayout, QWidget)
+
+from runtime import ASSETS, exam_of, paper_title, read_json, section_title
+from ui import Job, block_text, box, button, choose, label, material_for, material_text, question_options, reader, toolbar
+
+
+def clock(seconds):
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def clear(layout):
+    while layout.count():
+        item = layout.takeAt(0)
+        if item.widget() is not None:
+            item.widget().deleteLater()
+
+
+def open_url(text):
+    url = QUrl(text)
+    if url.scheme() not in {"https", "http"} or not url.host():
+        raise ValueError("链接地址无效。")
+    QDesktopServices.openUrl(url)
+
+
+class Audio(QWidget):
+    def __init__(self, content):
+        super().__init__()
+        self.content = content
+        self.cues = dict(read_json(ASSETS / "cet4ListeningCues.json", {}), **read_json(ASSETS / "cet6ListeningCues.json", {}))
+        self.position_by_paper = {}
+        self.key = ""
+        self.asset = ""
+        self.initial_seek = 0
+        self.job = None
+        self.needs_play = False
+        self.output = QAudioOutput(self)
+        self.player = QMediaPlayer(self)
+        self.player.setAudioOutput(self.output)
+        self.output.setVolume(0.75)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(5)
+        self.toggle = button("播放", self.play, "Primary")
+        self.time = label("00:00 / 00:00", "Muted")
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(0, 0)
+        self.slider.setAccessibleName("听力播放进度")
+        self.slider.sliderMoved.connect(self.player.setPosition)
+        self.slider.sliderReleased.connect(lambda: self.player.setPosition(self.slider.value()))
+        self.slider.actionTriggered.connect(lambda _: self.player.setPosition(self.slider.sliderPosition()))
+        self.speed = QComboBox()
+        for rate in (0.75, 1.0, 1.25, 1.5, 2.0):
+            self.speed.addItem(f"{rate:.2f}×", rate)
+        self.speed.setCurrentIndex(1)
+        self.speed.setAccessibleName("听力播放速度")
+        self.speed.currentIndexChanged.connect(lambda _: self.player.setPlaybackRate(self.speed.currentData()))
+        self.passages = QComboBox()
+        self.passages.setMinimumWidth(148)
+        self.passages.setAccessibleName("听力篇目")
+        self.passages.activated.connect(self.jump_passage)
+        self.volume = QSlider(Qt.Orientation.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setValue(75)
+        self.volume.setFixedWidth(70)
+        self.volume.setAccessibleName("听力音量")
+        self.volume.valueChanged.connect(lambda value: self.output.setVolume(value / 100))
+        row = QHBoxLayout()
+        for control in (self.toggle, self.time):
+            row.addWidget(control)
+        row.addWidget(self.slider, 2)
+        for control in (self.speed, self.passages, self.volume):
+            row.addWidget(control)
+        body.addLayout(row)
+        self.feedback = label("", "Muted")
+        body.addWidget(self.feedback)
+        self.player.positionChanged.connect(self._position_changed)
+        self.player.durationChanged.connect(self._duration_changed)
+        self.player.playbackStateChanged.connect(lambda _: self._caption())
+        self.player.errorOccurred.connect(self._error)
+        hint = "用空格播放或暂停，使用倍速与篇目下拉框重复精听。"
+        self.toggle.setToolTip(hint)
+
+    def select(self, key, asset):
+        if key == self.key:
+            return
+        if self.key:
+            if not self.player.source().isEmpty():
+                self.position_by_paper[self.key] = self.player.position()
+        self.stop_download()
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.key, self.asset = key, asset
+        self.needs_play = False
+        self.initial_seek = self.position_by_paper.get(key, 0)
+        self.passages.clear()
+        self.passages.addItem("跳到篇目", -1)
+        self.passages.setEnabled(False)
+        self.toggle.setEnabled(self.content.audio_available(asset))
+        self.feedback.setText("" if self.toggle.isEnabled() else "该套试卷暂无音频。")
+        self._caption()
+
+    def _caption(self):
+        if self.job:
+            text = "取消下载"
+        elif self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            text = "暂停"
+        elif self.content.audio_available(self.asset) and not self.content.audio_path(self.asset):
+            text = "下载并播放"
+        else:
+            text = "播放"
+        self.toggle.setText(text)
+
+    def play(self):
+        if self.job:
+            self.job.stop.set()
+            self.feedback.setText("正在取消下载…")
+            return
+        if not self.content.audio_available(self.asset):
+            return
+        if not self.player.source().isEmpty():
+            if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                self.player.pause()
+            else:
+                if self.player.duration() > 0 and self.player.position() >= self.player.duration() - 250:
+                    self.player.setPosition(0)
+                self.player.play()
+            return
+        existing = self.content.audio_path(self.asset)
+        if existing:
+            self._open(existing)
+            return
+        asset = self.asset
+        job = self.job = Job(lambda status, stop: self.content.fetch("audio", asset, status, stop))
+        self.feedback.setText("正在获取本套听力…")
+
+        def progress(percent):
+            if job == self.job:
+                self.feedback.setText(f"正在下载本套听力 · {percent}%")
+
+        def done(path):
+            if job == self.job:
+                self.job = None
+                self._open(path)
+
+        def failed(message):
+            if job == self.job:
+                self.job = None
+                self.feedback.setText(message)
+                self._caption()
+
+        job.signals.progress.connect(progress, Qt.ConnectionType.QueuedConnection)
+        job.signals.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
+        job.signals.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+        self._caption()
+
+    def _open(self, path):
+        self.needs_play = True
+        self.player.setSource(QUrl.fromLocalFile(str(path)))
+        self.feedback.setText("本套听力已缓存，可以离线播放。")
+        self.player.play()
+        self._caption()
+
+    def _position_changed(self, position):
+        if not self.slider.isSliderDown():
+            self.slider.setValue(position)
+        self.time.setText(f"{clock(position / 1000)} / {clock(self.player.duration() / 1000)}")
+
+    def _duration_changed(self, duration):
+        self.slider.setMaximum(duration)
+        self._position_changed(self.player.position())
+        if not duration:
+            return
+        if self.initial_seek:
+            self.player.setPosition(min(self.initial_seek, duration))
+            self.initial_seek = 0
+        if self.needs_play:
+            self.needs_play = False
+            self.player.play()
+        cues = self.cues.get(self.key) or {}
+        if abs(cues.get("duration", 0) - duration / 1000) <= 1.5:
+            for cue in cues.get("cues", []):
+                ms = int(cue["start"] * 1000)
+                if 0 <= ms < duration:
+                    self.passages.addItem(f"第 {cue['number']} 篇 · {cue['from']}–{cue['to']} 题", ms)
+        self.passages.setEnabled(self.passages.count() > 1)
+
+    def jump_passage(self, index):
+        value = self.passages.itemData(index)
+        if value is not None and value >= 0:
+            self.player.setPosition(value)
+            self.passages.setCurrentIndex(0)
+
+    def _error(self, _, message):
+        self.feedback.setText(f"音频播放失败。{message}")
+        self.player.setSource(QUrl())
+        self._caption()
+
+    def stop_download(self):
+        if self.job:
+            self.job.stop.set()
+            self.job = None
+
+    def snapshot(self):
+        if not self.key:
+            return "", 0
+        return self.key, self.position_by_paper.get(self.key, 0) / 1000 if self.player.source().isEmpty() else self.player.position() / 1000
+
+
+class QuestionDetail(QDialog):
+    def __init__(self, parent, api, item, launched=None):
+        super().__init__(parent)
+        self.api, self.item = api, item
+        self.setWindowTitle("题目详情 · CET Practice")
+        self.resize(850, 680)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 16, 22, 18)
+        layout.addWidget(label(f"{section_title(item)} · 第 {item.get('q_no', '—')} 题", "Heading"))
+        self.content = reader()
+        layout.addWidget(self.content, 3)
+        layout.addWidget(label("我的笔记", "Heading"))
+        self.note = QTextEdit(placeholderText="记录题意、失分原因或者解题方法")
+        self.note.setPlainText(item.get("note") or "")
+        layout.addWidget(self.note, 1)
+        self.favorite = button("", self.toggle_favorite)
+        self.render()
+        layout.addLayout(toolbar(self.favorite, button("校正题干或答案", self.correct), None,
+                                 button("保存笔记", self.save_note, "Primary"), button("关闭", self.accept)))
+
+    def render(self):
+        item = self.item
+        parts = [item.get("stem") or item.get("preview") or "",
+                 "    ".join(f"{key}  {value}" for key, value in question_options(item, {})),
+                 "参考答案  " + str(item.get("answer") or item.get("answer_word") or "—"),
+                 item.get("analysis_text") or ""]
+        for key in ("answer_check", "evidence", "external_evidence", "analysis"):
+            if item.get(key):
+                parts.append(block_text(item[key]))
+        for material in item.get("materials") or []:
+            parts.append(material_text(material, item.get("section"), True))
+            if material.get("analysis_text"):
+                parts.append(material["analysis_text"])
+        self.content.setPlainText("\n\n".join(str(p) for p in parts if p))
+        self.favorite.setText("取消收藏" if item.get("favorite") else "收藏此题")
+
+    def act(self, work):
+        try:
+            work()
+        except Exception as error:
+            QMessageBox.warning(self, "题目详情", str(error))
+
+    def toggle_favorite(self):
+        def toggle():
+            value = bool(self.item.get("favorite"))
+            self.api.request(f"favorites/{self.item['uid']}", "DELETE" if value else "POST")
+            self.item["favorite"] = not value
+            self.render()
+        self.act(toggle)
+
+    def save_note(self):
+        def save():
+            self.api.request(f"notes/{self.item['uid']}", "PUT", data={"text": self.note.toPlainText()})
+            self.accept()
+        self.act(save)
+
+    def correct(self):
+        name, ok = QInputDialog.getItem(self, "人工校正", "修改哪一项", ["参考答案", "题干"], 0, False)
+        if not ok:
+            return
+        key = "answer" if name == "参考答案" else "stem"
+        value, ok = QInputDialog.getMultiLineText(self, "人工校正", name, str(self.item.get(key) or ""))
+        if not ok or not choose(self, "应用此校正，并以本次内容覆盖本机题库中的这道题？"):
+            return
+        def apply():
+            self.api.request(f"questions/{self.item['uid']}/fix", "POST", data={"field": key, "value": value or None})
+            self.item[key] = value
+            self.render()
+        self.act(apply)
+
+
+class Practice(QDialog):
+    def __init__(self, parent, sid):
+        super().__init__(parent)
+        self.app = parent
+        self.api = parent.api
+        self.sid = sid
+        self.model = self.api.request(f"sessions/{sid}")
+        self.session = self.model["session"]
+        self.paper = self.model["paper"]
+        self.questions = self.model["questions"]
+        if not self.questions:
+            raise RuntimeError("这次练习没有题目。")
+        self.answers = dict(self.session.get("answers") or {})
+        self.audio_paths = {self.paper["paper_key"]: self.paper.get("audio_path") or ""}
+        self.selected = 0
+        self.elapsed = int(self.session.get("elapsed_sec") or 0)
+        self.started = time.monotonic()
+        self.updated = False
+        self.reviewing = bool(self.session.get("submitted_at"))
+        self.listening = self.session.get("mode") == "redo" and all(q["section"] == "listening" for q in self.questions)
+        self.image_job = None
+        self.setWindowTitle("练习工作台 · CET Practice")
+        self.setMinimumSize(960, 620)
+        self.resize(1280, 780)
+        shell = QVBoxLayout(self)
+        shell.setContentsMargins(19, 14, 19, 15)
+        shell.setSpacing(10)
+        title = paper_title(self.paper)
+        mode = "听力专项" if self.listening else "整卷练习" if self.session.get("mode") == "full" else "复习练习"
+        header, header_body = box("Card", 13, 5)
+        self.title = label(f"{title}  ·  {mode}", "Heading")
+        self.timer_text = label("", "Muted")
+        self.save_button = button("保存进度", self.manual_save)
+        self.submit_button = button("交卷", self.submit, "Primary")
+        header_body.addLayout(toolbar(self.title, None, self.timer_text, self.save_button, self.submit_button, button("返回", self.close)))
+        self.result = label("", "Kicker")
+        header_body.addWidget(self.result)
+        shell.addWidget(header)
+
+        columns = QSplitter(Qt.Orientation.Horizontal)
+        columns.setChildrenCollapsible(False)
+        shell.addWidget(columns, 1)
+        nav, nav_body = box("Panel", 12, 8)
+        nav.setMinimumWidth(147)
+        self.section_filter = QComboBox()
+        self.section_filter.addItem("全部题型", "")
+        for section in dict.fromkeys(q["section"] for q in self.questions):
+            self.section_filter.addItem(section_title(next(q for q in self.questions if q["section"] == section)), section)
+        self.navigation = QListWidget()
+        self.navigation.setAccessibleName("题目导航")
+        self.section_filter.currentIndexChanged.connect(lambda _: self.refresh_nav())
+        self.navigation.currentRowChanged.connect(self.navigate)
+        nav_body.addWidget(label("题目导航", "Heading"))
+        nav_body.addWidget(self.section_filter)
+        nav_body.addWidget(self.navigation, 1)
+        columns.addWidget(nav)
+
+        middle, middle_body = box("Panel", 13, 8)
+        self.material_heading = label("阅读材料", "Heading")
+        self.translation = QCheckBox("显示原文译文与参考内容")
+        self.translation.setChecked(True)
+        self.translation.toggled.connect(lambda _: self.render_material())
+        self.image = button("查看题图", self.show_image)
+        middle_body.addLayout(toolbar(self.material_heading, None, self.image))
+        self.material = reader()
+        self.material.setAccessibleName("原文与材料")
+        middle_body.addWidget(self.material, 1)
+        middle_body.addWidget(self.translation)
+        middle_body.addLayout(toolbar(button("标记选中文本", self.mark), button("加入单词本", self.add_word), None,
+                                      button("原卷 PDF", self.show_pdf)))
+        columns.addWidget(middle)
+
+        answer, answer_body = box("Panel", 13, 8)
+        self.question_title = label("", "Heading")
+        self.stem = label("")
+        self.stem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.verdict = label("", "Kicker")
+        self.detail_button = button("解析与笔记", self.details)
+        self.star = button("收藏此题", self.favorite)
+        self.prev = button("← 上一题", lambda: self.step(-1))
+        self.next = button("下一题 →", lambda: self.step(1), "Primary")
+        answer_body.addWidget(self.question_title)
+        choice_scroll = QScrollArea()
+        choice_scroll.setWidgetResizable(True)
+        choice_scroll.setFrameShape(choice_scroll.Shape.NoFrame)
+        choice_content = QWidget()
+        choice_layout = QVBoxLayout(choice_content)
+        choice_layout.setContentsMargins(0, 0, 2, 2)
+        choice_layout.setSpacing(7)
+        choice_layout.addWidget(self.stem)
+        choice_layout.addWidget(self.verdict)
+        self.options_body = QVBoxLayout()
+        choice_layout.addLayout(self.options_body)
+        self.draft = QTextEdit(placeholderText="在这里写下草稿。")
+        self.draft.setMinimumHeight(175)
+        self.draft.textChanged.connect(self.update_draft)
+        choice_layout.addWidget(self.draft)
+        choice_layout.addStretch(1)
+        choice_scroll.setWidget(choice_content)
+        answer_body.addWidget(choice_scroll, 1)
+        answer_body.addLayout(toolbar(self.detail_button, self.star, None, button("清除答案", self.clear_answer)))
+        answer_body.addLayout(toolbar(self.prev, None, self.next))
+        columns.addWidget(answer)
+        columns.setSizes([165, 525, 485])
+        columns.setStretchFactor(1, 3)
+        columns.setStretchFactor(2, 3)
+
+        self.audio = Audio(self.app.content)
+        previous = self.session.get("audio_paper_key")
+        if previous:
+            self.audio.position_by_paper[previous] = int(1000 * (self.session.get("audio_pos") or 0))
+        self.status = label("进度每 5 秒自动保存。", "Muted")
+        footer, footer_body = box("Card", 10, 4)
+        footer_body.addWidget(self.audio)
+        footer_body.addWidget(self.status)
+        shell.addWidget(footer)
+        for key, handler in (("Ctrl+S", self.manual_save), ("Alt+Left", lambda: self.step(-1)), ("Alt+Right", lambda: self.step(1))):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(handler)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(1000)
+        self.auto = QTimer(self)
+        self.auto.timeout.connect(self.autosave)
+        self.auto.start(5000)
+        initial = self.session.get("current_uid")
+        self.selected = next((i for i, q in enumerate(self.questions) if q["uid"] == initial), 0)
+        self.refresh_nav()
+        self.render_result()
+
+    @property
+    def current(self):
+        return self.questions[self.selected]
+
+    @property
+    def material_data(self):
+        return material_for(self.model, self.current)
+
+    def refresh_nav(self):
+        section = self.section_filter.currentData()
+        self.visible = [i for i, q in enumerate(self.questions) if not section or q["section"] == section]
+        if self.selected not in self.visible:
+            self.selected = self.visible[0]
+        self.navigation.blockSignals(True)
+        self.navigation.clear()
+        for index in self.visible:
+            self.navigation.addItem(self.nav_text(index))
+        self.navigation.setCurrentRow(self.visible.index(self.selected))
+        self.navigation.blockSignals(False)
+        self.render_question()
+
+    def nav_text(self, index):
+        q = self.questions[index]
+        result = ((self.session.get("result") or {}).get("detail") or {}).get(q["uid"], {}).get("verdict")
+        symbol = {"correct": "✓", "wrong": "×"}.get(result, "●" if self.answers.get(q["uid"]) else "○")
+        return f"{symbol}  {q.get('q_no', '—')}   {section_title(q)}"
+
+    def navigate(self, item):
+        if item < 0:
+            return
+        self.selected = self.visible[item]
+        self.updated = True
+        self.render_question()
+
+    def step(self, increment):
+        row = self.navigation.currentRow() + increment
+        if 0 <= row < self.navigation.count():
+            self.navigation.setCurrentRow(row)
+
+    def render_question(self):
+        q = self.current
+        uid = q["uid"]
+        self.question_title.setText(f"{section_title(q)} · 第 {q.get('q_no', '—')} 题")
+        self.stem.setText(q.get("stem") or q.get("preview") or
+                          ("请听录音并选择答案。" if q["section"] == "listening" else "请根据左侧材料作答。"))
+        self.verdict.setText("")
+        if self.reviewing:
+            info = ((self.session.get("result") or {}).get("detail") or {}).get(uid, {})
+            verdict = {"correct": "答对", "wrong": "答错", "unanswered": "未作答", "no_key": "无参考答案"}
+            if info:
+                self.verdict.setText(f"{verdict.get(info.get('verdict'), '参考')} · 你的作答 {info.get('choice') or '—'} · 参考答案 {info.get('answer') or '—'}")
+        self.draft.blockSignals(True)
+        self.draft.setPlainText(self.answers.get(uid) or "")
+        self.draft.setReadOnly(self.reviewing)
+        self.draft.blockSignals(False)
+        subjective = q.get("qtype") in {"essay", "translation"}
+        self.draft.setVisible(subjective)
+        clear(self.options_body)
+        if getattr(self, "group", None) is not None:
+            self.group.deleteLater()
+        self.group = QButtonGroup(self)
+        options = question_options(q, self.material_data)
+        for key, value in options:
+            wrapper = QWidget()
+            row = QHBoxLayout(wrapper)
+            row.setContentsMargins(1, 2, 1, 2)
+            radio = QRadioButton(str(key))
+            radio.setAccessibleName(f"选项 {key}")
+            body = label(str(value))
+            body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            row.addWidget(radio)
+            row.addWidget(body, 1)
+            self.group.addButton(radio)
+            radio.setChecked(key == self.answers.get(uid))
+            radio.setEnabled(not self.reviewing)
+            radio.toggled.connect(lambda checked, k=key, question=uid: self.set_answer(question, k) if checked else None)
+            self.options_body.addWidget(wrapper)
+        if not options and not subjective:
+            self.options_body.addWidget(label("这道题暂无可选答案。", "Muted"))
+        self.translation.setEnabled(self.reviewing)
+        self.detail_button.setEnabled(not self.listening or self.reviewing)
+        self.star.setEnabled(True)
+        self.prev.setEnabled(self.navigation.currentRow() > 0)
+        self.next.setEnabled(self.navigation.currentRow() < self.navigation.count() - 1)
+        self.render_material()
+        key = q.get("paper_key", self.paper["paper_key"])
+        if q["section"] == "listening":
+            if key not in self.audio_paths:
+                detail = self.api.request(f"papers/{key}")
+                self.audio_paths[key] = detail["paper"].get("audio_path") or ""
+            self.audio.select(key, self.audio_paths.get(key, ""))
+        else:
+            self.audio.player.pause()
+        self.audio.setVisible(q["section"] == "listening")
+
+    def render_material(self):
+        q = self.current
+        self.material_heading.setText("听力篇目" if q["section"] == "listening" else "原文与材料")
+        self.material.setPlainText(material_text(self.material_data, q["section"], self.reviewing and self.translation.isChecked()))
+        self.apply_marks()
+        self.image.setVisible(self.image_key() is not None)
+
+    def set_answer(self, uid, value):
+        if self.reviewing or self.current["uid"] != uid:
+            return
+        if value:
+            self.answers[uid] = value
+        else:
+            self.answers.pop(uid, None)
+        self.updated = True
+        current_item = self.navigation.currentItem()
+        if current_item:
+            current_item.setText(self.nav_text(self.selected))
+        self.status.setText(f"已作答 {len(self.answers)} / {len(self.questions)} · 待自动保存")
+
+    def update_draft(self):
+        self.set_answer(self.current["uid"], self.draft.toPlainText())
+
+    def clear_answer(self):
+        if not self.reviewing:
+            self.set_answer(self.current["uid"], "")
+            self.render_question()
+
+    def tick(self):
+        elapsed = self.elapsed if self.reviewing else self.elapsed + int(time.monotonic() - self.started)
+        self.timer_text.setText(f"已用 {clock(elapsed)}")
+
+    def flush(self):
+        if self.reviewing:
+            return
+        paper, position = self.audio.snapshot()
+        self.api.request(f"sessions/{self.sid}", "PUT", data={
+            "answers": self.answers, "current_uid": self.current["uid"],
+            "elapsed_sec": self.elapsed + int(time.monotonic() - self.started),
+            "audio_pos": position, "audio_paper_key": paper or None,
+        })
+        self.updated = False
+        self.status.setText(f"已作答 {len(self.answers)} / {len(self.questions)} · 已保存")
+
+    def action(self, work):
+        try:
+            work()
+            return True
+        except Exception as error:
+            QMessageBox.warning(self, "练习工作台", str(error))
+            return False
+
+    def manual_save(self):
+        self.action(self.flush)
+
+    def autosave(self):
+        if not self.reviewing:
+            try:
+                self.flush()
+            except Exception as error:
+                self.status.setText("暂未保存 · " + str(error))
+
+    def submit(self):
+        if self.reviewing or not choose(self, f"已作答 {len(self.answers)} / {len(self.questions)}。确认交卷？", "交卷"):
+            return
+        self.action(self.submit_now)
+
+    def submit_now(self):
+        self.flush()
+        reply = self.api.request(f"sessions/{self.sid}/submit", "POST")
+        self.reviewing = True
+        self.session["result"] = reply["result"]
+        self.render_result()
+        self.model = self.api.request(f"sessions/{self.sid}")
+        self.session = self.model["session"]
+        self.questions = self.model["questions"]
+        self.elapsed = self.session.get("elapsed_sec") or 0
+        self.refresh_nav()
+
+    def render_result(self):
+        self.submit_button.setEnabled(not self.reviewing)
+        self.save_button.setEnabled(not self.reviewing)
+        result = self.session.get("result") or {}
+        self.result.setVisible(bool(result))
+        if not result:
+            return
+        accuracy = result.get("accuracy")
+        info = f"正确 {result.get('correct', 0)}   错误 {result.get('wrong', 0)}   未答 {result.get('unanswered', 0)}"
+        if accuracy is not None:
+            info += f"   客观题正确率 {accuracy:.1%}"
+        score = result.get("score") or {}
+        if score.get("total"):
+            info += f"   参考分 {score.get('earned')} / {score['total']}"
+        self.result.setText(info)
+        self.status.setText(result.get("note") or "本次练习已经交卷，点击题目可以复盘。")
+
+    def details(self):
+        if not self.reviewing and not choose(self, "打开解析会标记此题为已查看参考答案。继续？"):
+            return
+        def show():
+            uid = self.current["uid"]
+            if not self.reviewing:
+                self.api.request(f"sessions/{self.sid}/reveal", "POST", data={"uid": uid})
+            item = self.api.request(f"questions/{uid}", params={"session": self.sid})
+            QuestionDetail(self, self.api, item).exec()
+        self.action(show)
+
+    def favorite(self):
+        def change():
+            uid = self.current["uid"]
+            item = self.api.request(f"questions/{uid}", params={"session": self.sid})
+            found = bool(item.get("favorite"))
+            self.api.request(f"favorites/{uid}", "DELETE" if found else "POST")
+            self.status.setText("已取消收藏。" if found else "已加入收藏，可在复习空间查看。")
+        self.action(change)
+
+    def selection(self):
+        return self.material.textCursor().selectedText().replace("\u2029", "\n").strip()
+
+    def mark(self):
+        cursor = self.material.textCursor()
+        text = cursor.selectedText().replace("\u2029", "\n")
+        if not text.strip() or len(text) > 500:
+            self.status.setText("请选择需要标记的原文，最多 500 字。")
+            return
+        q = self.current
+        def add():
+            self.api.request("marks", "POST", data={
+                "id": str(uuid4()), "paper_key": q.get("paper_key", self.paper["paper_key"]), "section": q["section"],
+                "passage_index": int(q.get("q_no") or 0), "start_offset": cursor.selectionStart(),
+                "end_offset": cursor.selectionEnd(), "text": text, "created_at": datetime.now().isoformat(),
+            })
+            self.apply_marks()
+            self.status.setText("已保存标记，可在复习空间管理。")
+        self.action(add)
+
+    def apply_marks(self):
+        q = self.current
+        marks = self.api.request("marks", params={"paper_key": q.get("paper_key", self.paper["paper_key"]), "section": q["section"]})["marks"]
+        selections = []
+        for entry in marks:
+            if entry["end_offset"] >= self.material.document().characterCount():
+                continue
+            cursor = self.material.textCursor()
+            cursor.setPosition(entry["start_offset"])
+            cursor.setPosition(entry["end_offset"], QTextCursor.MoveMode.KeepAnchor)
+            if cursor.selectedText().replace("\u2029", "\n") == entry["text"]:
+                selection = QTextEdit.ExtraSelection()
+                selection.cursor = cursor
+                theme = QTextCharFormat()
+                theme.setBackground(QBrush(QColor("#f5e2a4")))
+                theme.setForeground(QBrush(QColor("#24362b")))
+                selection.format = theme
+                selections.append(selection)
+        self.material.setExtraSelections(selections)
+
+    def add_word(self):
+        text = self.selection()
+        if len(text) > 160 or not text:
+            self.status.setText("请先选择一个英文单词或短语。")
+            return
+        found = self.app.book.merge([{"term": text}])
+        self.status.setText("已加入单词本。" if found else "已在单词本，或选中文本不是英文词语。")
+
+    def image_key(self):
+        images = (self.material_data.get("content") or {}).get("images") or []
+        for image in images:
+            path = image if isinstance(image, str) else image.get("src", image.get("path", ""))
+            key = str(path).lstrip("/")
+            if key.startswith("kaoyan-assets/") and key in self.app.content.manifest["bank"]:
+                return key
+        return None
+
+    def show_image(self):
+        key = self.image_key()
+        if not key or self.image_job:
+            return
+        self.status.setText("正在加载原卷题图…")
+        job = self.image_job = Job(lambda status, stop: self.app.content.fetch("bank", key, status, stop))
+        def show(path):
+            self.image_job = None
+            if not self.isVisible():
+                return
+            dialog = QDialog(self)
+            dialog.setWindowTitle("原卷题图")
+            dialog.resize(900, 640)
+            layout = QVBoxLayout(dialog)
+            picture = QLabel()
+            image = QPixmap(str(path))
+            picture.setPixmap(image if image.width() <= 840 else image.scaledToWidth(840, Qt.TransformationMode.SmoothTransformation))
+            scroll = QScrollArea()
+            scroll.setWidget(picture)
+            layout.addWidget(scroll)
+            dialog.exec()
+            self.status.setText("原卷题图已缓存。")
+        def failed(message):
+            self.image_job = None
+            self.status.setText(message)
+        job.signals.succeeded.connect(show, Qt.ConnectionType.QueuedConnection)
+        job.signals.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def show_pdf(self):
+        from ui import opened_file
+        key = self.current.get("paper_key", self.paper["paper_key"])
+        item = self.api.request(f"papers/{key}")
+        collection = (self.model.get("pdfs_by_paper") or {}).get(key) or []
+        links = {row.get("label", f"原卷 {i+1}") + f" · {i+1}": row.get("url")
+                 for i, row in enumerate(collection) if isinstance(row, dict) and row.get("url")}
+        folder = self.app.prefs.get("pdf_folder")
+        if folder:
+            parent = Path(folder).resolve()
+            for name in item.get("raw_pdfs") or []:
+                file = (parent / str(name)).resolve()
+                if file.is_relative_to(parent) and file.is_file():
+                    links[file.name] = file
+        if not links:
+            QMessageBox.information(self, "原卷 PDF", "本套暂无可打开的 PDF。可在设置中指向已下载的原卷目录。")
+        else:
+            choice, accepted = QInputDialog.getItem(self, "原卷 PDF", "选择资料", list(links), 0, False)
+            if accepted:
+                target = links[choice]
+                opened_file(target) if isinstance(target, Path) else open_url(target)
+
+    def closeEvent(self, event):
+        if not self.reviewing:
+            try:
+                self.flush()
+            except Exception as error:
+                if not choose(self, f"保存失败。{error}\n仍要关闭练习吗？"):
+                    event.ignore()
+                    return
+        self.timer.stop()
+        self.auto.stop()
+        self.audio.stop_download()
+        self.audio.player.stop()
+        if self.image_job:
+            self.image_job.stop.set()
+        event.accept()
+
+    def keyPressEvent(self, event):
+        if (event.key() == Qt.Key.Key_Space and self.audio.isVisible()
+                and not isinstance(self.focusWidget(), (QTextEdit, QRadioButton, QComboBox))):
+            self.audio.play()
+            event.accept()
+        else:
+            super().keyPressEvent(event)

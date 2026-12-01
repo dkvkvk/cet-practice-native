@@ -1,0 +1,125 @@
+"""Run in Windows CI against a fresh profile and selected official release assets."""
+from pathlib import Path
+import os
+import sys
+import tempfile
+import threading
+import time
+
+from desktop_main import Window, create_application
+from practice import Practice, QuestionDetail
+from runtime import write_json
+
+
+def until(app, result, seconds=45):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if result():
+            return
+        time.sleep(0.04)
+    raise AssertionError("Timed out in the native event loop")
+
+
+def main():
+    report = Path(sys.argv[1])
+    report.mkdir(parents=True, exist_ok=True)
+    app = create_application()
+    with tempfile.TemporaryDirectory(prefix="cet-qt-audit-") as path:
+        window = Window(Path(path))
+        window.resize(1280, 800)
+        window.show()
+        app.processEvents()
+        assert not window.content.bank_ready() and window.api.client is None
+        print("Startup without question bank; checking flashcard persistence.")
+        window.go("words")
+        word = window.words.current
+        window.words.show_meaning()
+        window.words.rate(True)
+        assert window.book.items[word]["stage"] == 1
+        assert window.book.merge([{"term": "office hours", "meaning": "办公时间"}, {"term": "OFFICE HOURS"}]) == 1
+        assert (Path(path) / "vocabulary.json").is_file()
+        window.go("papers")
+        print("Fetching only the database and import report.")
+        window.prepare()
+        until(app, lambda: window.job is None, 120)
+        assert window.api.client is not None, window.papers.gate_caption.text()
+        assert window.content.bank_ready()
+        for exam, count in (("cet4", 46), ("cet6", 76), ("kaoyan", 46)):
+            assert len(window.api.request("papers", params={"exam": exam})["papers"]) == count
+        app.processEvents()
+        assert window.grab().save(str(report / "paper-library.png"))
+        api = window.api
+        paper = next(row for row in window.papers.source if window.content.audio_available(row.get("audio_path")))
+        meta = api.request(f"papers/{paper['paper_key']}")
+        questions = [q for q in meta["questions"] if q["section"] == "listening"]
+        assert len(questions) >= 20 and not list(window.content.cache.rglob("*.m4a"))
+        ids = [q["uid"] for q in questions]
+        sid = api.request("sessions/redo", "POST", data={"uids": ids, "mode": "redo"})["session_id"]
+        dialog = Practice(window, sid)
+        dialog.show()
+        app.processEvents()
+        assert not dialog.detail_button.isEnabled() and dialog.listening
+        known = next(q for q in dialog.questions if q.get("has_answer") and q.get("options"))
+        dialog.selected = dialog.questions.index(known)
+        dialog.refresh_nav()
+        answer = api.request(f"questions/{known['uid']}")["answer"]
+        incorrect = next(option["key"] for option in known["options"] if option["key"] != answer)
+        dialog.set_answer(known["uid"], incorrect)
+        dialog.flush()
+        assert api.request(f"sessions/{sid}")["session"]["answers"][known["uid"]] == incorrect
+        print("Testing media loading and chapter seek.")
+        dialog.audio.output.setMuted(True)
+        assert dialog.audio.toggle.text() == "下载并播放"
+        dialog.audio.play()
+        until(app, lambda: dialog.audio.player.duration() > 0 and dialog.audio.passages.count() > 1, 100)
+        assert len(list(window.content.cache.rglob("*.m4a"))) == 1
+        dialog.audio.player.pause()
+        sought = dialog.audio.passages.itemData(1)
+        dialog.audio.jump_passage(1)
+        until(app, lambda: abs(dialog.audio.player.position() - sought) < 1500)
+        assert dialog.grab().save(str(report / "listening.png"))
+        dialog.submit_now()
+        assert dialog.reviewing and dialog.session["result"]["wrong"] == 1
+        assert dialog.detail_button.isEnabled()
+        wrong = api.request("review/wrong")["wrong"]
+        assert len(wrong) == 1 and wrong[0]["uid"] == known["uid"]
+        item = api.request(f"questions/{known['uid']}")
+        detail = QuestionDetail(dialog, api, item)
+        detail.note.setPlainText("Review in Windows CI")
+        detail.toggle_favorite()
+        detail.save_note()
+        assert api.request(f"questions/{known['uid']}")["favorite"]
+        assert api.request(f"questions/{known['uid']}")["note"] == "Review in Windows CI"
+        dialog.close()
+        full = api.request("sessions", "POST", params={"paper_key": paper["paper_key"]})["session_id"]
+        exercise = Practice(window, full)
+        exercise.show()
+        first_reading = next(i for i, q in enumerate(exercise.questions) if q["section"] == "reading1")
+        exercise.selected = first_reading
+        exercise.refresh_nav()
+        pointer = exercise.material.textCursor()
+        from PySide6.QtGui import QTextCursor
+        pointer.setPosition(0)
+        pointer.setPosition(8, QTextCursor.MoveMode.KeepAnchor)
+        exercise.material.setTextCursor(pointer)
+        exercise.mark()
+        assert api.request("marks/all")["marks"]
+        exercise.close()
+        window.go("review")
+        window.review.section.setCurrentIndex(window.review.section.findData("listening"))
+        assert len(window.review.rows) == 1
+        window.go("report")
+        assert "76 套试卷" in window.report.summary.text()
+        backup = api.request("backup/export")
+        api.request("backup/import", "POST", params={"merge": "true"}, data={"data": backup})
+        assert window.content.audio_path(paper["audio_path"]).is_file()
+        window.close()
+        app.processEvents()
+    write_json(report / "flow-check.json", {"windows_qt": True, "cued_audio": True, "offline_words": True,
+        "selective_audio": True, "grading": True, "notes_favorites": True, "annotations": True, "backup": True})
+    print("Windows Qt flows passed.")
+
+
+if __name__ == "__main__":
+    main()

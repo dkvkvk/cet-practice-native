@@ -1,0 +1,267 @@
+from collections import deque
+import csv
+from datetime import datetime
+import json
+import re
+import time
+
+from PySide6.QtCore import QLocale
+from PySide6.QtTextToSpeech import QTextToSpeech
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHeaderView, QLineEdit, QMessageBox, QTabWidget, QVBoxLayout, QWidget)
+
+from runtime import ASSETS, read_json, write_json
+from ui import box, button, choose, label, reader, set_rows, table, toolbar
+
+
+class WordBook:
+    intervals = (1, 3, 7, 14, 30)
+
+    def __init__(self, profile):
+        self.path = profile / "vocabulary.json"
+        raw = read_json(self.path, None)
+        if raw is None:
+            raw = [{"term": term, "meaning": meaning}
+                   for term, meaning in (line.split("\t", 1) for line in
+                   (ASSETS / "words.tsv").read_text(encoding="utf-8-sig").splitlines() if "\t" in line)]
+        self.items = {}
+        self.merge(raw, save=False)
+
+    def merge(self, rows, save=True):
+        fresh = dict(self.items)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            term = str(row.get("term", row.get("Term", ""))).strip()
+            if not 0 < len(term) <= 160 or not re.search(r"[A-Za-z]", term):
+                continue
+            key = term.casefold()
+            if key in fresh:
+                continue
+            due = row.get("due", 0)
+            if "DueUtc" in row:
+                due = max(0, float(row["DueUtc"]) / 10000000 - 62135596800)
+            fresh[key] = {"term": term, "meaning": str(row.get("meaning", row.get("Meaning", ""))).strip()[:3000],
+                          "stage": min(4, max(0, int(row.get("stage", row.get("Stage", 0))))),
+                          "due": min(4102444800, max(0, float(due)))}
+        added = len(fresh) - len(self.items)
+        if save:
+            self._commit(fresh)
+        else:
+            self.items = fresh
+        return added
+
+    def _commit(self, fresh):
+        write_json(self.path, list(fresh.values()))
+        self.items = fresh
+
+    def edit(self, term, meaning, previous=None):
+        term = term.strip()
+        if not 0 < len(term) <= 160 or not re.search(r"[A-Za-z]", term):
+            raise ValueError("请输入英文单词或短语。")
+        key = term.casefold()
+        fresh = dict(self.items)
+        if previous and previous != key and key in fresh:
+            raise ValueError("单词本已存在这个词，请先选择它再修改。")
+        old = fresh.pop(previous, None) if previous else fresh.get(key)
+        fresh[key] = dict(old or {"stage": 0, "due": 0}, term=term, meaning=meaning.strip()[:3000])
+        self._commit(fresh)
+        return key
+
+    def rate(self, key, known):
+        fresh = dict(self.items)
+        old = fresh[key]
+        step = old["stage"]
+        due = time.time() + (self.intervals[step] * 86400 if known else 600)
+        fresh[key] = dict(old, stage=min(step + 1, 4) if known else 0, due=due)
+        self._commit(fresh)
+
+    def remove(self, key):
+        fresh = dict(self.items)
+        fresh.pop(key, None)
+        self._commit(fresh)
+
+
+class VocabularyPage(QWidget):
+    def __init__(self, book):
+        super().__init__()
+        self.book = book
+        self.engine = None
+        self.current = None
+        self.editing = None
+        self.rows = []
+        self.queue = deque()
+        self.total = 0
+        self.finished = 0
+        panel = QVBoxLayout(self)
+        panel.setContentsMargins(26, 18, 26, 21)
+        panel.addWidget(label("背单词", "Title"))
+        tabs = QTabWidget()
+        panel.addWidget(tabs, 1)
+
+        review, review_body = box()
+        self.mode = QComboBox()
+        for key, name in (("due", "到期复习"), ("all", "全部词卡"), ("new", "未掌握")):
+            self.mode.addItem(name, key)
+        self.progress = label("", "Muted")
+        review_body.addLayout(toolbar(self.mode, button("开始一轮", self.start), None, self.progress))
+        flash, flash_body = box("Hero", 30)
+        self.word = label("", "Display")
+        self.meaning = reader()
+        self.meaning.setMaximumHeight(125)
+        flash_body.addWidget(self.word)
+        flash_body.addWidget(self.meaning)
+        review_body.addWidget(flash, 1)
+        self.reveal = button("显示释义", self.show_meaning, "Primary")
+        self.listen = button("朗读单词", self.speak)
+        self.known = button("认识", lambda: self.rate(True))
+        self.unknown = button("不认识", lambda: self.rate(False))
+        self.skip = button("跳过", self.advance)
+        review_body.addLayout(toolbar(self.listen, self.reveal, None, self.unknown, self.known, self.skip))
+        tabs.addTab(review, "词卡复习")
+
+        library, library_body = box()
+        self.search = QLineEdit(placeholderText="搜索英文或中文释义")
+        self.search.textChanged.connect(lambda _: self.refresh())
+        library_body.addLayout(toolbar(self.search, button("导入词表", self.import_words), button("导出词表", self.export_words)))
+        self.list = table(["单词或短语", "中文释义", "下次复习"])
+        self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.list.cellDoubleClicked.connect(self.load_for_edit)
+        library_body.addWidget(self.list, 1)
+        self.edit_term = QLineEdit(placeholderText="英文单词或短语")
+        self.edit_meaning = QLineEdit(placeholderText="中文释义")
+        library_body.addLayout(toolbar(self.edit_term, self.edit_meaning, button("保存", self.add_word, "Primary"),
+                                       button("新建", self.clear_edit), button("删除选中", self.delete_word)))
+        tabs.addTab(library, "我的单词本")
+        tabs.currentChanged.connect(lambda _: self.refresh())
+        self.start()
+
+    def refresh(self):
+        text = self.search.text().strip().casefold()
+        self.rows = sorted((key for key, word in self.book.items.items() if not text
+                            or text in key or text in word["meaning"].casefold()))
+        set_rows(self.list, [(self.book.items[key]["term"], self.book.items[key]["meaning"] or "待补释义",
+                              datetime.fromtimestamp(self.book.items[key]["due"]).strftime("%m/%d %H:%M")
+                              if self.book.items[key]["due"] > time.time() else "可以复习")
+                             for key in self.rows])
+
+    def start(self):
+        mode = self.mode.currentData()
+        now = time.time()
+        self.queue = deque(key for key, _ in sorted(self.book.items.items(), key=lambda item: item[1]["due"])
+                           if mode == "all" or (mode == "due" and self.book.items[key]["due"] <= now)
+                           or (mode == "new" and self.book.items[key]["stage"] == 0))
+        self.total, self.finished, self.current = len(self.queue), 0, None
+        self.advance()
+
+    def advance(self):
+        if self.current:
+            self.finished += 1
+        self.current = None
+        while self.queue and self.current is None:
+            candidate = self.queue.popleft()
+            if candidate in self.book.items:
+                self.current = candidate
+        self.progress.setText(f"本轮 {self.finished} / {self.total} · 共 {len(self.book.items)} 词")
+        self.word.setText(self.book.items[self.current]["term"] if self.current else "本轮结束" if self.total else "当前没有待复习词卡")
+        self.meaning.setPlainText("先回忆中文意思，再揭晓词卡。" if self.current else "可切换复习范围，也可以导入自己的单词表。")
+        for control in (self.reveal, self.listen, self.skip):
+            control.setEnabled(self.current is not None)
+        self.known.setEnabled(False)
+        self.unknown.setEnabled(False)
+
+    def show_meaning(self):
+        if self.current in self.book.items:
+            self.meaning.setPlainText(self.book.items[self.current]["meaning"] or "待补释义。")
+            self.known.setEnabled(True)
+            self.unknown.setEnabled(True)
+
+    def rate(self, known):
+        if self.current in self.book.items and self.attempt(lambda: self.book.rate(self.current, known)):
+            self.advance()
+
+    def speak(self):
+        if self.current not in self.book.items:
+            return
+        if not self.engine:
+            self.engine = QTextToSpeech(self)
+            locales = [lang for lang in self.engine.availableLocales() if lang.language() == QLocale.Language.English]
+            if not locales:
+                QMessageBox.information(self, "朗读", "请在 Windows 语言设置中安装英文语音。")
+                return
+            self.engine.setLocale(locales[0])
+        self.engine.stop()
+        self.engine.say(self.book.items[self.current]["term"])
+
+    def load_for_edit(self, row, _):
+        if row < 0:
+            return
+        self.editing = self.rows[row]
+        values = self.book.items[self.editing]
+        self.edit_term.setText(values["term"])
+        self.edit_meaning.setText(values["meaning"])
+
+    def clear_edit(self):
+        self.editing = None
+        self.edit_term.clear()
+        self.edit_meaning.clear()
+
+    def add_word(self):
+        if self.attempt(lambda: self.book.edit(self.edit_term.text(), self.edit_meaning.text(), self.editing)):
+            self.refresh()
+            self.clear_edit()
+
+    def add_selected_text(self, text):
+        return self.book.merge([{"term": text}])
+
+    def delete_word(self):
+        index = self.list.currentRow()
+        if index >= 0:
+            key = self.rows[index]
+            if choose(self, f"删除词卡「{self.book.items[key]['term']}」？", "我的单词本"):
+                if self.attempt(lambda: self.book.remove(key)):
+                    if self.current == key:
+                        self.advance()
+                    self.refresh()
+                    self.clear_edit()
+
+    def import_words(self):
+        from pathlib import Path
+        filename, _ = QFileDialog.getOpenFileName(self, "导入 UTF-8 词表", "", "词表 (*.txt *.tsv *.csv *.json)")
+        if not filename:
+            return
+
+        def load():
+            path = Path(filename)
+            text = path.read_text(encoding="utf-8-sig")
+            if path.suffix.lower() == ".json":
+                rows = json.loads(text)
+                if isinstance(rows, dict):
+                    rows = rows.get("vocabulary", [])
+            else:
+                delimiter = "," if path.suffix.lower() == ".csv" else "\t"
+                rows = [{"term": r[0], "meaning": r[1] if len(r) > 1 else ""}
+                        for r in csv.reader(text.splitlines(), delimiter=delimiter) if r]
+            count = self.book.merge(rows)
+            self.refresh()
+            QMessageBox.information(self, "导入词表", f"新增 {count} 个词，已有词卡的复习进度保留。")
+
+        self.attempt(load)
+
+    def export_words(self):
+        filename, _ = QFileDialog.getSaveFileName(self, "导出词表", "单词本.tsv", "TSV (*.tsv)")
+        if not filename:
+            return
+
+        def export():
+            with open(filename, "w", encoding="utf-8-sig", newline="") as file:
+                csv.writer(file, delimiter="\t").writerows((row["term"], row["meaning"]) for row in self.book.items.values())
+
+        self.attempt(export)
+
+    def attempt(self, work):
+        try:
+            work()
+            return True
+        except Exception as error:
+            QMessageBox.warning(self, "单词本", str(error))
+            return False

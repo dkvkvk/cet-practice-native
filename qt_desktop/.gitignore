@@ -1,0 +1,6 @@
+__pycache__/
+assets/content-index.json
+assets/app.ico
+assets/study-hero-display.jpg
+dist/
+build/

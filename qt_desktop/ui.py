@@ -1,0 +1,262 @@
+from pathlib import Path
+import re
+import threading
+
+from PySide6.QtCore import QObject, QRunnable, Signal, Qt
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QMessageBox, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
+
+from runtime import ASSETS, Cancelled
+
+
+def button(text, handler=None, style="Secondary"):
+    control = QPushButton(text)
+    control.setAutoDefault(False)
+    control.setObjectName(style)
+    control.setCursor(Qt.CursorShape.PointingHandCursor)
+    if handler:
+        control.clicked.connect(lambda _=False: handler())
+    return control
+
+
+def label(text, style=""):
+    obj = QLabel(text)
+    obj.setWordWrap(True)
+    obj.setTextFormat(Qt.TextFormat.PlainText)
+    obj.setObjectName(style)
+    return obj
+
+
+def box(name="Card", margin=20, spacing=12):
+    view = QFrame()
+    view.setObjectName(name)
+    layout = QVBoxLayout(view)
+    layout.setContentsMargins(margin, margin, margin, margin)
+    layout.setSpacing(spacing)
+    return view, layout
+
+
+def toolbar(*items):
+    layout = QHBoxLayout()
+    layout.setSpacing(8)
+    for item in items:
+        if item is None:
+            layout.addStretch(1)
+        else:
+            layout.addWidget(item)
+    return layout
+
+
+def table(headers):
+    widget = QTableWidget(0, len(headers))
+    widget.setHorizontalHeaderLabels(headers)
+    widget.setAlternatingRowColors(True)
+    widget.verticalHeader().hide()
+    widget.verticalHeader().setDefaultSectionSize(41)
+    widget.horizontalHeader().setStretchLastSection(True)
+    widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    widget.setShowGrid(False)
+    return widget
+
+
+def set_rows(widget, rows):
+    widget.setUpdatesEnabled(False)
+    widget.setRowCount(len(rows))
+    for index, values in enumerate(rows):
+        for col, value in enumerate(values):
+            item = QTableWidgetItem(str(value if value is not None else "—"))
+            widget.setItem(index, col, item)
+    widget.setUpdatesEnabled(True)
+
+
+def reader():
+    view = QTextEdit()
+    view.setReadOnly(True)
+    view.setAcceptRichText(False)
+    view.document().setDocumentMargin(13)
+    return view
+
+
+def scroll_body():
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    content = QWidget()
+    layout = QVBoxLayout(content)
+    layout.setContentsMargins(26, 17, 26, 22)
+    layout.setSpacing(17)
+    scroll.setWidget(content)
+    return scroll, layout
+
+
+def choose(parent, text, title="英语研习室"):
+    return QMessageBox.question(parent, title, text, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+
+class HeroImage(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        display = ASSETS / "study-hero-display.jpg"
+        self.pixmap = QPixmap(str(display if display.exists() else ASSETS / "study-hero.png"))
+        self.setMinimumSize(220, 147)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        path = QPainterPath()
+        from PySide6.QtCore import QRectF
+        path.addRoundedRect(QRectF(self.rect()), 16, 16)
+        p.setClipPath(path)
+        if not self.pixmap.isNull():
+            image = self.pixmap.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                       Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap((self.width() - image.width()) // 2, (self.height() - image.height()) // 2, image)
+        else:
+            p.fillRect(self.rect(), QColor("#edf2e5"))
+
+
+class Signals(QObject):
+    succeeded = Signal(object)
+    failed = Signal(str)
+    progress = Signal(int)
+
+
+class Job(QRunnable):
+    def __init__(self, action):
+        super().__init__()
+        self.action = action
+        self.signals = Signals()
+        self.stop = threading.Event()
+
+    def run(self):
+        try:
+            result = self.action(self.signals.progress.emit, self.stop)
+        except Cancelled:
+            self.signals.failed.emit("下载已取消。")
+        except Exception as error:
+            self.signals.failed.emit(str(error))
+        else:
+            self.signals.succeeded.emit(result)
+
+
+def stylesheet(dark):
+    pal = (dict(bg="#141e1a", sheet="#1e2b25", faint="#263730", border="#375146",
+                ink="#f0f5ef", mute="#b6c5ba", accent="#70d0ae", on="#13281f", nav="#172620")
+           if dark else dict(bg="#f5f5ef", sheet="#ffffff", faint="#edf3ed", border="#dce6df",
+                             ink="#20372f", mute="#526b62", accent="#176d56", on="#ffffff", nav="#e8efe7"))
+    return """
+    QWidget {{ background:{bg}; color:{ink}; font-size:14px; }}
+    QMainWindow, QDialog, QScrollArea {{ background:{bg}; }}
+    QFrame#Sidebar {{ background:{nav}; border:0; border-right:1px solid {border}; }}
+    QFrame#Card, QFrame#Panel {{ background:{sheet}; border:1px solid {border}; border-radius:16px; }}
+    QFrame#Hero {{ background:{faint}; border:1px solid {border}; border-radius:20px; }}
+    QFrame#Card QWidget, QFrame#Panel QLabel, QFrame#Hero QLabel, QFrame#Sidebar QLabel {{ background:transparent; }}
+    QLabel {{ background:transparent; }}
+    QLabel#Brand {{ font-size:22px; font-weight:750; }}
+    QLabel#Title {{ font-size:28px; font-weight:750; }}
+    QLabel#Heading {{ font-size:18px; font-weight:700; }}
+    QLabel#Display {{ font-size:35px; font-weight:730; }}
+    QLabel#Muted {{ color:{mute}; font-size:13px; }}
+    QLabel#Kicker {{ color:{accent}; font-size:13px; font-weight:700; }}
+    QPushButton {{ border:1px solid {border}; background:{sheet}; border-radius:8px; padding:7px 12px; min-height:17px; font-weight:600; }}
+    QPushButton:hover {{ border-color:{accent}; }}
+    QPushButton:disabled {{ color:{mute}; background:{faint}; }}
+    QPushButton#Primary {{ color:{on}; background:{accent}; border-color:{accent}; }}
+    QPushButton#Primary:disabled {{ color:{mute}; background:{faint}; border-color:{border}; }}
+    QPushButton#Nav {{ text-align:left; border:0; padding:10px 14px; background:transparent; }}
+    QPushButton#Nav:hover, QPushButton#Nav[active="true"] {{ color:{accent}; background:{sheet}; }}
+    QLineEdit, QTextEdit, QListWidget, QTableWidget, QComboBox, QSpinBox {{
+        background:{sheet}; border:1px solid {border}; border-radius:8px; padding:6px; selection-background-color:{accent}; selection-color:{on};
+    }}
+    QLineEdit:focus, QTextEdit:focus, QComboBox:focus {{ border-color:{accent}; }}
+    QTableWidget {{ alternate-background-color:{faint}; gridline-color:{border}; }}
+    QHeaderView::section {{ background:{faint}; color:{mute}; font-weight:650; padding:9px; border:0; border-bottom:1px solid {border}; }}
+    QTabWidget::pane {{ border:1px solid {border}; margin-top:-1px; background:{sheet}; border-radius:10px; }}
+    QTabBar::tab {{ background:{faint}; border:1px solid {border}; padding:8px 16px; border-top-left-radius:8px; border-top-right-radius:8px; }}
+    QTabBar::tab:selected {{ background:{sheet}; color:{accent}; font-weight:700; }}
+    QListWidget::item {{ padding:7px 9px; border-radius:6px; }}
+    QRadioButton {{ padding:9px 5px; }}
+    QProgressBar {{ border:0; background:{border}; height:7px; border-radius:3px; color:{ink}; }}
+    QProgressBar::chunk {{ background:{accent}; border-radius:3px; }}
+    QSplitter::handle {{ background:{bg}; width:7px; }}
+    """.format(**pal)
+
+
+def block_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, list):
+        return "\n".join(filter(None, map(block_text, value)))
+    if isinstance(value, dict):
+        if any(k in value for k in ("en", "cn", "text")):
+            prefix = " · ".join(str(value[k]) for k in ("speaker", "label") if value.get(k))
+            body = "\n".join(str(value[k]) for k in ("text", "en", "cn") if value.get(k))
+            return (prefix + "\n" + body).strip() if prefix else body
+        return "\n".join(block_text(item) for item in value.values() if isinstance(item, (str, list, dict)))
+    return ""
+
+
+def material_for(session, question):
+    by_paper = session.get("sections_by_paper") or {}
+    sections = by_paper.get(question.get("paper_key"), session.get("sections") or {})
+    part = sections.get(question.get("section"), {})
+    return part.get(question.get("group_key")) or part.get("main") or next(iter(part.values()), {})
+
+
+def material_text(material, section, references=False):
+    content = material.get("content") or {}
+    blocks = [block_text(material.get("directions")), block_text(content.get("title"))]
+    if section == "listening":
+        groups = content.get("groups") or []
+        if not references:
+            blocks.append("请听录音作答。交卷后可查看录音原文和译文。")
+        for index, group in enumerate(groups):
+            if not isinstance(group, dict):
+                continue
+            blocks.append(f"篇目 {index + 1} · 第 {group.get('from', '—')}–{group.get('to', '—')} 题")
+            if references:
+                blocks.append(block_text(group.get("lines")))
+    else:
+        for name in ("prompt", "passage", "passage2", "passages", "paragraphs", "texts", "sentences",
+                     "instructions", "prose", "options"):
+            if content.get(name):
+                blocks.append(block_text(content[name]))
+        word_bank = content.get("word_bank") or []
+        if word_bank:
+            blocks.append("词库\n" + "   ".join(f"{word.get('key', '')}  {word.get('text', '')}" for word in word_bank))
+    if references:
+        translation = material.get("translation") or {}
+        ref = (("参考译文", content.get("reference_translation") or translation.get("passage_translation")),
+               ("文章段落译文", content.get("reference_paragraphs") or translation.get("paragraph_translations")),
+               ("参考范文", content.get("model_essay")),
+               ("范文译文", content.get("model_essay_cn")),
+               ("句子精讲", content.get("sentence_insights")))
+        blocks.extend(title + "\n" + block_text(value) for title, value in ref if value)
+    return re.sub(r"__\((\d+)\)__", r"〔\1〕", "\n\n".join(filter(None, blocks))) or "本题暂无附加材料。"
+
+
+def question_options(question, material):
+    options = question.get("options") or []
+    content = material.get("content") or {}
+    if not options and question.get("qtype") == "blank":
+        options = content.get("word_bank") or []
+    if not options and question.get("qtype") == "match":
+        options = [{"key": block.get("label", "").strip("[]"), "text": "对应段落"}
+                   for block in content.get("paragraphs", []) if isinstance(block, dict)]
+    return [(item.get("key", ""), item.get("text", "")) for item in options
+            if isinstance(item, dict) and item.get("key")]
+
+
+def opened_file(path):
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    return QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).resolve())))
