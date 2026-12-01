@@ -8,9 +8,11 @@ import time
 def verify(application, output):
     from desktop_main import Window
     from runtime import ASSETS, write_json
+    from PySide6.QtGui import QFontMetrics
 
     output = Path(output)
     application.setQuitOnLastWindowClosed(False)
+    assert QFontMetrics(application.font()).inFont("研"), "Native UI font cannot render its Chinese labels"
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cet-installed-check-") as temporary:
         window = Window(Path(temporary))
@@ -60,5 +62,5 @@ def verify(application, output):
             application.processEvents()
     write_json(output / "installed-check.json", {"native": "PySide6 Qt Widgets", "offline_words": True,
         "exam_bank_inside_installer": False, "audio_inside_installer": False, "headphone_illustration": True,
-        "installed_backend_and_player": bool(fixture)})
+        "installed_backend_and_player": bool(fixture), "chinese_font": application.font().family()})
     return 0

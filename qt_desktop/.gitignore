@@ -2,5 +2,7 @@ __pycache__/
 assets/content-index.json
 assets/app.ico
 assets/study-hero-display.jpg
+assets/CETStudySans.ttf
+assets/OFL-NotoSansSC.txt
 dist/
 build/

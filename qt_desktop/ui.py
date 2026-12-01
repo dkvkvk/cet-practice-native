@@ -155,7 +155,7 @@ def stylesheet(dark):
     QFrame#Sidebar {{ background:{nav}; border:0; border-right:1px solid {border}; }}
     QFrame#Card, QFrame#Panel {{ background:{sheet}; border:1px solid {border}; border-radius:16px; }}
     QFrame#Hero {{ background:{faint}; border:1px solid {border}; border-radius:20px; }}
-    QFrame#Card QWidget, QFrame#Panel QLabel, QFrame#Hero QLabel, QFrame#Sidebar QLabel {{ background:transparent; }}
+    QFrame#Card QLabel, QFrame#Panel QLabel, QFrame#Hero QLabel, QFrame#Sidebar QLabel {{ background:transparent; }}
     QLabel {{ background:transparent; }}
     QLabel#Brand {{ font-size:22px; font-weight:750; }}
     QLabel#Title {{ font-size:28px; font-weight:750; }}
@@ -183,6 +183,12 @@ def stylesheet(dark):
     QRadioButton {{ padding:9px 5px; }}
     QProgressBar {{ border:0; background:{border}; height:7px; border-radius:3px; color:{ink}; }}
     QProgressBar::chunk {{ background:{accent}; border-radius:3px; }}
+    QSlider::groove:horizontal {{ border:0; height:5px; background:{border}; border-radius:2px; }}
+    QSlider::sub-page:horizontal {{ background:{accent}; border-radius:2px; }}
+    QSlider::handle:horizontal {{ margin:-5px 0; width:15px; background:{accent}; border-radius:7px; }}
+    QScrollBar:vertical {{ background:{sheet}; width:9px; margin:2px 0; }}
+    QScrollBar::handle:vertical {{ background:{border}; min-height:22px; border-radius:4px; }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
     QSplitter::handle {{ background:{bg}; width:7px; }}
     """.format(**pal)
 

@@ -7,7 +7,7 @@ import sys
 import threading
 
 from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt
-from PySide6.QtGui import QFont, QIcon, QPalette
+from PySide6.QtGui import QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
     QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
@@ -49,7 +49,6 @@ class Papers(QWidget):
         intro = QVBoxLayout()
         intro.setSpacing(7)
         intro.addStretch(1)
-        intro.addWidget(label("CET PRACTICE", "Kicker"))
         self.heading = label("今天练哪一套？", "Title")
         intro.addWidget(self.heading)
         self.subtitle = label("四六级历年真题和考研英语。按试卷练习，听力按需缓存。", "Muted")
@@ -692,7 +691,10 @@ def create_application():
     app = QApplication(sys.argv)
     app.setApplicationName("CET Practice")
     app.setStyle("Fusion")
-    app.setFont(QFont("Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif", 10))
+    font = ASSETS / "CETStudySans.ttf"
+    font_id = QFontDatabase.addApplicationFont(str(font)) if font.is_file() else -1
+    names = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+    app.setFont(QFont(names[0] if names else "Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif", 10))
     icon = ASSETS / "app.ico"
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))

@@ -344,6 +344,7 @@ class Practice(QDialog):
         for section in dict.fromkeys(q["section"] for q in self.questions):
             self.section_filter.addItem(section_title(next(q for q in self.questions if q["section"] == section)), section)
         self.navigation = QListWidget()
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.navigation.setAccessibleName("题目导航")
         self.section_filter.currentIndexChanged.connect(lambda _: self.refresh_nav())
         self.navigation.currentRowChanged.connect(self.navigate)
