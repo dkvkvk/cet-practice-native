@@ -180,6 +180,7 @@ def stylesheet(dark):
     QTabBar::tab {{ background:{faint}; border:1px solid {border}; padding:8px 16px; border-top-left-radius:8px; border-top-right-radius:8px; }}
     QTabBar::tab:selected {{ background:{sheet}; color:{accent}; font-weight:700; }}
     QListWidget::item {{ padding:7px 9px; border-radius:6px; }}
+    QListWidget::item:selected {{ background:{accent}; color:{on}; }}
     QRadioButton {{ padding:9px 5px; }}
     QProgressBar {{ border:0; background:{border}; height:7px; border-radius:3px; color:{ink}; }}
     QProgressBar::chunk {{ background:{accent}; border-radius:3px; }}

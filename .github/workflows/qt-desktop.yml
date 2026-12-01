@@ -52,7 +52,10 @@ jobs:
         shell: pwsh
         run: |
           python qt_desktop/check_flows.py "$env:RUNNER_TEMP/qa" "$env:RUNNER_TEMP/qa-profile"
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $probe = Join-Path $env:RUNNER_TEMP 'source-startup'
+          python qt_desktop/desktop_main.py --verify-install $probe
+          if ($LASTEXITCODE) { Get-Content (Join-Path $probe 'install-error.txt'); exit 1 }
 
       - name: Freeze the desktop app with PyInstaller
         shell: pwsh
@@ -116,7 +119,9 @@ jobs:
           $run = Start-Process -FilePath (Join-Path $check 'CETPractice.exe') -ArgumentList @('--verify-install',('"' + $qa + '"')) -WindowStyle Hidden -PassThru
           if (-not $run.WaitForExit(52000)) { $run.Kill(); throw 'The installed program did not complete its check.' }
           if ($run.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $qa 'installed-check.json'))) {
-            throw 'Installed native app startup check failed.'
+            $failure = Join-Path $qa 'install-error.txt'
+            if (Test-Path -LiteralPath $failure) { Get-Content -LiteralPath $failure }
+            throw "Installed native app startup check failed with exit code $($run.ExitCode)."
           }
           $digest = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  $([IO.Path]::GetFileName($installer))" | Set-Content -LiteralPath (Join-Path $env:CET_QT_SETUP 'SHA256SUMS.txt') -Encoding ascii

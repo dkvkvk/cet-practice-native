@@ -8,11 +8,12 @@ import time
 def verify(application, output):
     from desktop_main import Window
     from runtime import ASSETS, write_json
-    from PySide6.QtGui import QFontMetrics
+    from PySide6.QtGui import QRawFont
 
     output = Path(output)
     application.setQuitOnLastWindowClosed(False)
-    assert QFontMetrics(application.font()).inFont("研"), "Native UI font cannot render its Chinese labels"
+    ui_font = QRawFont.fromFont(application.font())
+    assert ui_font.isValid() and ui_font.supportsCharacter(ord("研")), application.font().family()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cet-installed-check-") as temporary:
         window = Window(Path(temporary))

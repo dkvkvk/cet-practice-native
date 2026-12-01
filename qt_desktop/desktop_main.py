@@ -703,8 +703,15 @@ def create_application():
 
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-install":
-        from verify_package import verify
-        return verify(create_application(), sys.argv[2])
+        import traceback
+        output = Path(sys.argv[2])
+        output.mkdir(parents=True, exist_ok=True)
+        try:
+            from verify_package import verify
+            return verify(create_application(), output)
+        except Exception:
+            (output / "install-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            return 1
     gui = create_application()
     profile = profile_path()
     profile.mkdir(parents=True, exist_ok=True)
