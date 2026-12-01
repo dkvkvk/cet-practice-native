@@ -9,6 +9,7 @@ import hmac
 import os
 import math
 import mimetypes
+from random import choice
 import sqlite3
 import uuid
 from datetime import datetime
@@ -395,6 +396,8 @@ class SaveState(BaseModel):
     elapsed_sec: int | None = Field(default=None, ge=0, le=2147483647)
     audio_pos: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     audio_paper_key: str | None = None
+    shuffle_choices: bool | None = None
+    timer_paused: bool | None = None
     client_id: str | None = Field(default=None, min_length=1, max_length=128)
     client_revision: int | None = Field(default=None, ge=0, le=9223372036854775806)
     base_revision: int | None = Field(default=None, ge=0, le=9223372036854775806)
@@ -407,6 +410,15 @@ class RevealBody(BaseModel):
 class RedoBody(BaseModel):
     uids: list[str] = Field(max_length=10000)
     mode: Literal["redo", "wrong_redo"] = "redo"
+
+
+PASSAGE_SECTIONS = {"reading": ("reading1", "reading2"), "cloze": ("cloze",), "matching": ("matching",)}
+
+
+class PassageBody(BaseModel):
+    paper_keys: list[str] = Field(min_length=1, max_length=250)
+    kind: Literal["reading", "cloze", "matching"]
+    redraw: bool = False
 
 
 @app.post("/api/sessions")
@@ -456,6 +468,62 @@ def create_redo(body: RedoBody):
         )
         conn.commit()
         return {"session_id": cur.lastrowid}
+    finally:
+        conn.close()
+
+
+@app.post("/api/sessions/passage")
+def practice_passage(body: PassageBody):
+    """Draw or resume one intact material group from the filtered papers."""
+    keys = list(dict.fromkeys(body.paper_keys))
+    sections = PASSAGE_SECTIONS[body.kind]
+    keys_sql = ",".join("?" for _ in keys)
+    section_sql = ",".join("?" for _ in sections)
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        papers = conn.execute(f"SELECT id, exam_type FROM papers WHERE paper_key IN ({keys_sql})", keys).fetchall()
+        if len(papers) != len(keys) or len({row["exam_type"] for row in papers}) != 1:
+            raise HTTPException(400, "请选择同一考试中有效的试卷。")
+        rows = conn.execute(
+            f"SELECT q.paper_id, q.section, q.group_key, q.uid, q.answer FROM questions q "
+            f"JOIN papers p ON p.id=q.paper_id WHERE p.paper_key IN ({keys_sql}) AND q.section IN ({section_sql}) "
+            "AND q.qtype IN ('mcq','blank','match') AND EXISTS ("
+            "SELECT 1 FROM section_materials m WHERE m.paper_id=q.paper_id AND m.section=q.section "
+            "AND COALESCE(NULLIF(m.group_key,''),'main')=COALESCE(NULLIF(q.group_key,''),'main') "
+            "AND m.content_json NOT IN ('', '{}', 'null')) "
+            "ORDER BY q.paper_id, q.section, q.group_key, q.q_index, q.uid", (*keys, *sections),
+        )
+        groups: dict[tuple, list[str]] = {}
+        gradable = set()
+        for row in rows:
+            group = (row["paper_id"], row["section"], row["group_key"] or "main")
+            groups.setdefault(group, []).append(row["uid"])
+            if row["answer"]:
+                gradable.add(group)
+        available = {tuple(uids): group[0] for group, uids in groups.items() if group in gradable}
+        if not available:
+            raise HTTPException(404, "当前筛选下没有包含完整材料的此类题目。")
+
+        latest_scope = None
+        for session in conn.execute(
+            "SELECT s.id,s.submitted_at,s.scope_json FROM sessions s JOIN papers p ON p.id=s.paper_id "
+            f"WHERE s.mode='passage' AND p.paper_key IN ({keys_sql}) ORDER BY s.id DESC", keys,
+        ):
+            scope = tuple(json.loads(session["scope_json"]))
+            if scope in available:
+                latest_scope = scope
+                if not body.redraw and not session["submitted_at"]:
+                    return {"session_id": session["id"], "resumed": True}
+                break
+        candidates = [scope for scope in available if scope != latest_scope] or list(available)
+        scope = choice(candidates)
+        cursor = conn.execute(
+            "INSERT INTO sessions(paper_id, mode, scope_json, session_key) VALUES(?,?,?,?)",
+            (available[scope], "passage", json.dumps(scope), str(uuid.uuid4())),
+        )
+        conn.commit()
+        return {"session_id": cursor.lastrowid, "resumed": False}
     finally:
         conn.close()
 
@@ -577,6 +645,8 @@ def get_session(sid: int):
                 "current_uid": sess["current_uid"],
                 "elapsed_sec": sess["elapsed_sec"], "audio_pos": sess["audio_pos"],
                 "audio_paper_key": sess["audio_paper_key"] or p["paper_key"],
+                "session_key": sess["session_key"], "shuffle_choices": bool(sess["shuffle_choices"]),
+                "timer_paused": bool(sess["timer_paused"]),
                 "state_revision": sess["state_revision"],
                 "revealed": json.loads(sess["revealed_uids"] or "[]"),
                 "scope": uids,
@@ -641,12 +711,14 @@ def save_state(sid: int, body: SaveState):
         if audio_key is not None and audio_key not in {q["paper_key"] for q in questions.values()}:
             raise HTTPException(400, "音频所属试卷不在本次练习范围内")
         revision = sess["state_revision"] + 1
+        shuffle = sess["shuffle_choices"] if body.shuffle_choices is None else int(body.shuffle_choices)
+        paused = sess["timer_paused"] if body.timer_paused is None else int(body.timer_paused)
         conn.execute(
             "UPDATE sessions SET answers_json=?, current_uid=?, elapsed_sec=?, audio_pos=?, audio_paper_key=?, "
-            "state_revision=?, state_client_id=?, state_client_revision=?, "
+            "state_revision=?, state_client_id=?, state_client_revision=?, shuffle_choices=?, timer_paused=?, "
             "updated_at=datetime('now','localtime') WHERE id=?",
             (json.dumps(answers, ensure_ascii=False), cur, elapsed, audio, audio_key,
-             revision, body.client_id, body.client_revision or 0, sid),
+             revision, body.client_id, body.client_revision or 0, shuffle, paused, sid),
         )
         conn.commit()
         return {"ok": True, "saved": len(answers), "state_revision": revision}
@@ -1359,7 +1431,7 @@ def _prepare_backup(conn, data):
             except (ValueError, AttributeError) as exc:
                 raise HTTPException(400, "练习记录标识无效，未修改任何数据") from exc
         mode = session.get("mode", "full")
-        if mode not in ("full", "redo", "wrong_redo"):
+        if mode not in ("full", "redo", "wrong_redo", "passage"):
             raise HTTPException(400, "会话模式无效，未修改任何数据")
         session["mode"] = mode
         scope = _backup_json(session.get("scope_json", "[]"), list, "练习范围")
@@ -1381,6 +1453,8 @@ def _prepare_backup(conn, data):
         if not isinstance(key, str) or key not in papers:
             raise HTTPException(400, "备份所需的试卷尚未导入，未修改任何数据")
         session["paper_id"] = papers[key]
+        if mode == "passage" and (not scope or any(questions[uid]["paper_key"] != key for uid in scope)):
+            raise HTTPException(400, "篇目练习范围无效，未修改任何数据")
         effective_scope = scope or [uid for uid, q in questions.items() if q["paper_key"] == key]
         allowed = set(effective_scope)
         if not set(answers).issubset(allowed) or not set(revealed).issubset(allowed):
@@ -1397,6 +1471,11 @@ def _prepare_backup(conn, data):
         session["scope_json"] = json.dumps(scope)
         session["revealed_uids"] = json.dumps(list(dict.fromkeys(revealed)))
         session["elapsed_sec"] = _backup_int(session.get("elapsed_sec", 0), "练习用时")
+        for field in ("shuffle_choices", "timer_paused"):
+            flag = _backup_int(session.get(field, 0), "练习选项")
+            if flag > 1:
+                raise HTTPException(400, "练习选项无效，未修改任何数据")
+            session[field] = flag
         audio = session.get("audio_pos", 0)
         if isinstance(audio, bool) or not isinstance(audio, (int, float)) or not math.isfinite(audio) or audio < 0:
             raise HTTPException(400, "音频播放位置无效，未修改任何数据")
@@ -1517,12 +1596,13 @@ def backup_import(body: BackupImport, merge: bool = Query(True)):
             conn.execute(
                 "INSERT INTO sessions(id, paper_id, mode, started_at, updated_at, submitted_at, "
                 "answers_json, current_uid, elapsed_sec, audio_pos, revealed_uids, result_json, scope_json, "
-                "audio_paper_key, state_revision, session_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "audio_paper_key, state_revision, session_key, shuffle_choices, timer_paused) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (s["id"], s["paper_id"], s.get("mode", "full"),
                  s.get("started_at"), s.get("updated_at"), s.get("submitted_at"),
                  s["answers_json"], s.get("current_uid"), s["elapsed_sec"], s["audio_pos"],
                  s["revealed_uids"], s.get("result_json"), s["scope_json"],
-                 s.get("audio_paper_key"), s["state_revision"], s["session_key"]),
+                 s.get("audio_paper_key"), s["state_revision"], s["session_key"], s["shuffle_choices"], s["timer_paused"]),
             )
             counts["sessions"] += 1
         for row in d["wrong_book"]:

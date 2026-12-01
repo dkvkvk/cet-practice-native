@@ -9,7 +9,7 @@ import threading
 from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
     QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from practice import Practice, QuestionDetail
@@ -103,7 +103,8 @@ class Papers(QWidget):
         self.start = button("开始练习", lambda: self.open_selected(False), "Primary")
         self.restart = button("重新练习", lambda: self.open_selected(True))
         self.audio = button("听力专项", self.open_audio)
-        sheet.addLayout(toolbar(self.start, self.audio, self.restart, None))
+        self.passage = button("随机篇目", self.open_passage)
+        sheet.addLayout(toolbar(self.start, self.passage, self.audio, self.restart, None))
         body.addWidget(self.library, 1)
         self.year.currentIndexChanged.connect(lambda _: self.filter())
         self.variant.currentIndexChanged.connect(lambda _: self.filter())
@@ -180,6 +181,33 @@ class Papers(QWidget):
                            "继续练习" if row and row.get("status") == "in_progress" else "开始练习")
         self.audio.setVisible(not self.listening)
         self.restart.setVisible(not self.listening)
+        self.passage.setVisible(not self.listening)
+        self.passage.setEnabled(bool(self.rows))
+
+    @safe
+    def open_passage(self):
+        if not self.rows:
+            return
+        names = {"阅读理解": "reading", "完形填空" if self.window.exam == "kaoyan" else "选词填空": "cloze",
+                 "新题型" if self.window.exam == "kaoyan" else "段落匹配": "matching"}
+        label_text, confirmed = QInputDialog.getItem(self, "随机篇目", f"从筛选出的 {len(self.rows)} 套试卷中抽一篇完整材料",
+                                                     list(names), 0, False)
+        if not confirmed:
+            return
+        payload = {"paper_keys": [row["paper_key"] for row in self.rows], "kind": names[label_text]}
+        response = self.window.api.request("sessions/passage", "POST", data=payload)
+        if response["resumed"]:
+            prompt = QMessageBox(QMessageBox.Icon.Question, "继续篇目练习", "已有一篇还未交卷。", parent=self)
+            resume = prompt.addButton("继续练习", QMessageBox.ButtonRole.AcceptRole)
+            redraw = prompt.addButton("另抽一篇", QMessageBox.ButtonRole.ActionRole)
+            prompt.addButton(QMessageBox.StandardButton.Cancel)
+            prompt.setDefaultButton(resume)
+            prompt.exec()
+            if prompt.clickedButton() == redraw:
+                response = self.window.api.request("sessions/passage", "POST", data={**payload, "redraw": True})
+            elif prompt.clickedButton() != resume:
+                return
+        self.window.practice(response["session_id"])
 
     @safe
     def open_selected(self, restart):
@@ -243,6 +271,9 @@ class Review(QWidget):
         self.section = QComboBox()
         self.pending = QCheckBox("只看未掌握")
         self.pending.setChecked(True)
+        self.wrong_order = QComboBox()
+        self.wrong_order.addItem("按最近出错", False)
+        self.wrong_order.addItem("高频错题优先", True)
         self.summary = []
         for index, (title, columns) in enumerate(definitions):
             page, body = box("Card", 14, 9)
@@ -254,8 +285,9 @@ class Review(QWidget):
             search = QLineEdit(placeholderText="搜索题目、试卷或者文本")
             actions = [search]
             if index == 0:
-                actions += [self.section, self.pending, button("重做当前筛选", lambda: self.redo(True), "Primary"),
-                            button("重做选中", lambda: self.redo(False))]
+                body.addLayout(toolbar(search, self.section, self.wrong_order, self.pending))
+                actions = [button("重做当前筛选", lambda: self.redo(True), "Primary"),
+                           button("重做选中", lambda: self.redo(False))]
             if index == 1:
                 actions += [button("重做选中", lambda: self.redo(False), "Primary"), button("取消选中收藏", self.remove_favorite)]
             if index == 2:
@@ -273,6 +305,7 @@ class Review(QWidget):
         self.tabs.currentChanged.connect(lambda _: self.reload())
         self.section.currentIndexChanged.connect(lambda _: self.filter())
         self.pending.toggled.connect(lambda _: self.filter())
+        self.wrong_order.currentIndexChanged.connect(lambda _: self.filter())
 
     @safe
     def reload(self):
@@ -307,7 +340,8 @@ class Review(QWidget):
         section = self.section.currentData() if index == 0 else ""
         found = []
         output = []
-        for row in self.source:
+        rows = sorted(self.source, key=lambda row: -row["wrong_count"]) if index == 0 and self.wrong_order.currentData() else self.source
+        for row in rows:
             if index == 0 and self.pending.isChecked() and row.get("resolved"):
                 continue
             if section:
@@ -327,7 +361,7 @@ class Review(QWidget):
             elif index == 2:
                 output.append((row.get("text"), name, section_title(row), row.get("created_at", "")[:16].replace("T", " ")))
             else:
-                mode = {"full": "整卷", "redo": "专项练习", "wrong_redo": "错题重做"}.get(row.get("mode"), "练习")
+                mode = {"full": "整卷", "redo": "专项练习", "wrong_redo": "错题重做", "passage": "篇目练习"}.get(row.get("mode"), "练习")
                 output.append((name, mode, row.get("submitted_at"), row.get("correct"), row.get("wrong"), accuracy(row.get("accuracy"))))
         self.rows = found
         set_rows(board, output)

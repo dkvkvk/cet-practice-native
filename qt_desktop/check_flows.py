@@ -9,9 +9,13 @@ import threading
 import time
 from zipfile import ZipFile
 
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QMessageBox
+
 from desktop_main import Window, create_application
 from practice import Practice, QuestionDetail
 from runtime import CONTENT_RELEASE, Content, SourceUnavailable, archive_names, write_json
+from ui import material_for
 
 
 def until(app, result, seconds=45):
@@ -68,6 +72,75 @@ def verify_recovery(online, audio_key, root):
     offline.prepare_bank(progress, stop)
     assert offline.bank_ready()
     assert offline.fetch("audio", audio_key, progress, stop).is_file()
+
+
+def verify_passages(window, app, report):
+    api = window.api
+    for exam in ("cet4", "cet6", "kaoyan"):
+        papers = api.request("papers", params={"exam": exam})["papers"][:6]
+        for kind in ("reading", "cloze", "matching"):
+            request = {"paper_keys": [paper["paper_key"] for paper in papers], "kind": kind}
+            result = api.request("sessions/passage", "POST", data=request)
+            model = api.request(f"sessions/{result['session_id']}")
+            question = model["questions"][0]
+            assert model["session"]["mode"] == "passage" and len(model["questions"]) >= 2
+            assert material_for(model, question).get("content")
+            source = api.request(f"papers/{question['paper_key']}")["questions"]
+            assert {q["uid"] for q in model["questions"]} == {q["uid"] for q in source if
+                q["section"] == question["section"] and q["group_key"] == question["group_key"]}
+
+    papers = api.request("papers", params={"exam": "cet6"})["papers"][:4]
+    request = {"paper_keys": [paper["paper_key"] for paper in papers], "kind": "reading"}
+    result = api.request("sessions/passage", "POST", data=request)
+    sid = result["session_id"]
+    assert api.request("sessions/passage", "POST", data=request) == {"session_id": sid, "resumed": True}
+    dialog = Practice(window, sid)
+    dialog.show()
+    app.processEvents()
+    dialog.selected = next(i for i, q in enumerate(dialog.questions) if q["has_answer"] and len(q["options"]) == 4)
+    dialog.refresh_nav()
+    uid = dialog.current["uid"]
+    correct = api.request(f"questions/{uid}")["answer"]
+    dialog.shuffle.click()
+    shuffled = dialog.display_options(dialog.current)
+    assert [key for _, key, _ in shuffled] != list("ABCD")
+    assert [caption for caption, _, _ in shuffled] == list("ABCD")
+    selected = next(i for i, (_, key, _) in enumerate(shuffled) if key == correct)
+    dialog.group.buttons()[selected].click()
+    dialog.toggle_timer()
+    assert api.request(f"sessions/{sid}")["session"]["answers"][uid] == correct
+    dialog.clear_answer()
+    dialog.flush()
+    assert uid not in api.request(f"sessions/{sid}")["session"]["answers"]
+    dialog.group.buttons()[selected].click()
+    dialog.flush()
+    dialog.close()
+
+    dialog = Practice(window, sid)
+    dialog.show()
+    app.processEvents()
+    assert dialog.started is None and dialog.shuffle.isChecked()
+    assert dialog.display_options(dialog.current) == shuffled
+    assert dialog.group.buttons()[selected].isChecked()
+    elapsed = dialog.elapsed_seconds()
+    assert elapsed == dialog.session["elapsed_sec"]
+
+    def locate_missing():
+        message = app.activeModalWidget()
+        if isinstance(message, QMessageBox):
+            next(control for control in message.buttons() if control.text() == "去补答").click()
+
+    QTimer.singleShot(0, locate_missing)
+    dialog.submit()
+    assert not dialog.reviewing and dialog.selected == dialog.unanswered()[0]
+    assert dialog.grab().save(str(report / "passage-practice.png"))
+    dialog.submit_now()
+    assert dialog.session["result"]["detail"][uid]["verdict"] == "correct"
+    assert [key for caption, key, _ in dialog.display_options(dialog.current) if caption != key] == []
+    original_scope = dialog.session["scope"]
+    dialog.close()
+    new = api.request("sessions/passage", "POST", data={**request, "redraw": True})
+    assert api.request(f"sessions/{new['session_id']}")["session"]["scope"] != original_scope
 
 
 def main():
@@ -163,7 +236,10 @@ def main():
         assert len(window.review.rows) == 1
         window.go("report")
         assert "76 套试卷" in window.report.summary.text()
+        print("Testing complete passage draws, shuffled option grading, pause/resume and unanswered navigation.")
+        verify_passages(window, app, report)
         backup = api.request("backup/export")
+        assert any(s["mode"] == "passage" and s["shuffle_choices"] == s["timer_paused"] == 1 for s in backup["sessions"])
         api.request("backup/import", "POST", params={"merge": "true"}, data={"data": backup})
         assert window.content.audio_path(paper["audio_path"]).is_file()
         print("Verifying interrupted transfers, an unavailable primary release and offline ZIP reading.")
@@ -181,7 +257,8 @@ def main():
     write_json(report / "flow-check.json", {"windows_qt": True, "cued_audio": True, "offline_words": True,
         "selective_audio": True, "public_release_images": True, "grading": True, "notes_favorites": True,
         "annotations": True, "backup": True, "resumed_transfer": True, "fallback_on_primary_failure": True,
-        "offline_zip": True})
+        "offline_zip": True, "complete_passages": True, "stable_shuffle": True, "paused_timer": True,
+        "unanswered_navigation": True})
     print("Windows Qt flows passed.")
 
 

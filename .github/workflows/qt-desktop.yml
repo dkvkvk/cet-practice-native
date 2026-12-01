@@ -103,7 +103,7 @@ jobs:
           $destination = Join-Path $env:RUNNER_TEMP 'installer'
           & $compiler "/DBundleDir=$env:CET_QT_BUNDLE" "/DInstallerOut=$destination" qt_desktop/installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath (Join-Path $destination 'CET-Practice-Setup-2.0.3-win-x64.exe'))) {
+          if (-not (Test-Path -LiteralPath (Join-Path $destination 'CET-Practice-Setup-2.1.0-win-x64.exe'))) {
             throw 'The installer was not produced.'
           }
           "CET_QT_SETUP=$destination" >> $env:GITHUB_ENV
@@ -111,7 +111,7 @@ jobs:
       - name: Install and start the packaged Windows application
         shell: pwsh
         run: |
-          $installer = Join-Path $env:CET_QT_SETUP 'CET-Practice-Setup-2.0.3-win-x64.exe'
+          $installer = Join-Path $env:CET_QT_SETUP 'CET-Practice-Setup-2.1.0-win-x64.exe'
           $check = Join-Path $env:RUNNER_TEMP 'installed-app'
           $setup = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART',('/DIR="' + $check + '"')) -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Inno Setup returned $($setup.ExitCode)." }

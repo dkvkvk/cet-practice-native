@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS section_materials (
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY,
     paper_id INTEGER NOT NULL REFERENCES papers(id),
-    mode TEXT NOT NULL DEFAULT 'full',   -- full / redo / wrong_redo
+    mode TEXT NOT NULL DEFAULT 'full',   -- full / redo / wrong_redo / passage
     started_at TEXT DEFAULT (datetime('now','localtime')),
     updated_at TEXT,
     submitted_at TEXT,
@@ -182,6 +182,8 @@ def init_db() -> None:
                 "state_client_revision": "INTEGER NOT NULL DEFAULT 0",
                 "audio_paper_key": "TEXT",
                 "session_key": "TEXT",
+                "shuffle_choices": "INTEGER NOT NULL DEFAULT 0",
+                "timer_paused": "INTEGER NOT NULL DEFAULT 0",
             },
             "wrong_book": {"updated_at": "TEXT"},
         }

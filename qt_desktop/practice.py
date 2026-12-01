@@ -1,5 +1,6 @@
 import json
 from pathlib import Path, PurePosixPath
+from random import Random
 import time
 from datetime import datetime
 from uuid import uuid4
@@ -308,10 +309,11 @@ class Practice(QDialog):
         if not self.questions:
             raise RuntimeError("这次练习没有题目。")
         self.answers = dict(self.session.get("answers") or {})
+        self.cleared_answers = set()
         self.audio_paths = {self.paper["paper_key"]: self.paper.get("audio_path") or ""}
         self.selected = 0
         self.elapsed = int(self.session.get("elapsed_sec") or 0)
-        self.started = time.monotonic()
+        self.started = None if self.session.get("timer_paused") else time.monotonic()
         self.updated = False
         self.reviewing = bool(self.session.get("submitted_at"))
         self.listening = self.session.get("mode") == "redo" and all(q["section"] == "listening" for q in self.questions)
@@ -323,13 +325,14 @@ class Practice(QDialog):
         shell.setContentsMargins(19, 14, 19, 15)
         shell.setSpacing(10)
         title = paper_title(self.paper)
-        mode = "听力专项" if self.listening else "整卷练习" if self.session.get("mode") == "full" else "复习练习"
+        mode = "听力专项" if self.listening else {"full": "整卷练习", "passage": "篇目练习"}.get(self.session["mode"], "复习练习")
         header, header_body = box("Card", 13, 5)
         self.title = label(f"{title}  ·  {mode}", "Heading")
-        self.timer_text = label("", "Muted")
+        self.timer_control = button("", self.toggle_timer)
+        self.timer_control.setToolTip("暂停或继续计时。答题和听力仍可操作。")
         self.save_button = button("保存进度", self.manual_save)
         self.submit_button = button("交卷", self.submit, "Primary")
-        header_body.addLayout(toolbar(self.title, None, self.timer_text, self.save_button, self.submit_button, button("返回", self.close)))
+        header_body.addLayout(toolbar(self.title, None, self.timer_control, self.save_button, self.submit_button, button("返回", self.close)))
         self.result = label("", "Kicker")
         header_body.addWidget(self.result)
         shell.addWidget(header)
@@ -351,6 +354,8 @@ class Practice(QDialog):
         nav_body.addWidget(label("题目导航", "Heading"))
         nav_body.addWidget(self.section_filter)
         nav_body.addWidget(self.navigation, 1)
+        self.unanswered_control = button("定位未答题", self.goto_unanswered)
+        nav_body.addWidget(self.unanswered_control)
         columns.addWidget(nav)
 
         middle, middle_body = box("Panel", 13, 8)
@@ -370,6 +375,10 @@ class Practice(QDialog):
 
         answer, answer_body = box("Panel", 13, 8)
         self.question_title = label("", "Heading")
+        self.shuffle = QCheckBox("打乱选项")
+        self.shuffle.setToolTip("仅改变普通选择题的显示顺序，交卷后按原卷标号对照解析。")
+        self.shuffle.setChecked(self.session.get("shuffle_choices", False))
+        self.shuffle.toggled.connect(self.toggle_shuffle)
         self.stem = label("")
         self.stem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.verdict = label("", "Kicker")
@@ -377,7 +386,7 @@ class Practice(QDialog):
         self.star = button("收藏此题", self.favorite)
         self.prev = button("← 上一题", lambda: self.step(-1))
         self.next = button("下一题 →", lambda: self.step(1), "Primary")
-        answer_body.addWidget(self.question_title)
+        answer_body.addLayout(toolbar(self.question_title, None, self.shuffle))
         choice_scroll = QScrollArea()
         choice_scroll.setWidgetResizable(True)
         choice_scroll.setFrameShape(choice_scroll.Shape.NoFrame)
@@ -425,6 +434,7 @@ class Practice(QDialog):
         self.selected = next((i for i, q in enumerate(self.questions) if q["uid"] == initial), 0)
         self.refresh_nav()
         self.render_result()
+        self.tick()
 
     @property
     def current(self):
@@ -465,6 +475,38 @@ class Practice(QDialog):
         if 0 <= row < self.navigation.count():
             self.navigation.setCurrentRow(row)
 
+    def unanswered(self):
+        return [index for index, q in enumerate(self.questions)
+                if q.get("qtype") in {"mcq", "match", "blank"} and q.get("has_answer") and not self.answers.get(q["uid"])]
+
+    def goto_unanswered(self):
+        pending = self.unanswered()
+        if not pending:
+            self.status.setText("可判分的客观题已全部作答。")
+            return
+        self.selected = pending[0]
+        self.section_filter.blockSignals(True)
+        self.section_filter.setCurrentIndex(0)
+        self.section_filter.blockSignals(False)
+        self.refresh_nav()
+        self.status.setText(f"还有 {len(pending)} 道客观题未答，已定位第一道。")
+
+    def display_options(self, question):
+        options = question_options(question, self.material_data)
+        if (self.reviewing or not self.shuffle.isChecked() or question.get("qtype") != "mcq"
+                or len(options) != 4 or {key for key, _ in options} != set("ABCD")):
+            return [(key, key, text) for key, text in options]
+        rng = Random(f"{self.session['session_key']}:{question['uid']}")
+        original = options[:]
+        rng.shuffle(options)
+        if options == original:
+            options = options[1:] + options[:1]
+        return [(caption, key, text) for caption, (key, text) in zip("ABCD", options)]
+
+    def toggle_shuffle(self):
+        self.render_question()
+        self.manual_save()
+
     def render_question(self):
         q = self.current
         uid = q["uid"]
@@ -487,13 +529,17 @@ class Practice(QDialog):
         if getattr(self, "group", None) is not None:
             self.group.deleteLater()
         self.group = QButtonGroup(self)
-        options = question_options(q, self.material_data)
-        for key, value in options:
+        options = self.display_options(q)
+        self.shuffle.setVisible(q.get("qtype") == "mcq" and len(options) == 4
+                                and {key for _, key, _ in options} == set("ABCD") and not self.reviewing)
+        self.shuffle.setEnabled(not self.reviewing and not self.answers)
+        self.unanswered_control.setEnabled(not self.reviewing and bool(self.unanswered()))
+        for caption, key, value in options:
             wrapper = QWidget()
             row = QHBoxLayout(wrapper)
             row.setContentsMargins(1, 2, 1, 2)
-            radio = QRadioButton(str(key))
-            radio.setAccessibleName(f"选项 {key}")
+            radio = QRadioButton(str(caption))
+            radio.setAccessibleName(f"选项 {caption}")
             body = label(str(value))
             body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             row.addWidget(radio)
@@ -533,12 +579,16 @@ class Practice(QDialog):
             return
         if value:
             self.answers[uid] = value
+            self.cleared_answers.discard(uid)
         else:
             self.answers.pop(uid, None)
+            self.cleared_answers.add(uid)
         self.updated = True
         current_item = self.navigation.currentItem()
         if current_item:
             current_item.setText(self.nav_text(self.selected))
+        self.shuffle.setEnabled(not self.answers)
+        self.unanswered_control.setEnabled(bool(self.unanswered()))
         self.status.setText(f"已作答 {len(self.answers)} / {len(self.questions)} · 待自动保存")
 
     def update_draft(self):
@@ -550,18 +600,36 @@ class Practice(QDialog):
             self.render_question()
 
     def tick(self):
-        elapsed = self.elapsed if self.reviewing else self.elapsed + int(time.monotonic() - self.started)
-        self.timer_text.setText(f"已用 {clock(elapsed)}")
+        elapsed = clock(self.elapsed_seconds())
+        caption = "已用" if self.reviewing else "继续计时" if self.started is None else "暂停计时"
+        self.timer_control.setText(f"{caption} · {elapsed}")
+
+    def elapsed_seconds(self):
+        running = 0 if self.reviewing or self.started is None else time.monotonic() - self.started
+        return int(self.elapsed + running)
+
+    def toggle_timer(self):
+        if self.reviewing:
+            return
+        if self.started is None:
+            self.started = time.monotonic()
+        else:
+            self.elapsed += time.monotonic() - self.started
+            self.started = None
+        self.tick()
+        self.manual_save()
 
     def flush(self):
         if self.reviewing:
             return
         paper, position = self.audio.snapshot()
         self.api.request(f"sessions/{self.sid}", "PUT", data={
-            "answers": self.answers, "current_uid": self.current["uid"],
-            "elapsed_sec": self.elapsed + int(time.monotonic() - self.started),
+            "answers": {**self.answers, **dict.fromkeys(self.cleared_answers)}, "current_uid": self.current["uid"],
+            "elapsed_sec": self.elapsed_seconds(), "timer_paused": self.started is None,
+            "shuffle_choices": self.shuffle.isChecked(),
             "audio_pos": position, "audio_paper_key": paper or None,
         })
+        self.cleared_answers.clear()
         self.updated = False
         self.status.setText(f"已作答 {len(self.answers)} / {len(self.questions)} · 已保存")
 
@@ -584,7 +652,21 @@ class Practice(QDialog):
                 self.status.setText("暂未保存 · " + str(error))
 
     def submit(self):
-        if self.reviewing or not choose(self, f"已作答 {len(self.answers)} / {len(self.questions)}。确认交卷？", "交卷"):
+        if self.reviewing:
+            return
+        pending = self.unanswered()
+        if pending:
+            prompt = QMessageBox(QMessageBox.Icon.Question, "交卷", f"还有 {len(pending)} 道可判分的客观题未答。", parent=self)
+            locate = prompt.addButton("去补答", QMessageBox.ButtonRole.ActionRole)
+            submit = prompt.addButton("仍然交卷", QMessageBox.ButtonRole.AcceptRole)
+            prompt.addButton(QMessageBox.StandardButton.Cancel)
+            prompt.setDefaultButton(locate)
+            prompt.exec()
+            if prompt.clickedButton() == locate:
+                self.goto_unanswered()
+            if prompt.clickedButton() != submit:
+                return
+        elif not choose(self, f"已作答 {len(self.answers)} / {len(self.questions)}。确认交卷？", "交卷"):
             return
         self.action(self.submit_now)
 
@@ -599,10 +681,12 @@ class Practice(QDialog):
         self.questions = self.model["questions"]
         self.elapsed = self.session.get("elapsed_sec") or 0
         self.refresh_nav()
+        self.tick()
 
     def render_result(self):
         self.submit_button.setEnabled(not self.reviewing)
         self.save_button.setEnabled(not self.reviewing)
+        self.timer_control.setEnabled(not self.reviewing)
         result = self.session.get("result") or {}
         self.result.setVisible(bool(result))
         if not result:
@@ -615,7 +699,8 @@ class Practice(QDialog):
         if score.get("total"):
             info += f"   参考分 {score.get('earned')} / {score['total']}"
         self.result.setText(info)
-        self.status.setText(result.get("note") or "本次练习已经交卷，点击题目可以复盘。")
+        note = result.get("note") or "本次练习已经交卷，点击题目可以复盘。"
+        self.status.setText(note + (" 复盘使用原卷选项标号。" if self.shuffle.isChecked() else ""))
 
     def details(self):
         if not self.reviewing and not choose(self, "打开解析会标记此题为已查看参考答案。继续？"):
