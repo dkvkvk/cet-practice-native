@@ -20,9 +20,9 @@ from vocabulary import VocabularyPage, WordBook
 
 def safe(method):
     @wraps(method)
-    def wrapper(self, *args):
+    def wrapper(self, *args, **kwargs):
         try:
-            return method(self, *args)
+            return method(self, *args, **kwargs)
         except Exception as error:
             QMessageBox.warning(self, "英语研习室", str(error))
     return wrapper
@@ -87,7 +87,7 @@ class Papers(QWidget):
             self.variant.addItem(name, key)
         self.progress_filter = QComboBox()
         self.progress_filter.setAccessibleName("做题进度")
-        for text, key in (("全部进度", ""), ("未开始", "new"), ("进行中", "in_progress"), ("已交卷", "submitted")):
+        for text, key in (("全部进度", ""), ("未开始", "not_started"), ("进行中", "in_progress"), ("已交卷", "done")):
             self.progress_filter.addItem(text, key)
         self.search = QLineEdit(placeholderText="搜索年份、套数或试卷名称")
         self.hits = label("", "Muted")
@@ -148,7 +148,7 @@ class Papers(QWidget):
             state = item.get("status")
             if year and item["year"] != year:
                 continue
-            if status and ("new" if state not in {"in_progress", "submitted"} else state) != status:
+            if status and state != status:
                 continue
             if kind and not key.endswith("-" + kind):
                 continue
@@ -161,7 +161,7 @@ class Papers(QWidget):
                               "已缓存" if self.window.content.audio_path(row.get("audio_path")) else
                               "可下载" if self.window.content.audio_available(row.get("audio_path")) else "—",
                               {"in_progress": f"进行中 · 已答 {row.get('active_answered', 0)}",
-                               "submitted": "已交卷"}.get(row.get("status"), "未开始")) for row in found])
+                               "done": "已交卷"}.get(row.get("status"), "未开始")) for row in found])
         if self.rows:
             self.table.selectRow(0)
         self.selection_changed()
@@ -408,7 +408,9 @@ class Report(QWidget):
         layout.setContentsMargins(26, 16, 26, 18)
         layout.addWidget(label("题库报告", "Title"))
         self.summary = label("", "Kicker")
+        self.evidence = label("", "Muted")
         layout.addWidget(self.summary)
+        layout.addWidget(self.evidence)
         tabs = QTabWidget()
         layout.addWidget(tabs, 1)
         self.issues = table(["试卷", "题型", "级别", "核查说明"])
@@ -428,6 +430,11 @@ class Report(QWidget):
         obj = summary.get("objective") or {}
         self.summary.setText(f"{summary.get('papers', 0)} 套试卷   ·   {summary.get('questions', 0)} 道题   ·   "
                              f"{obj.get('with_answers', 0) or 0} 道客观题有参考答案")
+        status_names = {"external_agree": "外部资料一致", "disputed_resolved": "有分歧·已复核",
+                        "disputed_unresolved": "有分歧·待裁定", "source_only": "仅来源答案", "manual": "已人工校正"}
+        checks = report.get("answer_checks") or {}
+        self.evidence.setText("  ·  ".join(f"{name} {checks[key]}" for key, name in status_names.items() if checks.get(key)))
+        self.evidence.setVisible(bool(checks))
         set_rows(self.issues, [(paper_title(row), section_title(row), row.get("level") or row.get("status"),
                                 row.get("message") or row.get("summary")) for row in report.get("issues", [])])
         set_rows(self.coverage, [(paper_title(row), " / ".join(f"{key} {value}" for key, value in row.items()

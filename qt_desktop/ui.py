@@ -212,6 +212,33 @@ def material_for(session, question):
     return part.get(question.get("group_key")) or part.get("main") or next(iter(part.values()), {})
 
 
+def aligned_translation(text):
+    if not isinstance(text, str):
+        return ""
+    text = re.split(r"题目\s*与\s*逐题解析", text.replace("\r", ""))[0]
+    labels = list(re.finditer(r"^P(\d+)\s+(?=[A-Za-z“‘\"\d(])", text, re.M))
+    if not labels or any(int(marker[1]) != index for index, marker in enumerate(labels, 1)):
+        return ""
+    output = []
+    for i, marker in enumerate(labels):
+        block = text[marker.end():(labels[i + 1].start() if i + 1 < len(labels) else len(text))]
+        block = re.sub(r"\bQuestions\s+\d+\s+(?:to|and)\s+\d+\s+are\s+based\s+on\s+the\s+following\s+passage\.?", "", block, flags=re.I)
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        split = None
+        for index, line in enumerate(lines):
+            if re.match(r"^[\u3400-\u9fff\s]+[)）]", line):
+                continue
+            plain = re.sub(r"[（(][^()（）]*[）)]", "", line)
+            han = re.findall(r"[\u3400-\u9fff]", plain)
+            if re.match(r'^[\s“"「『（(]*[\u3400-\u9fff]', line) or len(han) / max(len(plain.replace(" ", "")), 1) > .2:
+                split = index
+                break
+        if split is None:
+            return ""
+        output.append(f"第 {i + 1} 段\n" + "\n".join(lines[:split]) + "\n\n" + "\n".join(lines[split:]))
+    return "\n\n".join(output)
+
+
 def material_text(material, section, references=False):
     content = material.get("content") or {}
     blocks = [block_text(material.get("directions")), block_text(content.get("title"))]
@@ -235,7 +262,8 @@ def material_text(material, section, references=False):
             blocks.append("词库\n" + "   ".join(f"{word.get('key', '')}  {word.get('text', '')}" for word in word_bank))
     if references:
         translation = material.get("translation") or {}
-        ref = (("参考译文", content.get("reference_translation") or translation.get("passage_translation")),
+        aligned = aligned_translation(translation.get("passage_translation")) if section in {"reading1", "reading2"} else ""
+        ref = ((("中英对照" if aligned else "参考译文"), aligned or content.get("reference_translation") or translation.get("passage_translation")),
                ("文章段落译文", content.get("reference_paragraphs") or translation.get("paragraph_translations")),
                ("参考范文", content.get("model_essay")),
                ("范文译文", content.get("model_essay_cn")),
