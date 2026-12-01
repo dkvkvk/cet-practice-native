@@ -1,0 +1,57 @@
+name: Mirror CET study content
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cet-content-mirror-v1.5.0
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Copy verified study data to the private release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CET_CONTENT_TAG: cet-content-v1.5.0
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = dkvkvk/cet-practice-native
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = private
+          output="$RUNNER_TEMP/cet-content"
+          mkdir -p "$output"
+          python3 scripts/mirror-cet-content.py create "$output"
+
+          release_id() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == "cet-content-v1.5.0") | .id'
+          }
+          id=$(release_id)
+          if [ -z "$id" ]; then
+            gh release create "$CET_CONTENT_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --draft --prerelease --latest=false --title 'CET 真题与听力素材 · v1.5.0' --notes-file "$GITHUB_WORKSPACE/LICENSE-NOTICE.md"
+            id=$(release_id)
+          fi
+
+          metadata="$RUNNER_TEMP/cet-release.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > "$metadata"
+          for asset in cet-question-bank-v1.5.0.zip cet-listening-v1.5.0.zip; do
+            if ! jq -e --arg asset "$asset" '.assets[] | select(.name == $asset and .state == "uploaded")' "$metadata" >/dev/null; then
+              gh release upload "$CET_CONTENT_TAG" "$output/$asset" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > "$metadata"
+          python3 scripts/mirror-cet-content.py bind "$output" "$metadata"
+          if ! jq -e '.assets[] | select(.name == "content-index.json" and .state == "uploaded")' "$metadata" >/dev/null; then
+            gh release upload "$CET_CONTENT_TAG" "$output/content-index.json" --repo "$GITHUB_REPOSITORY"
+          fi
+          index_digest=$(sha256sum "$output/content-index.json" | cut -d' ' -f1)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[] | select(.name == "content-index.json") | .digest' | grep -Fx "sha256:$index_digest"
+          gh release edit "$CET_CONTENT_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
