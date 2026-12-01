@@ -51,7 +51,7 @@ jobs:
       - name: Verify native practice and study workflows
         shell: pwsh
         run: |
-          python qt_desktop/check_flows.py "$env:RUNNER_TEMP/qa"
+          python qt_desktop/check_flows.py "$env:RUNNER_TEMP/qa" "$env:RUNNER_TEMP/qa-profile"
           exit $LASTEXITCODE
 
       - name: Freeze the desktop app with PyInstaller
@@ -112,8 +112,9 @@ jobs:
           $setup = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART',('/DIR="' + $check + '"')) -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Inno Setup returned $($setup.ExitCode)." }
           $qa = Join-Path $env:RUNNER_TEMP 'qa'
+          $env:CET_QT_VERIFY_PROFILE = Join-Path $env:RUNNER_TEMP 'qa-profile'
           $run = Start-Process -FilePath (Join-Path $check 'CETPractice.exe') -ArgumentList @('--verify-install',('"' + $qa + '"')) -WindowStyle Hidden -PassThru
-          if (-not $run.WaitForExit(35000)) { $run.Kill(); throw 'The installed program did not complete its check.' }
+          if (-not $run.WaitForExit(52000)) { $run.Kill(); throw 'The installed program did not complete its check.' }
           if ($run.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $qa 'installed-check.json'))) {
             throw 'Installed native app startup check failed.'
           }

@@ -1,6 +1,7 @@
 """Run in Windows CI against a fresh profile and selected official release assets."""
 from pathlib import Path
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -114,8 +115,16 @@ def main():
         backup = api.request("backup/export")
         api.request("backup/import", "POST", params={"merge": "true"}, data={"data": backup})
         assert window.content.audio_path(paper["audio_path"]).is_file()
+        if len(sys.argv) > 2:
+            fixture = Path(sys.argv[2])
+            shutil.copytree(window.content.cache, fixture / "content-v1.5.0", dirs_exist_ok=True)
+            (fixture / "data").mkdir(parents=True)
+            shutil.copyfile(window.content.cache / "seed" / "cet6.db", fixture / "data" / "cet6.db")
+            shutil.copyfile(window.content.data / "import-report.json", fixture / "data" / "import-report.json")
         window.close()
         app.processEvents()
+        from PySide6.QtTest import QTest
+        QTest.qWait(350)
     write_json(report / "flow-check.json", {"windows_qt": True, "cued_audio": True, "offline_words": True,
         "selective_audio": True, "grading": True, "notes_favorites": True, "annotations": True, "backup": True})
     print("Windows Qt flows passed.")

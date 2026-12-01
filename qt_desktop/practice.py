@@ -213,6 +213,11 @@ class Audio(QWidget):
             self.job.stop.set()
             self.job = None
 
+    def close_media(self):
+        self.stop_download()
+        self.player.stop()
+        self.player.setSource(QUrl())
+
     def snapshot(self):
         if not self.key:
             return "", 0
@@ -749,8 +754,7 @@ class Practice(QDialog):
                     return
         self.timer.stop()
         self.auto.stop()
-        self.audio.stop_download()
-        self.audio.player.stop()
+        self.audio.close_media()
         if self.image_job:
             self.image_job.stop.set()
         event.accept()

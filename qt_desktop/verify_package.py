@@ -1,6 +1,8 @@
 """Lightweight installed-program check. It uses a disposable profile and no network."""
 from pathlib import Path
+import os
 import tempfile
+import time
 
 
 def verify(application, output):
@@ -8,6 +10,7 @@ def verify(application, output):
     from runtime import ASSETS, write_json
 
     output = Path(output)
+    application.setQuitOnLastWindowClosed(False)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cet-installed-check-") as temporary:
         window = Window(Path(temporary))
@@ -27,6 +30,35 @@ def verify(application, output):
         assert window.grab().save(str(output / "installed-vocabulary.png"))
         window.close()
         application.processEvents()
+    fixture = os.environ.get("CET_QT_VERIFY_PROFILE")
+    if fixture:
+        from practice import Audio
+        native = Window(Path(fixture))
+        native.show()
+        def wait_for(ready, wait_seconds=20):
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline:
+                application.processEvents()
+                if ready():
+                    return
+                time.sleep(.04)
+            raise AssertionError("Packaged runtime or Qt audio was not ready")
+        try:
+            wait_for(lambda: native.api.client is not None and len(native.papers.source) == 76)
+            row = next(row for row in native.papers.source if native.content.audio_path(row.get("audio_path")))
+            player = Audio(native.content)
+            try:
+                player.output.setMuted(True)
+                player.select(row["paper_key"], row["audio_path"])
+                assert player.toggle.text() == "播放"
+                player.play()
+                wait_for(lambda: player.player.duration() > 0 and player.passages.count() > 1)
+            finally:
+                player.close_media()
+        finally:
+            native.close()
+            application.processEvents()
     write_json(output / "installed-check.json", {"native": "PySide6 Qt Widgets", "offline_words": True,
-        "exam_bank_inside_installer": False, "audio_inside_installer": False, "headphone_illustration": True})
+        "exam_bank_inside_installer": False, "audio_inside_installer": False, "headphone_illustration": True,
+        "installed_backend_and_player": bool(fixture)})
     return 0
