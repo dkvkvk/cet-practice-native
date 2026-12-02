@@ -1,0 +1,98 @@
+[
+  {
+    "id": "CET4_T",
+    "name": "大学英语四级",
+    "category": "国内考试",
+    "description": "四级考试词汇与常见释义",
+    "length": 2607,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/CET4_T.json"
+  },
+  {
+    "id": "CET6_T",
+    "name": "大学英语六级",
+    "category": "国内考试",
+    "description": "六级考试词汇与常见释义",
+    "length": 2345,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/CET6_T.json"
+  },
+  {
+    "id": "KaoYan_3_T",
+    "name": "考研英语",
+    "category": "国内考试",
+    "description": "考研英语常用词汇",
+    "length": 3728,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/KaoYan_3_T.json"
+  },
+  {
+    "id": "KaoYan_2024",
+    "name": "考研英语 2024",
+    "category": "国内考试",
+    "description": "按 2024 版整理的考研词汇",
+    "length": 3731,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/KaoYan_2024.json"
+  },
+  {
+    "id": "xinghuoqiaoji_4",
+    "name": "星火巧记 · 四级",
+    "category": "国内考试",
+    "description": "按词族和记忆主题编排的四级词汇",
+    "length": 2522,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/xinghuoqiaoji_4.json"
+  },
+  {
+    "id": "xinghuoqiaoji_6",
+    "name": "星火巧记 · 六级",
+    "category": "国内考试",
+    "description": "按词族和记忆主题编排的六级词汇",
+    "length": 7520,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/xinghuoqiaoji_6.json"
+  },
+  {
+    "id": "Level4luan_2_T",
+    "name": "英语专业四级",
+    "category": "国内考试",
+    "description": "专四复习词汇",
+    "length": 4025,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/Level4luan_2_T.json"
+  },
+  {
+    "id": "Level8luan_2_T",
+    "name": "英语专业八级",
+    "category": "国内考试",
+    "description": "专八复习词汇",
+    "length": 12197,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/Level8luan_2_T.json"
+  },
+  {
+    "id": "IELTS_3_T",
+    "name": "雅思 IELTS",
+    "category": "国际考试",
+    "description": "雅思备考词汇",
+    "length": 3575,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/IELTS_3_T.json"
+  },
+  {
+    "id": "TOEFL_3_T",
+    "name": "托福 TOEFL",
+    "category": "国际考试",
+    "description": "托福备考词汇",
+    "length": 4264,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/TOEFL_3_T.json"
+  },
+  {
+    "id": "Oxford5000",
+    "name": "牛津 5000",
+    "category": "进阶",
+    "description": "牛津常用词汇，含来源中收录的相关词条",
+    "length": 5836,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/Oxford5000.json"
+  },
+  {
+    "id": "common5000",
+    "name": "英语高频 5000",
+    "category": "进阶",
+    "description": "通用英语高频词汇",
+    "length": 5000,
+    "url": "https://raw.githubusercontent.com/RealKai42/qwerty-learner/06dcad0c3dfc25e709dfe0413483c03d4277f8da/public/dicts/common5000.json"
+  }
+]

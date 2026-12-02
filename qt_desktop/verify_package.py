@@ -88,6 +88,7 @@ def verify_ai_transport():
 def verify(application, output):
     from desktop_main import Window
     from runtime import ASSETS, write_json
+    from vocab_dicts import CHAPTER_SIZE, catalog
     from PySide6.QtCore import QEvent, QPoint, QRect, Qt
     from PySide6.QtGui import QFontDatabase, QKeyEvent, QRawFont
 
@@ -137,6 +138,13 @@ def verify(application, output):
         assert window.grab().save(str(output / "installed-vocabulary.png"))
         window.words.show_meaning()
         assert window.words.known.isEnabled()
+        assert len(catalog()) >= 12
+        window.words.study_mode.setCurrentIndex(window.words.study_mode.findData("spelling"))
+        application.processEvents()
+        assert len(window.words.round.cards) == CHAPTER_SIZE and visible_inside(window.words.workout.input)
+        window.words.toggle_dictation()
+        assert window.words.practice_mode == "dictation" and visible_inside(window.words.mask)
+        assert window.grab().save(str(output / "installed-vocabulary-spelling.png"))
         window.resize(1000, 650)
         window.show_assistant("我今天只有十分钟，怎样安排？", task="coach")
         application.processEvents()

@@ -26,6 +26,7 @@ from tools_dialogs import CloudSyncDialog, LanDialog, UpdateDialog
 from study_plans import MockSetup, StudyReport, TodayPage, coach_snapshot
 from updater import VERSION
 from vocabulary import VocabularyPage, WordBook
+from vocab_study import merge_study, normalize_study, project_word
 
 
 def safe(method):
@@ -870,7 +871,12 @@ class Preferences(QWidget):
             return
         api = self.window.api
         data = api.request("backup/export") if api.client else None
-        write_json(Path(filename), {"format": "cet-practice-qt-backup", "study": data, "vocabulary": list(self.window.book.items.values())})
+        progress = self.window.book.study.data
+        backup = {"format": "cet-practice-qt-backup", "study": data,
+                  "vocabulary": [project_word(progress, row) for row in self.window.book.items.values()]}
+        if any(progress.values()):
+            backup["vocab_study"] = progress
+        write_json(Path(filename), backup)
         QMessageBox.information(self, "学习记录", "备份已保存。")
 
     @safe
@@ -882,22 +888,33 @@ class Preferences(QWidget):
         if not isinstance(data, dict):
             raise ValueError("备份文件格式无效。")
         fmt = data.get("format")
+        progress = {}
         if fmt == "verba-folio-sync-1":
             snap = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
             api_data, vocab = snap.get("study"), snap.get("vocabulary")
+            progress = snap.get("vocab_study", data.get("vocab_study", {}))
         elif fmt == "cet-lan-snapshot-1":
             api_data, vocab = data.get("study"), data.get("vocabulary")
+            progress = data.get("vocab_study", {})
         elif fmt == "cet-practice-qt-backup":
             api_data, vocab = data.get("study"), data.get("vocabulary")
+            progress = data.get("vocab_study", {})
         else:
             api_data, vocab = data, None
-        if api_data is not None and not self.window.require_bank():
+        study = self.window.book.study
+        progress = merge_study(study.data, normalize_study(progress, strict=True))
+        pending = api_data is not None and not self.window.api.client
+        if pending and not vocab and progress == study.data and not self.window.require_bank():
             return
-        if api_data is not None:
+        if api_data is not None and self.window.api.client:
             self.window.api.request("backup/import", "POST", params={"merge": "true"}, data={"data": api_data})
         if isinstance(vocab, list) and vocab:
             self.window.book.merge(vocab, synchronize=fmt in {"verba-folio-sync-1", "cet-lan-snapshot-1"})
-        QMessageBox.information(self, "学习记录", "已合并所选备份。")
+        if progress != study.data:
+            study.commit(progress)
+            self.window.words.reload_study()
+        QMessageBox.information(self, "学习记录", "已合并词本和拼写进度。真题记录可在准备题库后再次导入。"
+                                if pending else "已合并所选备份。")
 
 
 class Window(QMainWindow):

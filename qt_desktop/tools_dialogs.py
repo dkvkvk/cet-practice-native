@@ -62,7 +62,7 @@ class LanDialog(BackgroundDialog):
         layout.setContentsMargins(26, 22, 26, 22)
         layout.setSpacing(12)
         layout.addWidget(label("局域网同步", "Title"))
-        layout.addWidget(label("两台电脑连接同一网络。交换练习记录、错题、收藏、标记和词卡。涉及 ESQ 记录时，请先在两台电脑导入相同题库。", "Muted"))
+        layout.addWidget(label("两台电脑连接同一网络。可交换练习记录、错题、收藏、标记、词卡与拼写进度。涉及 ESQ 记录时，请先在两台电脑导入相同题库。", "Muted"))
         guide_box, guide_body = box("AudioShelf", 12, 4)
         guide_body.addLayout(toolbar(label("使用步骤", "RowTitle"), None,
                                      button("局域网同步帮助", lambda: SyncHelp(self, "lan", window=self.window).exec(), "Quiet")))
@@ -431,8 +431,9 @@ class CloudSyncDialog(BackgroundDialog):
             self.status.setText("云端尚无同步文件；可点击「双向同步」或「仅上传本机」初始化云端数据。")
             return
         stats = apply_remote_payload(self.window, payload)
+        pending = " 请在准备题库后再次同步真题记录。" if stats["study_pending"] else ""
         self.status.setText(
-            f"已拉取并合并云端记录：{stats['sessions']} 次练习 · 更新 {stats['vocab_changed']} 条词卡。"
+            f"已合并 {stats['sessions']} 次练习、{stats['vocab_changed']} 条词卡变更与拼写进度。{pending}"
         )
 
     def push_only(self):
@@ -476,8 +477,9 @@ class CloudSyncDialog(BackgroundDialog):
             self._persist(cfg, token, gist_id=result["gist_id"])
         target = result.get("repo") or f"Gist {result.get('gist_id', '')[:8]}"
         if stats.get("merged"):
+            pending = " 真题记录保留在云端，准备题库后可再次同步。" if stats["study_pending"] else ""
             self.status.setText(
-                f"双向同步完成（{target}）：合并 {stats['sessions']} 次练习与 {stats['vocab_changed']} 条词卡变更，并回传最新本机进度。"
+                f"双向同步完成（{target}）。已合并 {stats['sessions']} 次练习、{stats['vocab_changed']} 条词卡变更与拼写进度。{pending}"
             )
         else:
             self.status.setText(f"云端初始化并上传完成（{target}），现可在网页端直接登录同步。")

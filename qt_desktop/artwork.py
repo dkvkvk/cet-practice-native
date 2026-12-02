@@ -46,12 +46,12 @@ def release_asset(url, expected_sha256):
     return data
 
 
-# Cover GB2312 CJK, Latin/Extended, General Punctuation, CJK Symbols, Fullwidth Forms, and all desktop/wordbook text.
+# Cover GB2312 CJK, extended Latin and IPA, punctuation, fullwidth forms, and desktop/wordbook text.
 common = "".join(bytes((a, b)).decode("gb2312", errors="ignore") for a in range(0xA1, 0xF8) for b in range(0xA1, 0xFF))
 texts = "".join(path.read_text(encoding="utf-8-sig") for path in ASSETS.parent.glob("*.py"))
 texts += (ASSETS / "words.tsv").read_text(encoding="utf-8-sig")
 CJK_UNICODES = (
-    set(range(0x0020, 0x0250))
+    set(range(0x0020, 0x0370))
     | set(range(0x2000, 0x2070))
     | set(range(0x3000, 0x3040))
     | set(range(0xFF00, 0xFFF0))

@@ -25,6 +25,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from vocab_dicts import valid_book_id
+from vocab_study import card_mistakes, check_sync_study, merge_study, normalize_study, project_word
+
 
 MAX_BYTES = 16 * 1024 * 1024
 LIFETIME = 300
@@ -107,6 +110,8 @@ def certificate(host):
 
 
 def pack(snapshot):
+    if "vocab_study" in snapshot:
+        check_sync_study(snapshot["vocab_study"])
     data = json.dumps(snapshot, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(data) > MAX_BYTES:
         raise ValueError("学习记录超过 16 MiB，请使用文件备份传输。")
@@ -127,6 +132,15 @@ def unpack(data):
                     or any(type(word.get(field, 0)) not in {int, float}
                            or not math.isfinite(word.get(field, 0)) for field in ("stage", "due", "updated_at", "reviewed_at"))):
                 raise ValueError()
+            for field in ("usphone", "ukphone"):
+                if field in word and (not isinstance(word[field], str) or len(word[field]) > 160):
+                    raise ValueError()
+            if "book_id" in word and not valid_book_id(word["book_id"]):
+                raise ValueError()
+            card_mistakes(word, strict=True)
+        if "vocab_study" in snapshot:
+            check_sync_study(snapshot["vocab_study"])
+            snapshot["vocab_study"] = normalize_study(snapshot["vocab_study"], strict=True)
     except (KeyError, ValueError, TypeError, OverflowError, AttributeError, RecursionError) as error:
         raise ValueError("对方的学习记录格式无效。") from error
     return snapshot
@@ -136,23 +150,35 @@ def current_snapshot(window):
     study = window.api.request("backup/export") if window.api.client else None
     if study is not None:
         study["manual_fixes"] = []
-    return {"format": FORMAT, "study": study, "vocabulary": list(window.book.items.values())}
+    scores = window.book.study.data
+    snapshot = {"format": FORMAT, "study": study,
+                "vocabulary": [project_word(scores, row) for row in window.book.items.values()]}
+    if any(scores.values()):
+        snapshot["vocab_study"] = scores
+    return snapshot
 
 
-def merge_snapshot(window, snapshot):
+def merge_snapshot(window, snapshot, *, allow_word_only=False):
     preview = copy(window.book)
     preview.merge(snapshot["vocabulary"], save=False, synchronize=True)
+    scores = merge_study(window.book.study.data, snapshot.get("vocab_study", {}))
+    preview.items = {term: project_word(scores, entry) for term, entry in preview.items.items()}
     changed = sum(entry != window.book.items.get(term) for term, entry in preview.items.items())
     study = snapshot["study"]
     count = 0
-    if study:
+    if study and (window.api.client or not allow_word_only):
         if not window.api.client:
             raise RuntimeError("先在此电脑准备相同的题库，再合并练习记录。")
         study = {**study, "manual_fixes": []}
         result = window.api.request("backup/import", "POST", params={"merge": "true", "sync": "true"}, data={"data": study})
         count = result["imported"]["sessions"]
+    scores_changed = scores != window.book.study.data
+    if scores_changed:
+        window.book.study.commit(scores)
     if changed:
         window.book._commit(preview.items)
+    if scores_changed and hasattr(window, "words"):
+        window.words.reload_study()
     return count, changed
 
 

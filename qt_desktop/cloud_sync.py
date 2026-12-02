@@ -9,6 +9,7 @@ import httpx
 
 from lan import FORMAT as LAN_FORMAT, current_snapshot, merge_snapshot
 from updater import VERSION
+from vocab_study import check_sync_study, merge_study, normalize_study
 
 GITHUB_API = "https://api.github.com"
 SYNC_FORMAT = "verba-folio-sync-1"
@@ -16,6 +17,7 @@ DEFAULT_GIST_FILE = "verba-folio-sync.json"
 DEFAULT_REPO_PATH = "verba-folio-sync.json"
 DEFAULT_GIST_DESC = "Verba Folio Cloud Sync (素笺研习云端同步)"
 PAGES_URL = "https://dkvkvk.github.io/cet-practice-native/"
+MAX_CLOUD_BYTES = 9 * 1024 * 1024
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -88,6 +90,16 @@ def _parse_sync_json(raw_text):
     return data
 
 
+def _serialize_payload(payload):
+    study = payload.get("snapshot", {}).get("vocab_study")
+    if study is not None:
+        check_sync_study(study)
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    if len(text.encode("utf-8")) > MAX_CLOUD_BYTES:
+        raise ValueError("云端同步文件超过 9 MiB，请使用文件备份。")
+    return text
+
+
 def _read_gist_content(gist_obj, filename, headers, session):
     files = gist_obj.get("files") or {}
     entry = files.get(filename)
@@ -148,7 +160,7 @@ def push_gist(token, payload, *, gist_id="", filename=DEFAULT_GIST_FILE, api_bas
     """Create or update a private Gist holding the sync payload."""
     headers = _headers(token)
     base = api_base.rstrip("/")
-    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    serialized = _serialize_payload(payload)
     owns = client is None
     session = client or httpx.Client(timeout=30.0)
     try:
@@ -196,8 +208,9 @@ def pull_repo(token, repo, *, branch="main", path=DEFAULT_REPO_PATH, api_base=GI
         raw_b64 = data.get("content") or ""
         if raw_b64:
             raw_text = base64.b64decode(raw_b64).decode("utf-8")
-        elif data.get("download_url"):
-            dl = session.get(data["download_url"], headers=headers)
+        elif data.get("download_url") or data.get("encoding") == "none":
+            dl = session.get(f"{base}/repos/{slug}/contents/{encoded_path}", params=params,
+                             headers={**headers, "Accept": "application/vnd.github.raw+json"})
             _raise_api_error(dl, "下载仓库同步文件")
             raw_text = dl.text
         else:
@@ -221,7 +234,7 @@ def push_repo(token, repo, payload, *, branch="main", path=DEFAULT_REPO_PATH, sh
         current_sha = sha
         if current_sha is None:
             current_sha, _ = pull_repo(token, slug, branch=branch_name, path=path, api_base=api_base, client=session)
-        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        serialized = _serialize_payload(payload)
         body = {
             "message": f"chore(sync): update Verba Folio snapshot ({payload.get('updated_at', int(time.time()))})",
             "content": base64.b64encode(serialized.encode("utf-8")).decode("ascii"),
@@ -294,18 +307,22 @@ def push_remote(config, token, payload, *, sha=None, api_base=GITHUB_API, client
 
 def normalize_snapshot(raw_snapshot):
     """Normalize a snapshot object from Web or Desktop into lan.merge_snapshot schema."""
-    snap = dict(raw_snapshot or {})
+    snap = raw_snapshot if isinstance(raw_snapshot, dict) else {}
     vocab = snap.get("vocabulary")
     if not isinstance(vocab, list):
         vocab = []
     study = snap.get("study")
     if study is not None and not isinstance(study, dict):
         study = None
-    return {
+    result = {
         "format": LAN_FORMAT,
         "study": study,
         "vocabulary": vocab,
     }
+    if "vocab_study" in snap:
+        check_sync_study(snap["vocab_study"])
+        result["vocab_study"] = normalize_study(snap["vocab_study"], strict=True)
+    return result
 
 
 def build_sync_payload(window, *, user_login="", existing_remote=None):
@@ -321,26 +338,35 @@ def build_sync_payload(window, *, user_login="", existing_remote=None):
         "snapshot": snapshot,
     }
     if isinstance(existing_remote, dict):
+        remote = _payload_snapshot(existing_remote)
+        if snapshot["study"] is None:
+            snapshot["study"] = remote["study"]
+        study = merge_study(snapshot.get("vocab_study", {}), remote.get("vocab_study", {}))
+        if any(study.values()):
+            snapshot["vocab_study"] = study
         for extra_key in ("web_records", "ai_threads"):
             if existing_remote.get(extra_key):
                 payload[extra_key] = existing_remote[extra_key]
     return payload
 
 
+def _payload_snapshot(payload):
+    raw = payload.get("snapshot", payload) if isinstance(payload, dict) else {}
+    if isinstance(raw, dict) and "vocab_study" not in raw and "vocab_study" in payload:
+        raw = {**raw, "vocab_study": payload["vocab_study"]}
+    return normalize_snapshot(raw)
+
+
 def apply_remote_payload(window, remote_payload):
     """Merge remote sync payload into local SQLite + WordBook on the UI thread."""
     if not remote_payload:
         return {"merged": False, "sessions": 0, "vocab_changed": 0, "vocab_total": 0}
-    raw_snap = (
-        remote_payload.get("snapshot")
-        if isinstance(remote_payload, dict) and "snapshot" in remote_payload
-        else remote_payload
-    )
-    snapshot = normalize_snapshot(raw_snap)
-    sessions_count, vocab_changed = merge_snapshot(window, snapshot)
+    snapshot = _payload_snapshot(remote_payload)
+    sessions_count, vocab_changed = merge_snapshot(window, snapshot, allow_word_only=True)
     return {
         "merged": True,
         "sessions": int(sessions_count or 0),
         "vocab_changed": int(vocab_changed or 0),
         "vocab_total": len(snapshot["vocabulary"]),
+        "study_pending": bool(snapshot["study"]) and not window.api.client,
     }

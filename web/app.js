@@ -73,17 +73,37 @@
   }
 
   let hadStoredState = false;
+  let lastSavedState = null;
   let state = loadState();
   let starterVocab = [];
-  let vocabIndex = 0;
-  let vocabRevealed = false;
   let aiBusy = false;
+  const vocabularyPage = new window.VerbaVocabPage.VocabularyPage({
+    snapshot: () => state.snapshot,
+    escape: escapeHtml,
+    save: saveState,
+    toast: showToast,
+    openPaper: (key, uid) => {
+      state.activePaperKey = key;
+      navigate("workbench");
+      const question = Array.from(document.querySelectorAll(".question-box")).find((card) => card.dataset.uid === uid);
+      if (question) question.scrollIntoView({ block: "start" });
+    },
+    ask: (card) => {
+      const context = window.VerbaSync.wordContexts(card.contexts)[0];
+      state.ai.mode = "vocab";
+      state.ai.activeThread = "global";
+      state.ai.pendingPrompt = `请帮我速记词汇「${card.term}」（释义：${card.meaning || "请补充"}），附上词根联想与四六级高频搭配。${
+        context ? "\n真题例句：" + context.sentence : ""}`;
+      navigate("assistant");
+    },
+  });
 
   function loadState() {
     const base = defaultState();
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return base;
+      lastSavedState = raw;
       hadStoredState = true;
       const parsed = JSON.parse(raw);
       return {
@@ -101,7 +121,20 @@
   }
 
   function saveState() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored && stored !== lastSavedState) {
+      let progress;
+      try {
+        const outside = JSON.parse(stored);
+        progress = outside.snapshot && outside.snapshot.vocab_study;
+      } catch {}
+      if (progress) {
+        state.snapshot.vocab_study = window.VerbaVocabStudy.merge(state.snapshot.vocab_study, progress);
+      }
+    }
+    const serialized = JSON.stringify(state);
+    localStorage.setItem(STORAGE_KEY, serialized);
+    lastSavedState = serialized;
     updateSyncBadge();
   }
 
@@ -197,6 +230,7 @@
           reviewed_at: 0,
         }));
         saveState();
+        return true;
       }
     } catch {
       // Ignore if offline without words.tsv
@@ -239,6 +273,7 @@
   }
 
   function navigate(page) {
+    if (state.page === "vocab" && page !== "vocab") vocabularyPage.leave();
     state.page = page;
     saveState();
     document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -343,107 +378,8 @@
     });
   }
 
-  function addWordCard(word, meaning) {
-    const clean = (word || "").trim();
-    if (!clean) return;
-    const now = Math.floor(Date.now() / 1000);
-    const cards = state.snapshot.vocabulary;
-    const existing = cards.find((c) => String(c.term || "").toLowerCase() === clean.toLowerCase());
-    if (existing) {
-      if (meaning && !existing.meaning) existing.meaning = meaning;
-      existing.updated_at = now;
-    } else {
-      cards.unshift({
-        term: clean,
-        meaning: meaning || "待补充释义",
-        stage: 0,
-        due: now,
-        updated_at: now,
-        reviewed_at: 0,
-      });
-    }
-    saveState();
-  }
-
   function renderVocab(root) {
-    const now = Math.floor(Date.now() / 1000);
-    const cards = state.snapshot.vocabulary;
-    const due = cards.filter((c) => Number(c.due || 0) <= now);
-    const pool = due.length ? due : cards;
-    if (vocabIndex >= pool.length) vocabIndex = 0;
-    const current = pool[vocabIndex];
-
-    root.innerHTML = `
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">拾词温故</h1>
-          <p class="page-sub">待复习 ${due.length} 词 · 词本共 ${cards.length} 词（与桌面端 WordBook 同构同步）</p>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="row">
-          <input id="new-word-input" class="input-control" style="flex:1; min-width:160px;" placeholder="输入英文词汇，如 tentative" />
-          <input id="new-meaning-input" class="input-control" style="flex:2; min-width:200px;" placeholder="中文释义（可选）" />
-          <button id="add-word-btn" class="btn-primary">收入词本</button>
-        </div>
-      </div>
-
-      ${
-        current
-          ? `<div class="vocab-card">
-              <div class="muted">${due.length ? "到期温故" : "全部已打卡 · 自由翻阅"} (${vocabIndex + 1} / ${pool.length})</div>
-              <div class="vocab-word">${escapeHtml(current.term)}</div>
-              <div class="vocab-meaning">${vocabRevealed ? escapeHtml(current.meaning || "暂无释义") : "点击下方查看释义或直接自评"}</div>
-              <div class="row" style="justify-content:center;">
-                <button id="reveal-word-btn" class="btn-secondary">${vocabRevealed ? "隐藏释义" : "显示释义"}</button>
-                <button class="btn-secondary rate-word" data-grade="1">生疏 · 明天</button>
-                <button class="btn-secondary rate-word" data-grade="2">模糊 · 3天</button>
-                <button class="btn-primary rate-word" data-grade="3">熟记 · 7天</button>
-                <button id="ask-word-ai" class="btn-quiet">问 AI 助记</button>
-              </div>
-            </div>`
-          : `<div class="card"><p class="muted">词本暂无单词，可在上方添加或从研习案台选中文本加入。</p></div>`
-      }
-    `;
-
-    document.getElementById("add-word-btn").onclick = () => {
-      const w = document.getElementById("new-word-input").value.trim();
-      const m = document.getElementById("new-meaning-input").value.trim();
-      if (!w) return;
-      addWordCard(w, m);
-      vocabRevealed = false;
-      showToast(`已收录「${w}」`);
-      renderPage();
-    };
-
-    if (current) {
-      document.getElementById("reveal-word-btn").onclick = () => {
-        vocabRevealed = !vocabRevealed;
-        renderPage();
-      };
-      root.querySelectorAll(".rate-word").forEach((btn) => {
-        btn.onclick = () => {
-          const grade = Number(btn.dataset.grade);
-          const days = grade === 1 ? 1 : grade === 2 ? 3 : 7;
-          const t = Math.floor(Date.now() / 1000);
-          current.due = t + days * 86400;
-          current.stage = Math.max(0, Number(current.stage || 0) + (grade === 1 ? 0 : 1));
-          current.reviewed_at = t;
-          current.updated_at = t;
-          vocabRevealed = false;
-          vocabIndex += 1;
-          saveState();
-          renderPage();
-        };
-      });
-      document.getElementById("ask-word-ai").onclick = () => {
-        state.ai.mode = "vocab";
-        state.ai.activeThread = "global";
-        state.ai.pendingPrompt = `请帮我速记词汇「${current.term}」（释义：${current.meaning || "请补充"}），附上词根联想与四六级高频搭配。`;
-        navigate("assistant");
-      };
-    }
+    vocabularyPage.render(root);
   }
 
   function renderWorkbench(root) {
@@ -533,7 +469,17 @@
         showToast("请先用鼠标在左侧文章中划选单词或短语。");
         return;
       }
-      addWordCard(text, "");
+      const row = window.VerbaVocabCore.normalizeWord({ term: text });
+      if (!row) {
+        showToast("请选择一条英文单词或短语。");
+        return;
+      }
+      const sentences = paper.passage.match(/[^.!?]+[.!?]?/g) || [];
+      const sentence = sentences.find((line) => line.includes(text)) || text;
+      window.VerbaVocabPage.addWords(state.snapshot.vocabulary, [{ ...row, contexts: [{
+        paper_key: paper.paper_key, uid: paper.paper_key, title: paper.title, sentence, section: "reading",
+      }] }]);
+      saveState();
       showToast(`已将「${text}」加入拾词温故词本`);
     };
 
@@ -653,6 +599,8 @@
   function renderAnalytics(root) {
     const s = statsSummary();
     const reviewedCards = (state.snapshot.vocabulary || []).filter((c) => Number(c.reviewed_at || 0) > 0).length;
+    const skills = window.VerbaVocabStudy;
+    const spelling = skills.dailySummary(state.snapshot.vocab_study || skills.normalize({}));
     root.innerHTML = `
       <div class="page-header">
         <div>
@@ -666,6 +614,12 @@
         <div class="metric-card"><div class="metric-value">${reviewedCards}</div><div class="metric-label">已温故词卡</div></div>
         <div class="metric-card"><div class="metric-value">${s.desktopSessions}</div><div class="metric-label">同步到的桌面练习</div></div>
       </div>
+      <section class="card">
+        <h2 class="card-title">近 7 天词汇拼写</h2>
+        <p class="muted">${spelling.keystrokes || spelling.rounds
+          ? `拼对 ${spelling.words} 词 · 完成 ${spelling.rounds} 轮 · 按键正确率 ${window.VerbaVocabPage.accuracy(spelling.accuracy)} · ${spelling.wpm} WPM`
+          : "完成拼写或默写后，这里会汇总练习量与按键正确率。"}</p>
+      </section>
       <div class="card">
         <h2 class="card-title">跨端数据状态</h2>
         <p class="muted">当前浏览器含 ${s.cards} 张共同步词卡、${s.notes} 篇网页札记，及 ${s.desktopSessions} 条桌面端保留练习场次。可在「云端互通」页面随时双向合并。</p>
@@ -948,9 +902,11 @@
     document.getElementById("cloud-mode").onchange = () => { saveCloudInputs(); toggleRows(); };
     toggleRows();
 
+    const statusLine = document.getElementById("cloud-status-line");
+    const gistField = document.getElementById("cloud-gist-id");
     const setStatus = (msg) => {
-      document.getElementById("cloud-status-line").textContent = msg;
-      showToast(msg);
+      statusLine.textContent = msg;
+      if (statusLine.isConnected) showToast(msg);
     };
 
     document.getElementById("cloud-verify-btn").onclick = async () => {
@@ -973,7 +929,7 @@
           : await window.VerbaSync.pullGist(state.cloud.token, state.cloud.gistId);
         if (res.gist_id) {
           state.cloud.gistId = res.gist_id;
-          document.getElementById("cloud-gist-id").value = res.gist_id;
+          gistField.value = res.gist_id;
         }
         if (!res.payload) {
           setStatus("云端尚无同步文件，可点击「双向同步」首次创建。");
@@ -999,7 +955,7 @@
           : await window.VerbaSync.pushGist(state.cloud.token, payload, state.cloud.gistId);
         if (res.gist_id) {
           state.cloud.gistId = res.gist_id;
-          document.getElementById("cloud-gist-id").value = res.gist_id;
+          gistField.value = res.gist_id;
         }
         state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
         saveState();
@@ -1021,7 +977,7 @@
           : await window.VerbaSync.pullGist(state.cloud.token, state.cloud.gistId);
         if (remote.gist_id) {
           state.cloud.gistId = remote.gist_id;
-          document.getElementById("cloud-gist-id").value = remote.gist_id;
+          gistField.value = remote.gist_id;
         }
         const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, remote.payload);
         state.snapshot = merged.snapshot;
@@ -1032,7 +988,7 @@
           : await window.VerbaSync.pushGist(state.cloud.token, mergedPayload, state.cloud.gistId);
         if (saved.gist_id) {
           state.cloud.gistId = saved.gist_id;
-          document.getElementById("cloud-gist-id").value = saved.gist_id;
+          gistField.value = saved.gist_id;
         }
         state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
         saveState();
@@ -1058,10 +1014,7 @@
       if (!file) return;
       try {
         const parsed = JSON.parse(await file.text());
-        const normalizedInput = parsed.format === "cet-practice-qt-backup"
-          ? { format: window.VerbaSync.LAN_FORMAT, study: parsed.study || null, vocabulary: parsed.vocabulary || [] }
-          : parsed;
-        const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, normalizedInput);
+        const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, parsed, false);
         state.snapshot = merged.snapshot;
         state.webRecords = merged.web_records;
         saveState();
@@ -1190,8 +1143,9 @@
     document.getElementById("open-guide-btn").onclick = () => openWelcomeGuide();
     document.getElementById("open-sync-help-btn").onclick = () => openSyncHelp("overview");
 
-    loadStarterVocab().then(() => {
-      if (state.page === "today" || state.page === "vocab") renderPage();
+    loadStarterVocab().then((added) => {
+      if (added && state.page === "today") renderPage();
+      if (added && state.page === "vocab") vocabularyPage.refreshPersonal();
     });
     const params = new URLSearchParams(window.location.search);
     const requestedPage = params.get("page") || window.location.hash.replace(/^#/, "");

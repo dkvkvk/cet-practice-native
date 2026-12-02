@@ -33,7 +33,7 @@ from prompts import build_question_prompt, build_system_prompt, clean_material_e
 from runtime import read_json, write_json
 from tools_dialogs import CloudSyncDialog, LanDialog, UpdateDialog
 from ui import theme_colors
-from updater import API_URL, RELEASES, check_update, fetch_installer, release_update
+from updater import API_URL, RELEASES, VERSION, check_update, fetch_installer, release_update
 
 
 def wav_data():
@@ -473,12 +473,14 @@ def verify_lan(window, sid, report):
 
 
 def verify_updater(window, app, report):
-    filename = "CET-Practice-Setup-2.5.1-win-x64.exe"
+    major, minor, patch_number = VERSION.split(".")
+    newer = f"{major}.{minor}.{int(patch_number) + 1}"
+    filename = f"CET-Practice-Setup-{newer}-win-x64.exe"
     payload = b"MZFake updater test file, never executed"
-    url = f"{RELEASES}/download/v2.5.1/{filename}"
-    metadata = {"tag_name": "v2.5.1", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
+    url = f"{RELEASES}/download/v{newer}/{filename}"
+    metadata = {"tag_name": f"v{newer}", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
         "digest": "sha256:" + hashlib.sha256(payload).hexdigest(), "browser_download_url": url}]}
-    assert release_update(metadata, current="2.5.1") is None
+    assert release_update(metadata, current=newer) is None
 
     def response(request):
         if str(request.url) == API_URL:
@@ -494,7 +496,7 @@ def verify_updater(window, app, report):
         dialog.show()
         dialog.lookup()
         until(app, lambda: dialog.job is None)
-        assert dialog.download.isEnabled() and dialog.update.version == "2.5.1"
+        assert dialog.download.isEnabled() and dialog.update.version == newer
         dialog.fetch()
         until(app, lambda: dialog.job is None)
         assert dialog.install.isEnabled() and dialog.path.read_bytes() == payload

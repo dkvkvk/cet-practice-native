@@ -5,6 +5,7 @@ on:
     branches: ["main"]
     paths:
       - "web/**"
+      - "scripts/check-vocab-web.cjs"
       - "qt_desktop/assets/words.tsv"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -27,6 +28,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify native JavaScript before deployment
+        run: |
+          for file in web/*.js; do node --check "$file" || exit 1; done
+          node --test scripts/check-vocab-web.cjs
 
       - name: Prepare static site assets
         run: |

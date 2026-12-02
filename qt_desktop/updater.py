@@ -11,7 +11,7 @@ import httpx
 from runtime import Cancelled
 
 
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 REPOSITORY = "dkvkvk/cet-practice-native"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"

@@ -1,0 +1,363 @@
+// Mergeable study metadata. Cumulative counters are kept per replica so repeated syncs are idempotent.
+(function (root) {
+  "use strict";
+
+  const core = root.VerbaVocabCore;
+  const PERSONAL_BOOK = "wordbook";
+  const MAX_STUDY_BYTES = 2 * 1024 * 1024;
+  const MAX_COUNT = 1000000000;
+  const MAX_TIMESTAMP = 4102444800000;
+  const MAX_BOOKS = 256;
+  const MAX_DAYS = 366;
+  const MAX_REPLICAS = 32;
+  const MAX_PAIRS = 64;
+  const REPLICA = /^[a-z0-9-]{1,32}$/;
+  const LETTER_PAIR = /^[ -~]>[ -~]$/;
+  const LOCAL_BOOK = /^local-[0-9a-f]{64}$/;
+  const SETTINGS = {
+    accent: "us", auto_read: false, repeat_audio: false, error_sound: false,
+    peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
+  };
+  const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
+  const lookup = (map, key, fallback) => own(map, key) ? map[key] : fallback;
+  const newMap = () => Object.create(null);
+  const union = (a, b) => Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).sort();
+
+  function object(value, strict) {
+    if (core.isObject(value)) return value;
+    if (strict) throw new Error("拼写学习记录格式无效。");
+    return {};
+  }
+
+  function integer(value, limit = MAX_COUNT, strict = false) {
+    if (Number.isInteger(value) && value >= 0 && value <= limit) return value;
+    if (strict) throw new Error("拼写学习记录中的数值无效。");
+    return 0;
+  }
+
+  function entries(value, validKey, limit, strict) {
+    const source = object(value, strict);
+    const all = Object.keys(source);
+    const keys = all.filter(validKey).sort();
+    if (strict && (keys.length !== all.length || keys.length > limit)) {
+      throw new Error("拼写学习记录的索引无效或过多。");
+    }
+    return keys.slice(0, limit).map((key) => [key, source[key]]);
+  }
+
+  function validTerm(key) {
+    return Boolean(key) && Array.from(key).length <= 160 && key === core.wordKey(key) &&
+      !/[\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(key);
+  }
+
+  function validDay(key) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || key < "1970-01-01") return false;
+    const day = new Date(key + "T00:00:00Z");
+    return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === key;
+  }
+
+  function validSetting(key, value) {
+    if (key === "accent") return value === "us" || value === "uk";
+    if (key === "mask") return typeof value === "string" && own(core.MASKS, value);
+    if (key === "active_book") return value === "" || core.validBookId(value);
+    return typeof value === "boolean";
+  }
+
+  function letterCounts(raw, strict = false) {
+    const result = {};
+    for (const [key, value] of entries(raw, (key) => LETTER_PAIR.test(key), MAX_PAIRS, strict)) {
+      const count = integer(value, MAX_COUNT, strict);
+      if (count) result[key] = count;
+    }
+    return result;
+  }
+
+  function cardMistakes(row, strict = false) {
+    const count = integer(lookup(row, "wrong_count", 0), MAX_COUNT, strict);
+    const pairs = letterCounts(lookup(row, "letter_mistakes", {}), strict);
+    return { ...(count ? { wrong_count: count } : {}), ...(Object.keys(pairs).length ? { letter_mistakes: pairs } : {}) };
+  }
+
+  function normalizeBook(raw, strict) {
+    raw = object(raw, strict);
+    const book = {};
+    if (own(raw, "chapter")) {
+      const chapter = integer(raw.chapter, core.MAX_WORDS / core.CHAPTER_SIZE, strict);
+      if (strict && !chapter) throw new Error("词书章节编号无效。");
+      book.chapter = chapter || 1;
+      book.chapter_at = integer(lookup(raw, "chapter_at", 0), MAX_TIMESTAMP, strict);
+    }
+    if (own(raw, "local")) {
+      const local = object(raw.local, strict);
+      const name = core.textField(local.name, 120);
+      const length = integer(local.length, core.MAX_WORDS, strict);
+      if (name && length) book.local = { name, length, at: integer(lookup(local, "at", 0), MAX_TIMESTAMP, strict) };
+      else if (strict) throw new Error("本地词书目录信息无效。");
+    }
+    const learned = lookup(raw, "learned", []);
+    const terms = Array.isArray(learned)
+      ? learned.slice(0, core.MAX_WORDS).filter((term) => typeof term === "string" && validTerm(term)) : [];
+    if (strict && (!Array.isArray(learned) || terms.length !== learned.length)) {
+      throw new Error("已学词记录格式无效或过多。");
+    }
+    if (terms.length) book.learned = Array.from(new Set(terms)).sort();
+    const wrong = newMap();
+    for (const [term, records] of entries(lookup(raw, "wrong", {}), validTerm, core.MAX_WORDS, strict)) {
+      const replicas = newMap();
+      for (const [device, value] of entries(records, (key) => REPLICA.test(key), MAX_REPLICAS, strict)) {
+        const record = object(value, strict);
+        const count = integer(lookup(record, "count", 0), MAX_COUNT, strict);
+        const letters = letterCounts(lookup(record, "letters", {}), strict);
+        if (count || Object.keys(letters).length) {
+          replicas[device] = { count, ...(Object.keys(letters).length ? { letters } : {}) };
+        }
+      }
+      if (Object.keys(replicas).length) wrong[term] = replicas;
+    }
+    if (Object.keys(wrong).length) book.wrong = wrong;
+    return book;
+  }
+
+  function normalize(raw, strict = false) {
+    raw = object(raw, strict);
+    const book_progress = newMap();
+    for (const [id, source] of entries(lookup(raw, "book_progress", {}), core.validBookId, MAX_BOOKS, strict)) {
+      const book = normalizeBook(source, strict);
+      if (book.local && !LOCAL_BOOK.test(id)) {
+        if (strict) throw new Error("本地词书编号无效。");
+        delete book.local;
+      }
+      if (Object.keys(book).length) book_progress[id] = book;
+    }
+    const daily_stats = newMap();
+    const daily = object(lookup(raw, "daily_stats", {}), strict);
+    const dates = Object.keys(daily);
+    const days = dates.filter(validDay).sort().slice(-MAX_DAYS);
+    if (strict && days.length !== dates.length) throw new Error("每日拼写记录的日期无效或过多。");
+    for (const day of days) {
+      const replicas = newMap();
+      for (const [device, rawMetrics] of entries(daily[day], (key) => REPLICA.test(key), MAX_REPLICAS, strict)) {
+        const metrics = object(rawMetrics, strict);
+        const counts = {};
+        for (const key of core.METRICS) {
+          const count = integer(lookup(metrics, key, 0), MAX_COUNT, strict);
+          if (count) counts[key] = count;
+        }
+        if ((counts.errors || 0) > (counts.keystrokes || 0)) {
+          if (strict) throw new Error("错误按键数不能超过总按键数。");
+          if (counts.keystrokes) counts.errors = counts.keystrokes;
+          else delete counts.errors;
+        }
+        if (Object.keys(counts).length) replicas[device] = counts;
+      }
+      if (Object.keys(replicas).length) daily_stats[day] = replicas;
+    }
+    const settings = {};
+    const settingsSource = object(lookup(raw, "settings", {}), strict);
+    for (const [key, rawEntry] of entries(settingsSource, (key) => own(SETTINGS, key), Object.keys(SETTINGS).length, false)) {
+      const entry = object(rawEntry, strict);
+      const stamp = integer(lookup(entry, "at", 0), MAX_TIMESTAMP, strict);
+      if (validSetting(key, entry.value)) settings[key] = { value: entry.value, at: stamp };
+      else if (strict) throw new Error("拼写练习设置无效。");
+    }
+    return { book_progress, daily_stats, settings };
+  }
+
+  function checkSyncStudy(study) {
+    if (new TextEncoder().encode(JSON.stringify(study)).byteLength > MAX_STUDY_BYTES) {
+      throw new Error("拼写学习记录超过 2 MiB，请先导出文件备份。");
+    }
+  }
+
+  function maxCounts(a = {}, b = {}, limit) {
+    const result = {};
+    for (const key of union(a, b).slice(0, limit)) result[key] = Math.max(lookup(a, key, 0), lookup(b, key, 0));
+    return result;
+  }
+
+  function mergeCardMistakes(a, b) {
+    const first = cardMistakes(a);
+    const second = cardMistakes(b);
+    const count = Math.max(first.wrong_count || 0, second.wrong_count || 0);
+    const pairs = maxCounts(first.letter_mistakes, second.letter_mistakes, MAX_PAIRS);
+    return { ...(count ? { wrong_count: count } : {}), ...(Object.keys(pairs).length ? { letter_mistakes: pairs } : {}) };
+  }
+
+  function mergeReplicas(a, b, combine) {
+    const result = newMap();
+    for (const device of union(a, b).slice(0, MAX_REPLICAS)) {
+      result[device] = combine(lookup(a, device, {}), lookup(b, device, {}));
+    }
+    return result;
+  }
+
+  function mergeError(a, b) {
+    const count = Math.max(a.count || 0, b.count || 0);
+    const letters = maxCounts(a.letters, b.letters, MAX_PAIRS);
+    return { count, ...(Object.keys(letters).length ? { letters } : {}) };
+  }
+
+  function newer(a, b, fields) {
+    if (!a) return b;
+    if (!b) return a;
+    for (const key of fields) {
+      if (a[key] !== b[key]) return a[key] > b[key] ? a : b;
+    }
+    return a;
+  }
+
+  function mergeBook(a, b) {
+    const result = {};
+    const latest = newer(a.chapter ? a : null, b.chapter ? b : null, ["chapter_at", "chapter"]);
+    if (latest) {
+      result.chapter = latest.chapter;
+      result.chapter_at = latest.chapter_at;
+    }
+    const local = newer(a.local, b.local, ["at", "name", "length"]);
+    if (local) result.local = local;
+    const learned = Array.from(new Set([...(a.learned || []), ...(b.learned || [])])).sort().slice(0, core.MAX_WORDS);
+    if (learned.length) result.learned = learned;
+    const aw = a.wrong || {};
+    const bw = b.wrong || {};
+    const wrong = newMap();
+    for (const key of union(aw, bw).slice(0, core.MAX_WORDS)) {
+      wrong[key] = mergeReplicas(lookup(aw, key, {}), lookup(bw, key, {}), mergeError);
+    }
+    if (Object.keys(wrong).length) result.wrong = wrong;
+    return result;
+  }
+
+  function merge(left, right) {
+    const a = normalize(left);
+    const b = normalize(right);
+    const book_progress = newMap();
+    const daily_stats = newMap();
+    const settings = {};
+    for (const id of union(a.book_progress, b.book_progress).slice(0, MAX_BOOKS)) {
+      book_progress[id] = mergeBook(lookup(a.book_progress, id, {}), lookup(b.book_progress, id, {}));
+    }
+    for (const day of union(a.daily_stats, b.daily_stats).slice(-MAX_DAYS)) {
+      daily_stats[day] = mergeReplicas(lookup(a.daily_stats, day, {}), lookup(b.daily_stats, day, {}),
+        (x, y) => maxCounts(x, y, core.METRICS.length));
+    }
+    for (const key of union(a.settings, b.settings)) settings[key] = newer(a.settings[key], b.settings[key], ["at", "value"]);
+    return { book_progress, daily_stats, settings };
+  }
+
+  function book(study, id) {
+    return lookup(study.book_progress, id, {});
+  }
+
+  function setting(study, key) {
+    return own(study.settings, key) ? study.settings[key].value : SETTINGS[key];
+  }
+
+  function setSetting(study, key, value, now = Date.now()) {
+    if (setting(study, key) !== value) {
+      const previous = lookup(study.settings, key, { at: 0 }).at;
+      study.settings[key] = { value, at: Math.max(now, previous + 1) };
+    }
+  }
+
+  function setChapter(study, id, chapter, now = Date.now()) {
+    const previous = book(study, id);
+    if ((previous.chapter || 1) !== chapter) {
+      study.book_progress[id] = { ...previous, chapter, chapter_at: Math.max(now, (previous.chapter_at || 0) + 1) };
+    }
+  }
+
+  function registerLocal(study, source, now = Date.now()) {
+    const previous = book(study, source.id);
+    const local = previous.local || {};
+    if (local.name !== source.name || local.length !== source.length) {
+      study.book_progress[source.id] = {
+        ...previous, local: { name: source.name, length: source.length, at: Math.max(now, (local.at || 0) + 1) },
+      };
+    }
+  }
+
+  function localDay(today = new Date()) {
+    return today.getFullYear() + "-" + String(today.getMonth() + 1).padStart(2, "0") + "-" + String(today.getDate()).padStart(2, "0");
+  }
+
+  function record(study, device, id, row, learned, pair, delta, day = localDay()) {
+    if (row && (pair || (learned && id !== PERSONAL_BOOK))) {
+      const progress = book(study, id);
+      const key = core.wordKey(row.term);
+      if (learned && id !== PERSONAL_BOOK) {
+        progress.learned = Array.from(new Set([...(progress.learned || []), key])).sort();
+      }
+      if (pair) {
+        if (!progress.wrong) progress.wrong = newMap();
+        const replicas = lookup(progress.wrong, key, newMap());
+        if (!Object.keys(replicas).length && id === PERSONAL_BOOK) {
+          const legacy = cardMistakes(row);
+          if (legacy.wrong_count || legacy.letter_mistakes) {
+            replicas.legacy = { count: legacy.wrong_count || 0, letters: legacy.letter_mistakes || {} };
+          }
+        }
+        const ours = lookup(replicas, device, { count: 0 });
+        const letters = { ...ours.letters };
+        letters[pair] = Math.min(MAX_COUNT, (letters[pair] || 0) + 1);
+        const kept = {};
+        for (const key of Object.keys(letters).sort().slice(0, MAX_PAIRS)) kept[key] = letters[key];
+        replicas[device] = { count: Math.min(MAX_COUNT, ours.count + 1), letters: kept };
+        progress.wrong[key] = replicas;
+      }
+      study.book_progress[id] = progress;
+    }
+    if (delta && core.METRICS.some((key) => delta[key])) {
+      const replicas = lookup(study.daily_stats, day, newMap());
+      const existing = lookup(replicas, device, {});
+      const current = {};
+      for (const key of core.METRICS) {
+        const count = Math.min(MAX_COUNT, (existing[key] || 0) + (delta[key] || 0));
+        if (count) current[key] = count;
+      }
+      replicas[device] = current;
+      study.daily_stats[day] = replicas;
+      const old = Object.keys(study.daily_stats).sort().slice(0, -MAX_DAYS);
+      old.forEach((day) => { delete study.daily_stats[day]; });
+    }
+  }
+
+  function wordMistakes(study, id, term) {
+    const records = lookup(book(study, id).wrong || {}, core.wordKey(term), {});
+    let count = 0;
+    const pairs = {};
+    for (const replica of Object.values(records)) {
+      count += replica.count;
+      for (const [key, value] of Object.entries(replica.letters || {})) {
+        pairs[key] = Math.min(MAX_COUNT, (pairs[key] || 0) + value);
+      }
+    }
+    const letters = {};
+    for (const pair of Object.keys(pairs).sort().slice(0, MAX_PAIRS)) letters[pair] = pairs[pair];
+    return { wrong_count: Math.min(count, MAX_COUNT), letter_mistakes: letters };
+  }
+
+  function projectWord(study, row) {
+    return { ...row, ...mergeCardMistakes(row, wordMistakes(study, PERSONAL_BOOK, row.term)) };
+  }
+
+  function dailySummary(study, days = 7, today = new Date()) {
+    const start = new Date(today);
+    start.setDate(start.getDate() - days + 1);
+    const min = localDay(start);
+    const max = localDay(today);
+    const total = core.emptyMetrics();
+    for (const [day, replicas] of Object.entries(study.daily_stats)) {
+      if (min <= day && day <= max) {
+        for (const item of Object.values(replicas)) {
+          for (const key of core.METRICS) total[key] += item[key] || 0;
+        }
+      }
+    }
+    return { ...total, ...core.score(total) };
+  }
+
+  root.VerbaVocabStudy = {
+    PERSONAL_BOOK, normalize, merge, checkSyncStudy, cardMistakes, mergeCardMistakes, projectWord,
+    book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary,
+  };
+})(typeof window !== "undefined" ? window : globalThis);

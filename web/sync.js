@@ -6,6 +6,19 @@
   const DEFAULT_GIST_FILE = "verba-folio-sync.json";
   const DEFAULT_REPO_PATH = "verba-folio-sync.json";
   const DEFAULT_GIST_DESC = "Verba Folio Cloud Sync (素笺研习云端同步)";
+  const MAX_CLOUD_BYTES = 9 * 1024 * 1024;
+  const skills = window.VerbaVocabStudy;
+  const core = window.VerbaVocabCore;
+
+  function serializeForCloud(payload) {
+    const study = payload.snapshot && payload.snapshot.vocab_study;
+    if (study) skills.checkSyncStudy(study);
+    const text = JSON.stringify(payload);
+    if (new TextEncoder().encode(text).byteLength > MAX_CLOUD_BYTES) {
+      throw new Error("云端同步文件超过 9 MiB，请使用文件备份。");
+    }
+    return text;
+  }
 
   function utf8ToBase64(text) {
     const bytes = new TextEncoder().encode(text);
@@ -88,14 +101,14 @@
   }
 
   async function pullGist(token, gistId) {
-    const headers = apiHeaders(token);
     const gist = await findGist(token, gistId);
     if (!gist) return { mode: "gist", gist_id: "", payload: null };
     const entry = gist.files && gist.files[DEFAULT_GIST_FILE];
     if (!entry) return { mode: "gist", gist_id: gist.id, payload: null };
     let content = entry.content || "";
     if (entry.truncated && entry.raw_url) {
-      const rawRes = await fetch(entry.raw_url, { headers });
+      const rawRes = await fetch(entry.raw_url, { credentials: "omit" });
+      if (!rawRes.ok) throw new Error("读取 Gist 同步文件失败（HTTP " + rawRes.status + "）。");
       content = await rawRes.text();
     }
     const payload = content.trim() ? JSON.parse(content) : null;
@@ -105,7 +118,7 @@
   async function pushGist(token, payload, gistId) {
     const headers = { ...apiHeaders(token), "Content-Type": "application/json" };
     const existing = await findGist(token, gistId);
-    const serialized = JSON.stringify(payload);
+    const serialized = serializeForCloud(payload);
     const body = {
       description: DEFAULT_GIST_DESC,
       files: { [DEFAULT_GIST_FILE]: { content: serialized } },
@@ -150,7 +163,15 @@
     if (res.status === 404 || !res.data) {
       return { mode: "repo", sha: null, payload: null };
     }
-    const raw = res.data.content ? base64ToUtf8(res.data.content) : "";
+    let raw = res.data.content ? base64ToUtf8(res.data.content) : "";
+    if (!raw && (res.data.download_url || res.data.encoding === "none")) {
+      const download = await fetch(
+        `${GITHUB_API}/repos/${slug}/contents/${encodedPath}?ref=${encodeURIComponent(cleanBranch)}`,
+        { headers: { ...headers, Accept: "application/vnd.github.raw+json" } }
+      );
+      if (!download.ok) throw new Error("读取仓库同步文件失败（HTTP " + download.status + "）。");
+      raw = await download.text();
+    }
     const payload = raw.trim() ? JSON.parse(raw) : null;
     return { mode: "repo", sha: res.data.sha || null, payload };
   }
@@ -166,7 +187,7 @@
     }
     const body = {
       message: `chore(sync): update Verba Folio snapshot (${payload.updated_at || Math.floor(Date.now() / 1000)})`,
-      content: utf8ToBase64(JSON.stringify(payload)),
+      content: utf8ToBase64(serializeForCloud(payload)),
       branch: cleanBranch,
     };
     if (currentSha) body.sha = currentSha;
@@ -183,15 +204,80 @@
     };
   }
 
-  function normalizeSnapshot(raw) {
-    const snap = Object.assign({}, raw || {});
-    const study = snap.study && typeof snap.study === "object" ? snap.study : null;
+  function normalizeSnapshot(raw, strict = false) {
+    const snap = core.isObject(raw) ? raw : {};
+    const study = core.isObject(snap.study) ? snap.study : null;
     const vocabulary = Array.isArray(snap.vocabulary) ? snap.vocabulary : [];
+    if (strict && Object.prototype.hasOwnProperty.call(snap, "vocab_study")) skills.checkSyncStudy(snap.vocab_study);
+    const progress = Object.prototype.hasOwnProperty.call(snap, "vocab_study")
+      ? skills.normalize(snap.vocab_study, strict) : skills.normalize({});
     return {
       format: LAN_FORMAT,
       study,
-      vocabulary: vocabulary.filter((w) => w && typeof w.term === "string"),
+      vocabulary: vocabulary.filter((w) => core.isObject(w) && typeof w.term === "string" && w.term.trim())
+        .map((row) => normalizeCard(row)),
+      ...(Object.values(progress).some((part) => Object.keys(part).length) ? { vocab_study: progress } : {}),
     };
+  }
+
+  function normalizeCard(row) {
+    const { usphone, ukphone, book_id, wrong_count, letter_mistakes, ...card } = row;
+    const optional = core.normalizeWord(row) || {};
+    for (const key of ["usphone", "ukphone", "book_id"]) {
+      if (optional[key]) card[key] = optional[key];
+    }
+    return { ...card, ...skills.cardMistakes({ ...(wrong_count === undefined ? {} : { wrong_count }),
+      ...(letter_mistakes === undefined ? {} : { letter_mistakes }) }) };
+  }
+
+  function cardRank(row) {
+    const time = (value) => Math.min(4102444800, Math.max(0, Number(value) || 0));
+    return [time(row.updated_at), time(row.due), Math.min(4, Math.max(0, Number(row.stage) || 0)),
+      Boolean(row.meaning), String(row.meaning || "")];
+  }
+
+  function wordContexts(...groups) {
+    const contexts = new Map();
+    for (const group of groups) {
+      if (!Array.isArray(group)) continue;
+      for (const item of group.slice(0, 24)) {
+        if (!core.isObject(item)) continue;
+        const row = {};
+        for (const [field, limit] of [["paper_key", 250], ["uid", 300], ["title", 200], ["sentence", 800], ["section", 32]]) {
+          row[field] = core.textField(item[field], limit);
+        }
+        if (!row.paper_key || !row.uid || !row.sentence) continue;
+        if (Number.isFinite(item.audio_pos) && item.audio_pos >= 0 && item.audio_pos <= 36000) {
+          row.audio_pos = Math.round(item.audio_pos * 100) / 100;
+        }
+        const key = JSON.stringify([row.uid, row.sentence, row.audio_pos]);
+        if (!contexts.has(key)) contexts.set(key, row);
+      }
+    }
+    return Array.from(contexts.values()).slice(0, 12);
+  }
+
+  function mergeVocabulary(left, right, progress) {
+    const cards = new Map();
+    for (const card of [...left, ...right]) {
+      const key = core.wordKey(card.term);
+      const previous = cards.get(key);
+      if (!previous) {
+        cards.set(key, card);
+        continue;
+      }
+      const a = cardRank(card);
+      const b = cardRank(previous);
+      const difference = a.findIndex((value, index) => value !== b[index]);
+      const next = difference !== -1 && a[difference] > b[difference] ? card : previous;
+      const other = next === card ? previous : card;
+      const result = { ...other, ...next, ...skills.mergeCardMistakes(previous, card) };
+      const contexts = wordContexts(next.contexts, other.contexts);
+      if (contexts.length) result.contexts = contexts;
+      result.reviewed_at = Math.max(Number(previous.reviewed_at) || 0, Number(card.reviewed_at) || 0);
+      cards.set(key, result);
+    }
+    return Array.from(cards.values(), (card) => skills.projectWord(progress, card));
   }
 
   function normalizeWebRecords(raw) {
@@ -220,21 +306,20 @@
     return Array.from(map.values());
   }
 
-  function mergeState(localSnap, localWebRecords, remotePayload) {
+  function mergeState(localSnap, localWebRecords, remotePayload, fromCloud = true) {
     const aSnap = normalizeSnapshot(localSnap);
     const aWeb = normalizeWebRecords(localWebRecords);
     if (!remotePayload || typeof remotePayload !== "object") {
       return { snapshot: aSnap, web_records: aWeb };
     }
-    const rawRemoteSnap = "snapshot" in remotePayload ? remotePayload.snapshot : remotePayload;
-    const bSnap = normalizeSnapshot(rawRemoteSnap);
+    let rawRemoteSnap = "snapshot" in remotePayload ? remotePayload.snapshot : remotePayload;
+    if (core.isObject(rawRemoteSnap) && !("vocab_study" in rawRemoteSnap) && "vocab_study" in remotePayload) {
+      rawRemoteSnap = { ...rawRemoteSnap, vocab_study: remotePayload.vocab_study };
+    }
+    const bSnap = normalizeSnapshot(rawRemoteSnap, fromCloud);
     const bWeb = normalizeWebRecords(remotePayload.web_records);
-
-    const vocabulary = mergeByKey(
-      aSnap.vocabulary,
-      bSnap.vocabulary,
-      (w) => String(w.term || "").trim().toLowerCase()
-    );
+    const progress = skills.merge(aSnap.vocab_study, bSnap.vocab_study);
+    const vocabulary = mergeVocabulary(aSnap.vocabulary, bSnap.vocabulary, progress);
     const study = bSnap.study || aSnap.study || null;
 
     const web_records = {
@@ -247,7 +332,8 @@
       ),
     };
     return {
-      snapshot: { format: LAN_FORMAT, study, vocabulary },
+      snapshot: { format: LAN_FORMAT, study, vocabulary,
+        ...(Object.values(progress).some((part) => Object.keys(part).length) ? { vocab_study: progress } : {}) },
       web_records,
     };
   }
@@ -259,7 +345,7 @@
       updated_at: Math.floor(Date.now() / 1000),
       client: "web",
       user: userLogin || "",
-      version: "2.5.0",
+      version: "2.6.0",
       snapshot: normalizeSnapshot(snapshot),
       web_records: normalizeWebRecords(webRecords),
     };
@@ -277,5 +363,6 @@
     normalizeWebRecords,
     mergeState,
     buildPayload,
+    wordContexts,
   };
 })();

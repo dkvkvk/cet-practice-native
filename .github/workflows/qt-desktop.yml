@@ -7,6 +7,10 @@ on:
       - 'qt_desktop/**'
       - 'backend/app/**'
       - 'frontend/src/*ListeningCues.json'
+      - 'web/dicts-catalog.json'
+      - 'web/vocab-core.js'
+      - 'web/vocab-study.js'
+      - 'web/sync.js'
       - '.github/workflows/qt-desktop.yml'
   workflow_dispatch:
 
@@ -36,6 +40,9 @@ jobs:
           architecture: x64
           cache: pip
           cache-dependency-path: qt_desktop/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Prepare Qt, the content index and desktop assets
         shell: pwsh
         env:
@@ -52,6 +59,8 @@ jobs:
       - name: Verify native practice and study workflows
         shell: pwsh
         run: |
+          python qt_desktop/check_vocabulary.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python qt_desktop/check_flows.py "$env:RUNNER_TEMP/qa" "$env:RUNNER_TEMP/qa-profile"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python qt_desktop/check_extensions.py "$env:RUNNER_TEMP/qa" "$env:RUNNER_TEMP/qa-profile"
@@ -79,6 +88,7 @@ jobs:
           foreach ($asset in @('app.ico','content-index.json','upstream-index.json','words.tsv','cet4ListeningCues.json','cet6ListeningCues.json')) {
             $opts += '--add-data', ((Join-Path $assets $asset) + ':assets')
           }
+          $opts += '--add-data', ((Resolve-Path -LiteralPath web/dicts-catalog.json).Path + ':assets')
           foreach ($generated in Get-ChildItem -LiteralPath $assets -File | Where-Object { $_.Extension -eq '.ttf' -or $_.Name -like 'OFL-*.txt' }) {
             $opts += '--add-data', ($generated.FullName + ':assets')
           }
@@ -119,15 +129,19 @@ jobs:
           $destination = Join-Path $env:RUNNER_TEMP 'installer'
           & $compiler "/DBundleDir=$env:CET_QT_BUNDLE" "/DInstallerOut=$destination" qt_desktop/installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath (Join-Path $destination 'CET-Practice-Setup-2.5.0-win-x64.exe'))) {
+          $version = python -c "import sys; sys.path.insert(0, 'qt_desktop'); from updater import VERSION; print(VERSION)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = Join-Path $destination "CET-Practice-Setup-$version-win-x64.exe"
+          if (-not (Test-Path -LiteralPath $installer)) {
             throw 'The installer was not produced.'
           }
           "CET_QT_SETUP=$destination" >> $env:GITHUB_ENV
+          "CET_QT_INSTALLER=$installer" >> $env:GITHUB_ENV
 
       - name: Install and start the packaged Windows application
         shell: pwsh
         run: |
-          $installer = Join-Path $env:CET_QT_SETUP 'CET-Practice-Setup-2.5.0-win-x64.exe'
+          $installer = $env:CET_QT_INSTALLER
           $check = Join-Path $env:RUNNER_TEMP 'installed-app'
           $setup = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART',('/DIR="' + $check + '"')) -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Inno Setup returned $($setup.ExitCode)." }

@@ -208,6 +208,12 @@ class StudyReport(QWidget):
         self.period.setAccessibleName("统计时间范围")
         self.period.currentIndexChanged.connect(lambda _: window.study_action(self.refresh))
         layout.addLayout(toolbar(label("学情析微", "Title"), None, self.period))
+        spelling, spelling_body = box("Card", 18, 10)
+        spelling_body.addWidget(label("词汇拼写", "Heading"))
+        self.spelling_stats = label("", "Muted")
+        self.spelling_stats.setAccessibleName("拼写统计")
+        spelling_body.addWidget(self.spelling_stats)
+        layout.addWidget(spelling)
         results, chart_body = box("Card", 18, 12)
         chart_body.addWidget(label("各题型正确率", "Heading"))
         self.summary = label("", "Muted")
@@ -234,6 +240,12 @@ class StudyReport(QWidget):
         layout.addStretch(0)
 
     def refresh(self):
+        from vocab_study import daily_summary
+        metrics = daily_summary(self.window.book.study.data, self.period.currentData())
+        accuracy = f"{metrics['accuracy']}%" if metrics["accuracy"] is not None else "—"
+        self.spelling_stats.setText(
+            f"拼对 {metrics['words']} 词 · 完成 {metrics['rounds']} 轮 · 按键正确率 {accuracy} · {metrics['wpm']} WPM"
+            if metrics["keystrokes"] or metrics["rounds"] else "完成拼写或默写后，这里会汇总练习量与按键正确率。")
         report = self.window.api.request("stats/study", params={"exam": self.window.exam, "days": self.period.currentData()}) if self.window.api.client else {"rounds": 0, "sections": []}
         self.summary.setText(f"{report['rounds']} 次已交卷练习")
         def total(row):

@@ -1,0 +1,167 @@
+"""Keyboard input, masking, and scoring shared in behavior with web/vocab-core.js."""
+import math
+import re
+import time
+import unicodedata
+from urllib.parse import urlencode
+
+MASKS = {
+    "hideAll": "全部隐藏",
+    "hideVowel": "隐藏元音",
+    "hideConsonant": "隐藏辅音",
+    "randomHide": "随机隐藏一半",
+}
+WRONG_DELAY = 300
+CORRECT_DELAY = 420
+SRS_INTERVALS = (1, 3, 7, 14, 30)
+SRS_RESET_ERRORS = 2
+METRICS = ("keystrokes", "errors", "words", "rounds", "elapsed_ms")
+ALPHABET = re.compile(r"[a-z]", re.IGNORECASE | re.ASCII)
+
+
+def speech_term(term):
+    term = unicodedata.normalize("NFKC", term).translate(str.maketrans("’‘‐‑‒–—", "''-----"))
+    term = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", term)
+    parts = [re.sub(r"^[\W_]+|[\W_]+$", "", part.replace("&", " and "))
+             for part in term.split("/")]
+    return next((" ".join(part.split()) for part in parts if any(c.isalpha() for c in part)), "")
+
+
+def pronunciation_url(term, accent):
+    return "https://dict.youdao.com/dictvoice?" + urlencode({"audio": term, "type": 1 if accent == "uk" else 2})
+
+
+def spelling_answer(term):
+    decomposed = unicodedata.normalize("NFKD", speech_term(term))
+    return " ".join(re.sub(r"[^A-Za-z0-9 '\-]", "", decomposed).split())
+
+
+def _stable_hash(text):
+    value = 2166136261
+    for char in text:
+        value = ((value ^ ord(char)) * 16777619) & 0xffffffff
+    return value
+
+
+def masked_letters(answer, mask):
+    if mask == "hideAll":
+        return {index for index, char in enumerate(answer) if char != " "}
+    letters = {index for index, char in enumerate(answer) if ALPHABET.fullmatch(char)}
+    if mask == "randomHide":
+        return set(sorted(letters, key=lambda index: (_stable_hash(f"{index}:{answer.lower()}"), index))[
+            : (len(letters) + 1) // 2])
+    if mask in {"hideVowel", "hideConsonant"}:
+        return {index for index in letters if (answer[index].lower() in "aeiou") == (mask == "hideVowel")}
+    return set()
+
+
+def score(metrics):
+    keys, errors, elapsed = (metrics[key] for key in ("keystrokes", "errors", "elapsed_ms"))
+    correct = max(0, keys - errors)
+    return {
+        "accuracy": math.floor(100 * correct / keys + 0.5) if keys else None,
+        "wpm": math.floor(12000 * correct / elapsed + 0.5) if elapsed else 0,
+    }
+
+
+class SpellingRound:
+    def __init__(self, rows, ignore_case=True, clock=time.monotonic):
+        targets = [(row, spelling_answer(row["term"])) for row in rows]
+        self.cards = [(row, answer) for row, answer in targets if ALPHABET.search(answer)]
+        self.ignore_case = ignore_case
+        self.clock = clock
+        self.started = None
+        self.ended = None
+        self.paused = None
+        self.pause_time = 0
+        self.index = 0
+        self.typed = ""
+        self.bad_key = ""
+        self.phase = "typing" if self.cards else "finished"
+        self.mistakes = {}
+        self.word_errors = 0
+        self.skipped = 0
+        self.totals = dict.fromkeys(METRICS, 0)
+        self.reported = self.totals.copy()
+
+    @property
+    def current(self):
+        return self.cards[self.index][0] if self.index < len(self.cards) else None
+
+    @property
+    def answer(self):
+        return self.cards[self.index][1] if self.index < len(self.cards) else ""
+
+    @property
+    def wrong_words(self):
+        return [self.cards[index][0] for index in self.mistakes]
+
+    @property
+    def wrong_details(self):
+        return [(self.cards[index][0], sum(pairs.values()), pairs) for index, pairs in self.mistakes.items()]
+
+    def input(self, key):
+        if self.phase != "typing" or not key:
+            return "ignored", ""
+        if not re.fullmatch("[ -~]", key):
+            return "ime", ""
+        if self.started is None:
+            self.started = self.clock()
+        self.totals["keystrokes"] += 1
+        expected = self.answer[len(self.typed)]
+        match = key.lower() == expected.lower() if self.ignore_case else key == expected
+        if not match:
+            self.bad_key = key
+            self.phase = "wrong"
+            self.word_errors += 1
+            pair = f"{expected}>{key}"
+            pairs = self.mistakes.setdefault(self.index, {})
+            pairs[pair] = pairs.get(pair, 0) + 1
+            self.totals["errors"] += 1
+            return "wrong", pair
+        self.typed += key
+        if len(self.typed) == len(self.answer):
+            self.phase = "correct"
+            self.totals["words"] += 1
+        return self.phase, ""
+
+    def backspace(self):
+        if self.phase == "typing":
+            self.typed = self.typed[:-1]
+
+    def retry(self):
+        if self.phase == "wrong":
+            self.typed = self.bad_key = ""
+            self.phase = "typing"
+
+    def advance(self, skip=False):
+        if self.phase == "finished" or (self.phase != "correct" and not skip):
+            return
+        self.skipped += self.phase != "correct"
+        self.index += 1
+        self.typed = self.bad_key = ""
+        self.word_errors = 0
+        self.phase = "typing" if self.index < len(self.cards) else "finished"
+        if self.phase == "finished":
+            self.ended = self.clock()
+            self.totals["rounds"] += 1
+
+    def pause(self):
+        if self.started is not None and self.ended is None and self.paused is None:
+            self.paused = self.clock()
+
+    def resume(self):
+        if self.paused is not None:
+            self.pause_time += self.clock() - self.paused
+            self.paused = None
+
+    def metrics(self):
+        end = self.ended if self.ended is not None else self.paused if self.paused is not None else self.clock()
+        elapsed = end - self.started - self.pause_time if self.started is not None else 0
+        return dict(self.totals, elapsed_ms=max(0, math.floor(elapsed * 1000 + 0.5)))
+
+    def take_delta(self):
+        totals = self.metrics()
+        delta = {key: totals[key] - self.reported[key] for key in METRICS}
+        self.reported = totals
+        return delta
