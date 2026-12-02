@@ -191,6 +191,9 @@ class ExchangeHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             self.send_error(400)
             return
+        if time.monotonic() >= server.deadline:
+            self.send_error(403)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(server.outbound)))
@@ -238,6 +241,7 @@ class Share:
             return None
 
     def close(self):
+        self.server.deadline = 0
         self.closed.set()
 
 

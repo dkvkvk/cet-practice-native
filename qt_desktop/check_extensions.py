@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -18,7 +19,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
-from assistant import AssistantDialog, protect
+from assistant import AssistantDialog, ModelSettings, protect
 from check_flows import until
 from desktop_main import Window, create_application
 from esq import ESQPackage
@@ -142,6 +143,10 @@ def verify_assistant(window, app, report):
         assert read_json(dialog.history, [])[-1]["content"] == "The sentence describes a time."
         assert dialog.grab().save(str(report / "assistant.png"))
         dialog.close()
+        settings = ModelSettings(dialog.config, window)
+        settings.base.setText("http://localhost:11434/v1")
+        settings.save()
+        assert not read_json(dialog.config, {})["protected_key"]
     finally:
         server.shutdown()
         server.server_close()
@@ -237,10 +242,20 @@ def main():
         verify_assistant(window, app, report)
         verify_lan(window, sid, report)
         verify_updater(window, app, report)
+        if len(sys.argv) > 2:
+            fixture_profile = Path(sys.argv[2])
+            shutil.copytree(fixture_profile / "content-v1.5.0" / "seed", window.content.cache / "seed")
+            window.prepare()
+            until(app, lambda: window.job is None, 60)
+            assert window.api.public_ready and window.content.bank_ready()
+            assert len(window.api.request("papers", params={"exam": "cet6"})["papers"]) == 76
+            assert len(window.api.request("papers", params={"exam": "esq"})["papers"]) == 2
+            assert window.api.request(f"sessions/{sid}")["session"]["shuffle_choices"]
         window.close()
         QTest.qWait(450)
     write_json(report / "extensions-check.json", {"esq_1_0": True, "esq_1_1": True, "ai_chat": True,
-        "dpapi": True, "pinned_lan_exchange": True, "record_merge": True, "verified_installer_download": True})
+        "dpapi": True, "pinned_lan_exchange": True, "record_merge": True, "verified_installer_download": True,
+        "official_bank_plus_esq": len(sys.argv) > 2})
 
 
 if __name__ == "__main__":

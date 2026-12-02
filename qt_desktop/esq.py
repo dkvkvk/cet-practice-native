@@ -273,6 +273,7 @@ class ESQPackage:
                 try:
                     conn.execute("BEGIN IMMEDIATE")
                     for paper in self.papers:
+                        require(not stop.is_set(), "导入已取消。")
                         added += self._insert_paper(conn, paper)
                     if added:
                         for name, temp in staged.items():

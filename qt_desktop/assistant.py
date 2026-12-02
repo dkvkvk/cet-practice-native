@@ -107,7 +107,7 @@ class ModelSettings(QDialog):
         self.model.setPlaceholderText("服务商提供的模型名称")
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText("留空沿用已保存的 Key，首次可留空用于本机模型")
+        self.key.setPlaceholderText("同一服务地址可留空沿用，换地址需重新填写")
         self.clear_key = button("清除已保存的 Key", self.erase)
         self.clearing = False
         layout.addRow("兼容接口地址", self.base)
@@ -130,10 +130,12 @@ class ModelSettings(QDialog):
     def save(self):
         try:
             base, model = self.base.text().strip(), self.model.text().strip()
-            chat_endpoint(base)
+            endpoint = chat_endpoint(base)
             if not 0 < len(model) <= 200:
                 raise ValueError("请填写模型名称。")
-            stored = "" if self.clearing else read_json(self.path, {}).get("protected_key", "")
+            current = read_json(self.path, {})
+            previous = chat_endpoint(current["base"]) if current.get("base") else None
+            stored = current.get("protected_key", "") if not self.clearing and endpoint == previous else ""
             if self.key.text().strip():
                 stored = protect(self.key.text().strip())
             write_json(self.path, {"base": base, "model": model, "protected_key": stored})
