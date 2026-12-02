@@ -1,6 +1,7 @@
 import json
 from pathlib import Path, PurePosixPath
 from random import Random
+import re
 import time
 from datetime import datetime
 from uuid import uuid4
@@ -13,7 +14,10 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
     QTextEdit, QVBoxLayout, QWidget)
 
 from runtime import ASSETS, exam_of, paper_title, read_json, section_title
+from dictation import DictationDialog
+from mock_exam import MockClock, MockReport
 from ui import Job, block_text, box, button, choose, label, material_for, material_text, question_options, reader, toolbar
+from vocabulary import selected_sentence
 
 
 def clock(seconds):
@@ -317,6 +321,7 @@ class Practice(QDialog):
         self.started = None if self.session.get("timer_paused") else time.monotonic()
         self.updated = False
         self.reviewing = bool(self.session.get("submitted_at"))
+        self.mock_clock = MockClock(self.session["mock"]) if self.session.get("mock") else None
         self.listening = self.session.get("mode") == "redo" and all(q["section"] == "listening" for q in self.questions)
         self.image_job = None
         self.setWindowTitle("练习工作台 · CET Practice")
@@ -326,7 +331,8 @@ class Practice(QDialog):
         shell.setContentsMargins(19, 14, 19, 15)
         shell.setSpacing(10)
         title = paper_title(self.paper)
-        mode = "听力专项" if self.listening else {"full": "整卷练习", "passage": "篇目练习"}.get(self.session["mode"], "复习练习")
+        mode = "听力专项" if self.listening else {"full": "整卷练习", "passage": "篇目练习",
+                                                    "mock": "限时模考"}.get(self.session["mode"], "复习练习")
         header, header_body = box("Card", 13, 5)
         self.title = label(f"{title}  ·  {mode}", "Heading")
         self.timer_control = button("", self.toggle_timer)
@@ -335,7 +341,8 @@ class Practice(QDialog):
         self.submit_button = button("交卷", self.submit, "Primary")
         header_body.addLayout(toolbar(self.title, None, self.timer_control, self.save_button, self.submit_button, button("返回", self.close)))
         self.result = label("", "Kicker")
-        header_body.addWidget(self.result)
+        self.mock_report = button("模考复盘", self.show_mock_report)
+        header_body.addLayout(toolbar(self.result, None, self.mock_report))
         shell.addWidget(header)
 
         columns = QSplitter(Qt.Orientation.Horizontal)
@@ -370,8 +377,9 @@ class Practice(QDialog):
         self.material.setAccessibleName("原文与材料")
         middle_body.addWidget(self.material, 1)
         middle_body.addWidget(self.translation)
+        self.pdf_button = button("原卷 PDF", self.show_pdf)
         middle_body.addLayout(toolbar(button("标记选中文本", self.mark), button("加入单词本", self.add_word), None,
-                                      button("原卷 PDF", self.show_pdf)))
+                                      self.pdf_button))
         columns.addWidget(middle)
 
         answer, answer_body = box("Panel", 13, 8)
@@ -385,6 +393,7 @@ class Practice(QDialog):
         self.verdict = label("", "Kicker")
         self.detail_button = button("解析与笔记", self.details)
         self.star = button("收藏此题", self.favorite)
+        self.ask = button("问 AI", self.ask_assistant)
         self.prev = button("← 上一题", lambda: self.step(-1))
         self.next = button("下一题 →", lambda: self.step(1), "Primary")
         answer_body.addLayout(toolbar(self.question_title, None, self.shuffle))
@@ -407,7 +416,7 @@ class Practice(QDialog):
         choice_scroll.setWidget(choice_content)
         answer_body.addWidget(choice_scroll, 1)
         answer_body.addLayout(toolbar(self.detail_button, self.star, None, button("清除答案", self.clear_answer)))
-        answer_body.addLayout(toolbar(self.prev, None, button("问 AI", self.ask_assistant), None, self.next))
+        answer_body.addLayout(toolbar(self.prev, None, self.ask, None, self.next))
         columns.addWidget(answer)
         columns.setSizes([165, 525, 485])
         columns.setStretchFactor(1, 3)
@@ -420,6 +429,8 @@ class Practice(QDialog):
         self.status = label("进度每 5 秒自动保存。", "Muted")
         footer, footer_body = box("Card", 10, 4)
         footer_body.addWidget(self.audio)
+        self.dictation = button("精听与听写", self.open_dictation)
+        footer_body.addLayout(toolbar(self.dictation, None))
         footer_body.addWidget(self.status)
         shell.addWidget(footer)
         for key, handler in (("Ctrl+S", self.manual_save), ("Alt+Left", lambda: self.step(-1)), ("Alt+Right", lambda: self.step(1))):
@@ -478,19 +489,26 @@ class Practice(QDialog):
 
     def unanswered(self):
         return [index for index, q in enumerate(self.questions)
-                if q.get("qtype") in {"mcq", "match", "blank"} and q.get("has_answer") and not self.answers.get(q["uid"])]
+                if q.get("qtype") in {"mcq", "match", "blank"} and q.get("has_answer")
+                and not self.answers.get(q["uid"]) and not self.is_locked(q)]
+
+    def is_locked(self, question):
+        return bool(self.mock_clock and not self.reviewing and self.mock_clock.remaining(question["section"]) <= 0)
 
     def goto_unanswered(self):
         pending = self.unanswered()
         if not pending:
             self.status.setText("可判分的客观题已全部作答。")
             return
-        self.selected = pending[0]
+        self.goto(pending[0])
+        self.status.setText(f"还有 {len(pending)} 道客观题未答，已定位第一道。")
+
+    def goto(self, index):
+        self.selected = index
         self.section_filter.blockSignals(True)
         self.section_filter.setCurrentIndex(0)
         self.section_filter.blockSignals(False)
         self.refresh_nav()
-        self.status.setText(f"还有 {len(pending)} 道客观题未答，已定位第一道。")
 
     def display_options(self, question):
         options = question_options(question, self.material_data)
@@ -511,6 +529,10 @@ class Practice(QDialog):
     def render_question(self):
         q = self.current
         uid = q["uid"]
+        if self.mock_clock and not self.reviewing:
+            self.mock_clock.enter(q["section"])
+        locked = self.is_locked(q)
+        testing = self.mock_clock is not None and not self.reviewing
         self.question_title.setText(f"{section_title(q)} · 第 {q.get('q_no', '—')} 题")
         self.stem.setText(q.get("stem") or q.get("preview") or
                           ("请听录音并选择答案。" if q["section"] == "listening" else "请根据左侧材料作答。"))
@@ -522,7 +544,7 @@ class Practice(QDialog):
                 self.verdict.setText(f"{verdict.get(info.get('verdict'), '参考')} · 你的作答 {info.get('choice') or '—'} · 参考答案 {info.get('answer') or '—'}")
         self.draft.blockSignals(True)
         self.draft.setPlainText(self.answers.get(uid) or "")
-        self.draft.setReadOnly(self.reviewing)
+        self.draft.setReadOnly(self.reviewing or locked)
         self.draft.blockSignals(False)
         subjective = q.get("qtype") in {"essay", "translation"}
         self.draft.setVisible(subjective)
@@ -547,13 +569,15 @@ class Practice(QDialog):
             row.addWidget(body, 1)
             self.group.addButton(radio)
             radio.setChecked(key == self.answers.get(uid))
-            radio.setEnabled(not self.reviewing)
+            radio.setEnabled(not self.reviewing and not locked)
             radio.toggled.connect(lambda checked, k=key, question=uid: self.set_answer(question, k) if checked else None)
             self.options_body.addWidget(wrapper)
         if not options and not subjective:
             self.options_body.addWidget(label("这道题暂无可选答案。", "Muted"))
         self.translation.setEnabled(self.reviewing)
-        self.detail_button.setEnabled(not self.listening or self.reviewing)
+        self.detail_button.setEnabled(not testing and (not self.listening or self.reviewing))
+        self.ask.setEnabled(not testing)
+        self.pdf_button.setEnabled(not testing)
         self.star.setEnabled(True)
         self.prev.setEnabled(self.navigation.currentRow() > 0)
         self.next.setEnabled(self.navigation.currentRow() < self.navigation.count() - 1)
@@ -568,6 +592,8 @@ class Practice(QDialog):
         else:
             self.audio.player.pause()
         self.audio.setVisible(q["section"] == "listening")
+        self.dictation.setVisible(q["section"] == "listening" and not testing)
+        self.dictation.setEnabled(bool(self.audio.asset and self.app.content.audio_available(self.audio.asset)))
 
     def render_material(self):
         q = self.current
@@ -585,8 +611,22 @@ class Practice(QDialog):
             draft = f"请带我分析这道英语题，说明定位与选项辨析。\n\n{self.stem.text()}\n{options}\n\n{self.material.toPlainText()[:12000]}"
         self.app.show_assistant(draft[:24000], self)
 
+    def open_dictation(self):
+        if not self.audio.asset or (self.mock_clock and not self.reviewing):
+            return
+        self.audio.player.pause()
+        original = self.current
+        key = original.get("paper_key", self.paper["paper_key"])
+        _, position = self.audio.snapshot()
+        source = self.material_data
+        text = material_text(source, "listening", True)
+        group = original.get("group_key") or "listening"
+        dialog = DictationDialog(self, Audio(self.app.content), key, self.audio.asset, round(position * 1000),
+                                 f"{key}:{group}", text, self.capture_context)
+        dialog.exec()
+
     def set_answer(self, uid, value):
-        if self.reviewing or self.current["uid"] != uid:
+        if self.reviewing or self.current["uid"] != uid or self.is_locked(self.current):
             return
         if value:
             self.answers[uid] = value
@@ -611,6 +651,19 @@ class Practice(QDialog):
             self.render_question()
 
     def tick(self):
+        if self.mock_clock and not self.reviewing:
+            remaining = self.mock_clock.remaining(self.current["section"])
+            self.timer_control.setText(f"本区剩余 · {clock(remaining)}")
+            if remaining == 0:
+                self.audio.player.pause()
+                next_question = next((i for i, q in enumerate(self.questions) if not self.is_locked(q)), None)
+                if next_question is not None:
+                    self.goto(next_question)
+                    self.status.setText("上一分区已到时，已切换到尚有时间的分区。")
+                else:
+                    self.timer.stop()
+                    self.action(self.submit_now)
+            return
         elapsed = clock(self.elapsed_seconds())
         caption = "已用" if self.reviewing else "继续计时" if self.started is None else "暂停计时"
         self.timer_control.setText(f"{caption} · {elapsed}")
@@ -620,7 +673,7 @@ class Practice(QDialog):
         return int(self.elapsed + running)
 
     def toggle_timer(self):
-        if self.reviewing:
+        if self.reviewing or self.mock_clock:
             return
         if self.started is None:
             self.started = time.monotonic()
@@ -634,12 +687,15 @@ class Practice(QDialog):
         if self.reviewing:
             return
         paper, position = self.audio.snapshot()
-        self.api.request(f"sessions/{self.sid}", "PUT", data={
+        payload = {
             "answers": {**self.answers, **dict.fromkeys(self.cleared_answers)}, "current_uid": self.current["uid"],
             "elapsed_sec": self.elapsed_seconds(), "timer_paused": self.started is None,
             "shuffle_choices": self.shuffle.isChecked(),
             "audio_pos": position, "audio_paper_key": paper or None,
-        })
+        }
+        if self.mock_clock:
+            payload["mock_elapsed"] = self.mock_clock.snapshot()
+        self.api.request(f"sessions/{self.sid}", "PUT", data=payload)
         self.cleared_answers.clear()
         self.updated = False
         self.status.setText(f"已作答 {len(self.answers)} / {len(self.questions)} · 已保存")
@@ -697,7 +753,8 @@ class Practice(QDialog):
     def render_result(self):
         self.submit_button.setEnabled(not self.reviewing)
         self.save_button.setEnabled(not self.reviewing)
-        self.timer_control.setEnabled(not self.reviewing)
+        self.timer_control.setEnabled(not self.reviewing and not self.mock_clock)
+        self.mock_report.setVisible(bool(self.mock_clock and self.reviewing))
         result = self.session.get("result") or {}
         self.result.setVisible(bool(result))
         if not result:
@@ -712,6 +769,9 @@ class Practice(QDialog):
         self.result.setText(info)
         note = result.get("note") or "本次练习已经交卷，点击题目可以复盘。"
         self.status.setText(note + (" 复盘使用原卷选项标号。" if self.shuffle.isChecked() else ""))
+
+    def show_mock_report(self):
+        MockReport(self, self.app.content.profile, self.session, self.questions).exec()
 
     def details(self):
         if not self.reviewing and not choose(self, "打开解析会标记此题为已查看参考答案。继续？"):
@@ -774,12 +834,25 @@ class Practice(QDialog):
         self.material.setExtraSelections(selections)
 
     def add_word(self):
-        text = self.selection()
-        if len(text) > 160 or not text:
-            self.status.setText("请先选择一个英文单词或短语。")
-            return
-        found = self.app.book.merge([{"term": text}])
-        self.status.setText("已加入单词本。" if found else "已在单词本，或选中文本不是英文词语。")
+        position = self.audio.snapshot()[1] if self.current["section"] == "listening" and self.audio.asset else None
+        try:
+            self.status.setText(self.capture_context(self.material.textCursor(), position))
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
+
+    def capture_context(self, cursor, position=None):
+        text, sentence = selected_sentence(cursor)
+        if not 0 < len(text) <= 160 or not re.search("[A-Za-z]", text):
+            raise ValueError("请先选择一个英文单词或短语。")
+        q = self.current
+        key = q.get("paper_key", self.paper["paper_key"])
+        source = (self.model.get("papers_by_key") or {}).get(key, self.paper)
+        context = {"uid": q["uid"], "paper_key": key, "section": q["section"], "sentence": sentence,
+                   "title": f"{paper_title(source)} · 第 {q.get('q_no', '—')} 题"}
+        if position is not None:
+            context["audio_pos"] = position
+        added = self.app.book.merge([{"term": text, "contexts": [context]}])
+        return "已加入带真题例句的词卡。" if added else "已将例句保存到已有词卡。"
 
     def image_keys(self):
         images = (self.material_data.get("content") or {}).get("images") or []

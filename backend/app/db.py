@@ -185,6 +185,7 @@ def init_db() -> None:
                 "session_key": "TEXT",
                 "shuffle_choices": "INTEGER NOT NULL DEFAULT 0",
                 "timer_paused": "INTEGER NOT NULL DEFAULT 0",
+                "mock_json": "TEXT NOT NULL DEFAULT '{}'",
             },
             "wrong_book": {"updated_at": "TEXT"},
         }

@@ -2,6 +2,7 @@ from collections import deque
 import csv
 from datetime import datetime
 import json
+import math
 import re
 import time
 
@@ -11,6 +12,42 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHeaderView, QLineEdit, Q
 
 from runtime import ASSETS, read_json, write_json
 from ui import box, button, choose, label, reader, set_rows, table, toolbar
+
+
+def word_contexts(*groups):
+    entries = {}
+    for rows in groups:
+        if not isinstance(rows, list):
+            continue
+        for row in rows[:24]:
+            if not isinstance(row, dict):
+                continue
+            context = {}
+            for field, limit in (("paper_key", 250), ("uid", 300), ("title", 200), ("sentence", 800), ("section", 32)):
+                value = row.get(field, "")
+                context[field] = value.strip()[:limit] if isinstance(value, str) else ""
+            if not context["sentence"] or not context["paper_key"] or not context["uid"]:
+                continue
+            position = row.get("audio_pos")
+            if type(position) in {int, float} and math.isfinite(position) and 0 <= position <= 36000:
+                context["audio_pos"] = round(position, 2)
+            key = tuple(context.get(field) for field in ("uid", "sentence", "audio_pos"))
+            entries.setdefault(key, context)
+    return list(entries.values())[:12]
+
+
+def selected_sentence(cursor):
+    selected = cursor.selectedText().replace("\u2029", "\n").strip()
+    start = cursor.selectionStart()
+    cursor.setPosition(start)
+    text = cursor.block().text()
+    offset = len(text.encode("utf-16-le")[: (start - cursor.block().position()) * 2].decode("utf-16-le", errors="ignore"))
+    boundaries = [0, *(match.end() for match in re.finditer(r"[.!?。！？][\"”’']?\s+", text)), len(text)]
+    for left, right in zip(boundaries, boundaries[1:]):
+        if left <= offset < right:
+            sentence = text[left:right].strip()
+            return selected, (sentence if selected in sentence else selected)
+    return selected, selected
 
 
 class WordBook:
@@ -38,7 +75,11 @@ class WordBook:
             if not 0 < len(term) <= 160 or not re.search(r"[A-Za-z]", term):
                 continue
             key = term.casefold()
+            prior = fresh.get(key)
             if key in fresh and not synchronize:
+                contexts = word_contexts(row.get("contexts"), prior.get("contexts"))
+                if contexts:
+                    fresh[key] = dict(prior, contexts=contexts)
                 continue
             due = row.get("due", 0)
             if "DueUtc" in row:
@@ -46,9 +87,16 @@ class WordBook:
             entry = {"term": term, "meaning": str(row.get("meaning", row.get("Meaning", ""))).strip()[:3000],
                      "stage": min(4, max(0, int(row.get("stage", row.get("Stage", 0))))),
                      "due": min(4102444800, max(0, float(due))),
-                     "updated_at": min(4102444800, max(0, float(row.get("updated_at", 0))))}
+                     "updated_at": min(4102444800, max(0, float(row.get("updated_at", 0)))),
+                     "reviewed_at": min(4102444800, max(0, float(row.get("reviewed_at") or 0)))}
             if key not in fresh or rank(entry) > rank(fresh[key]):
                 fresh[key] = entry
+            contexts = word_contexts(row.get("contexts"), (prior or {}).get("contexts"))
+            if contexts:
+                fresh[key] = dict(fresh[key], contexts=contexts)
+            if prior:
+                reviewed = max(entry["reviewed_at"], prior.get("reviewed_at", 0))
+                fresh[key] = dict(fresh[key], reviewed_at=reviewed)
         added = len(fresh) - len(self.items)
         if save:
             self._commit(fresh)
@@ -77,8 +125,9 @@ class WordBook:
         fresh = dict(self.items)
         old = fresh[key]
         step = old["stage"]
-        due = time.time() + (self.intervals[step] * 86400 if known else 600)
-        fresh[key] = dict(old, stage=min(step + 1, 4) if known else 0, due=due, updated_at=time.time())
+        now = time.time()
+        due = now + (self.intervals[step] * 86400 if known else 600)
+        fresh[key] = dict(old, stage=min(step + 1, 4) if known else 0, due=due, updated_at=now, reviewed_at=now)
         self._commit(fresh)
 
     def remove(self, key):
@@ -88,7 +137,7 @@ class WordBook:
 
 
 class VocabularyPage(QWidget):
-    def __init__(self, book):
+    def __init__(self, book, open_context=None):
         super().__init__()
         self.book = book
         self.engine = None
@@ -98,10 +147,13 @@ class VocabularyPage(QWidget):
         self.queue = deque()
         self.total = 0
         self.finished = 0
+        self.open_context = open_context
+        self.context_index = 0
         panel = QVBoxLayout(self)
         panel.setContentsMargins(26, 18, 26, 21)
         panel.addWidget(label("背单词", "Title"))
         tabs = QTabWidget()
+        self.tabs = tabs
         panel.addWidget(tabs, 1)
 
         review, review_body = box()
@@ -115,6 +167,11 @@ class VocabularyPage(QWidget):
         self.meaning = reader()
         self.meaning.setMaximumHeight(125)
         flash_body.addWidget(self.word)
+        self.context = label("", "Muted")
+        self.source = button("查看真题来源", self.visit_context)
+        self.next_context = button("换一条例句", self.cycle_context)
+        flash_body.addWidget(self.context)
+        flash_body.addLayout(toolbar(self.source, self.next_context, None))
         flash_body.addWidget(self.meaning)
         review_body.addWidget(flash, 1)
         self.reveal = button("显示释义", self.show_meaning, "Primary")
@@ -150,12 +207,15 @@ class VocabularyPage(QWidget):
                               if self.book.items[key]["due"] > time.time() else "可以复习")
                              for key in self.rows])
 
-    def start(self):
+    def start(self, limit=None):
+        if limit is not None:
+            self.mode.setCurrentIndex(self.mode.findData("due"))
+            self.tabs.setCurrentIndex(0)
         mode = self.mode.currentData()
         now = time.time()
-        self.queue = deque(key for key, _ in sorted(self.book.items.items(), key=lambda item: item[1]["due"])
-                           if mode == "all" or (mode == "due" and self.book.items[key]["due"] <= now)
-                           or (mode == "new" and self.book.items[key]["stage"] == 0))
+        available = [key for key, word in sorted(self.book.items.items(), key=lambda item: item[1]["due"])
+                     if mode == "all" or (mode == "due" and word["due"] <= now) or (mode == "new" and word["stage"] == 0)]
+        self.queue = deque(available[:limit])
         self.total, self.finished, self.current = len(self.queue), 0, None
         self.advance()
 
@@ -174,6 +234,27 @@ class VocabularyPage(QWidget):
             control.setEnabled(self.current is not None)
         self.known.setEnabled(False)
         self.unknown.setEnabled(False)
+        self.context_index = 0
+        self.refresh_context()
+
+    def refresh_context(self):
+        contexts = self.book.items.get(self.current, {}).get("contexts", [])
+        chosen = contexts[self.context_index % len(contexts)] if contexts else None
+        self.context.setVisible(chosen is not None)
+        self.source.setVisible(bool(chosen and self.open_context))
+        self.next_context.setVisible(len(contexts) > 1)
+        if chosen:
+            self.context.setText(f"{chosen['sentence']}\n{chosen['title']}")
+        return chosen
+
+    def visit_context(self):
+        chosen = self.refresh_context()
+        if chosen and self.open_context:
+            self.attempt(lambda: self.open_context(chosen))
+
+    def cycle_context(self):
+        self.context_index += 1
+        self.refresh_context()
 
     def show_meaning(self):
         if self.current in self.book.items:

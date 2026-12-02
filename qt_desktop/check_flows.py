@@ -2,6 +2,7 @@
 from io import BytesIO
 from pathlib import Path
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -10,12 +11,15 @@ import time
 from zipfile import ZipFile
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QMessageBox
 
 from desktop_main import Window, create_application
-from practice import Practice, QuestionDetail
+from dictation import DictationDialog
+from mock_exam import MockReport
+from practice import Audio, Practice, QuestionDetail
 from runtime import CONTENT_RELEASE, Content, SourceUnavailable, archive_names, write_json
-from ui import material_for
+from ui import material_for, material_text
 
 
 def until(app, result, seconds=45):
@@ -144,6 +148,112 @@ def verify_passages(window, app, report):
     assert api.request(f"sessions/{new['session_id']}")["session"]["scope"] != original_scope
 
 
+def verify_study_plans(window, app, report, paper, questions):
+    api = window.api
+    uids = [q["uid"] for q in questions]
+    sid = api.request("sessions/redo", "POST", data={"uids": uids})["session_id"]
+    api.request(f"sessions/{sid}", "PUT", data={"current_uid": uids[0], "audio_pos": 3, "audio_paper_key": paper["paper_key"]})
+    window.go("today")
+    assert window.today.pending_audio["id"] == sid
+    assert all(control.isEnabled() for control in window.today.actions)
+    assert window.grab().save(str(report / "today-review.png"))
+    window.today.start_words()
+    assert window.current == "words" and window.words.total == 10
+    window.words.show_meaning()
+    window.words.rate(True)
+    window.go("today")
+    assert "已复习 2 张词卡" in window.today.caption.text()
+    window.today.budget.setCurrentIndex(1)
+    window.today.start_words()
+    assert window.words.total == 20
+
+    listening = Practice(window, sid)
+    references = material_text(listening.material_data, "listening", True)
+    audio = Audio(window.content)
+    dictation = DictationDialog(listening, audio, paper["paper_key"], paper["audio_path"], 0, "flow-draft",
+                                 references, listening.capture_context)
+    dictation.show()
+    audio.output.setMuted(True)
+    audio.play()
+    until(app, lambda: audio.player.duration() > 0)
+    audio.player.pause()
+    audio.player.setPosition(1200)
+    until(app, lambda: abs(audio.player.position() - 1200) < 100)
+    dictation.set_a.click()
+    audio.player.setPosition(2400)
+    until(app, lambda: abs(audio.player.position() - 2400) < 100)
+    dictation.set_b.click()
+    assert dictation.valid_interval()
+    dictation.loop.setChecked(True)
+    audio.player.setPosition(2600)
+    until(app, lambda: abs(audio.player.position() - dictation.marker_a) < 100)
+    dictation.draft.setPlainText("I will finish the dictation today.")
+    dictation.toggle_reference()
+    text = dictation.transcript.textCursor()
+    match = re.search(r"\b[A-Za-z]{4,}\b", references)
+    assert match
+    start = len(references[:match.start()].encode("utf-16-le")) // 2
+    text.setPosition(start)
+    text.setPosition(start + len(match[0]), QTextCursor.MoveMode.KeepAnchor)
+    term = match[0]
+    dictation.transcript.setTextCursor(text)
+    dictation.save_selection()
+    context = window.book.items[term.casefold()]["contexts"][0]
+    assert context["audio_pos"] == round(dictation.marker_a / 1000, 2) and context["uid"] in uids
+    app.processEvents()
+    assert dictation.grab().save(str(report / "dictation.png"))
+    dictation.reject()
+    reopened = DictationDialog(listening, Audio(window.content), paper["paper_key"], paper["audio_path"], 0,
+                               "flow-draft", references, listening.capture_context)
+    assert reopened.draft.toPlainText() == "I will finish the dictation today." and reopened.marker_b == dictation.marker_b
+    reopened.reject()
+    listening.close()
+    window.go("words")
+    window.words.queue.clear()
+    window.words.queue.append(term.casefold())
+    window.words.advance()
+    assert window.words.context.text().startswith(context["sentence"])
+    assert window.grab().save(str(report / "context-card.png"))
+
+    full = api.request(f"papers/{paper['paper_key']}")["questions"]
+    limits = dict.fromkeys((q["section"] for q in full), 60)
+    options = {"paper_key": paper["paper_key"], "limits": limits}
+    mock_sid = api.request("sessions/mock", "POST", data=options)["session_id"]
+    mock = Practice(window, mock_sid)
+    mock.show()
+    first = mock.current
+    answer = api.request(f"questions/{first['uid']}")["answer"]
+    mock.set_answer(first["uid"], answer)
+    assert not mock.ask.isEnabled() and not mock.timer_control.isEnabled()
+    mock.mock_clock.used[first["section"]] = 60
+    mock.tick()
+    assert mock.current["section"] != first["section"] and mock.is_locked(first)
+    mock.close()
+    assert api.request("sessions/mock", "POST", data=options) == {"session_id": mock_sid, "resumed": True}
+    mock = Practice(window, mock_sid)
+    assert mock.is_locked(first)
+    mock.mock_clock.used.update(dict.fromkeys(limits, 60))
+    mock.tick()
+    assert mock.reviewing and mock.session["result"]["correct"] == 1
+    assert mock.session["mock"]["used"] == limits
+    review = MockReport(mock, window.content.profile, mock.session, mock.questions)
+    review.show()
+    review.rubric["writing"][0].setChecked(True)
+    app.processEvents()
+    assert review.grab().save(str(report / "mock-review.png"))
+    review.save()
+    restored = MockReport(mock, window.content.profile, mock.session, mock.questions)
+    assert restored.rubric["writing"][0].isChecked()
+    restored.reject()
+    mock.close()
+    window.go("study")
+    assert window.study.training.isEnabled() and window.study.results.rowCount() >= 4
+    window.study.period.setCurrentIndex(1)
+    assert window.study.weak and window.study.results.rowCount() >= 4
+    assert window.grab().save(str(report / "study-report.png"))
+    return mock_sid, limits
+
+
 def main():
     report = Path(sys.argv[1])
     report.mkdir(parents=True, exist_ok=True)
@@ -225,7 +335,6 @@ def main():
         exercise.selected = first_reading
         exercise.refresh_nav()
         pointer = exercise.material.textCursor()
-        from PySide6.QtGui import QTextCursor
         pointer.setPosition(0)
         pointer.setPosition(8, QTextCursor.MoveMode.KeepAnchor)
         exercise.material.setTextCursor(pointer)
@@ -239,12 +348,15 @@ def main():
         assert "76 套试卷" in window.report.summary.text()
         print("Testing complete passage draws, shuffled option grading, pause/resume and unanswered navigation.")
         verify_passages(window, app, report)
+        print("Testing the daily plan, audio loops and dictation, context cards, mock timings and study report.")
+        mock_id, mock_limits = verify_study_plans(window, app, report, paper, questions)
         backup = api.request("backup/export")
         saved = next(s for s in backup["sessions"] if s["mode"] == "passage" and s["shuffle_choices"] == s["timer_paused"] == 1)
         api.request("backup/import", "POST", params={"merge": "true"}, data={"data": backup})
         api.request("backup/import", "POST", params={"merge": "false"}, data={"data": backup})
         restored = api.request(f"sessions/{saved['id']}")["session"]
         assert restored["session_key"] == saved["session_key"] and restored["shuffle_choices"] and restored["timer_paused"]
+        assert api.request(f"sessions/{mock_id}")["session"]["mock"]["used"] == mock_limits
         assert window.content.audio_path(paper["audio_path"]).is_file()
         print("Verifying interrupted transfers, an unavailable primary release and offline ZIP reading.")
         verify_recovery(window.content, paper["audio_path"], Path(path))
@@ -262,7 +374,8 @@ def main():
         "selective_audio": True, "public_release_images": True, "grading": True, "notes_favorites": True,
         "annotations": True, "backup": True, "resumed_transfer": True, "fallback_on_primary_failure": True,
         "offline_zip": True, "complete_passages": True, "stable_shuffle": True, "paused_timer": True,
-        "unanswered_navigation": True})
+        "unanswered_navigation": True, "today_review": True, "ab_dictation": True, "context_cards": True,
+        "mock_exam": True, "study_report": True})
     print("Windows Qt flows passed.")
 
 

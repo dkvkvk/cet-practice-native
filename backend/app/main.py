@@ -398,6 +398,7 @@ class SaveState(BaseModel):
     audio_paper_key: str | None = None
     shuffle_choices: bool | None = None
     timer_paused: bool | None = None
+    mock_elapsed: dict[str, int] | None = None
     client_id: str | None = Field(default=None, min_length=1, max_length=128)
     client_revision: int | None = Field(default=None, ge=0, le=9223372036854775806)
     base_revision: int | None = Field(default=None, ge=0, le=9223372036854775806)
@@ -419,6 +420,45 @@ class PassageBody(BaseModel):
     paper_keys: list[str] = Field(min_length=1, max_length=250)
     kind: Literal["reading", "cloze", "matching"]
     redraw: bool = False
+
+
+class MockBody(BaseModel):
+    paper_key: str
+    limits: dict[str, int]
+    restart: bool = False
+
+
+def mock_config(config, sections):
+    limits = config.get("limits") if isinstance(config, dict) else None
+    used = config.get("used") if isinstance(config, dict) else None
+    if (not isinstance(limits, dict) or not isinstance(used, dict) or not limits or set(limits) != set(sections)
+            or set(used) != set(limits)
+            or any(type(limit) is not int or not 60 <= limit <= 7200 for limit in limits.values())
+            or sum(limits.values()) > 21600
+            or any(type(seconds) is not int or not 0 <= seconds <= limits[key] for key, seconds in used.items())):
+        raise HTTPException(400, "模考分区时间无效。每个分区可设置 1 至 120 分钟，总计最多 6 小时。")
+    return {"limits": limits, "used": used}
+
+
+@app.post("/api/sessions/mock")
+def create_mock(body: MockBody):
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        paper = _paper_or_404(conn, body.paper_key)
+        if not body.restart:
+            previous = conn.execute("SELECT id FROM sessions WHERE paper_id=? AND mode='mock' AND submitted_at IS NULL "
+                                    "ORDER BY id DESC LIMIT 1", (paper["id"],)).fetchone()
+            if previous:
+                return {"session_id": previous["id"], "resumed": True}
+        sections = {row[0] for row in conn.execute("SELECT DISTINCT section FROM questions WHERE paper_id=?", (paper["id"],))}
+        config = mock_config({"limits": body.limits, "used": dict.fromkeys(body.limits, 0)}, sections)
+        cursor = conn.execute("INSERT INTO sessions(paper_id,mode,session_key,mock_json) VALUES(?,?,?,?)",
+                              (paper["id"], "mock", str(uuid.uuid4()), json.dumps(config)))
+        conn.commit()
+        return {"session_id": cursor.lastrowid, "resumed": False}
+    finally:
+        conn.close()
 
 
 @app.post("/api/sessions")
@@ -544,9 +584,12 @@ def restart_session(sid: int):
     try:
         conn.execute("BEGIN IMMEDIATE")
         previous = _session_or_404(conn, sid)
+        config = json.loads(previous["mock_json"])
+        if config:
+            config["used"] = dict.fromkeys(config["limits"], 0)
         cur = conn.execute(
-            "INSERT INTO sessions(paper_id, mode, scope_json, session_key) VALUES(?,?,?,?)",
-            (previous["paper_id"], previous["mode"], previous["scope_json"] or "[]", str(uuid.uuid4())),
+            "INSERT INTO sessions(paper_id, mode, scope_json, session_key,mock_json) VALUES(?,?,?,?,?)",
+            (previous["paper_id"], previous["mode"], previous["scope_json"] or "[]", str(uuid.uuid4()), json.dumps(config)),
         )
         conn.commit()
         return {"session_id": cur.lastrowid, "resumed": False}
@@ -651,6 +694,7 @@ def get_session(sid: int):
                 "audio_paper_key": sess["audio_paper_key"] or p["paper_key"],
                 "session_key": sess["session_key"], "shuffle_choices": bool(sess["shuffle_choices"]),
                 "timer_paused": bool(sess["timer_paused"]),
+                "mock": json.loads(sess["mock_json"]) if sess["mode"] == "mock" else None,
                 "state_revision": sess["state_revision"],
                 "revealed": json.loads(sess["revealed_uids"] or "[]"),
                 "scope": uids,
@@ -696,12 +740,17 @@ def save_state(sid: int, body: SaveState):
         questions = {row["uid"]: row for row in conn.execute(
             f"SELECT * FROM questions WHERE uid IN ({ph})", scope,
         )}
+        config = json.loads(sess["mock_json"])
         answers = json.loads(sess["answers_json"] or "{}")
         if body.answers is not None:
             if any(uid not in questions for uid in body.answers):
                 raise HTTPException(400, "作答包含本次练习范围以外的题目")
             for uid, value in body.answers.items():
                 value = _normalize_answer(conn, questions[uid], value)
+                section = questions[uid]["section"]
+                if (config and config["used"][section] >= config["limits"][section]
+                        and (value or None) != answers.get(uid)):
+                    raise HTTPException(400, "该模考分区已到时，作答已锁定。")
                 if value is None or value == "":
                     answers.pop(uid, None)
                 else:
@@ -717,12 +766,18 @@ def save_state(sid: int, body: SaveState):
         revision = sess["state_revision"] + 1
         shuffle = sess["shuffle_choices"] if body.shuffle_choices is None else int(body.shuffle_choices)
         paused = sess["timer_paused"] if body.timer_paused is None else int(body.timer_paused)
+        if body.mock_elapsed is not None:
+            if not config:
+                raise HTTPException(400, "本次练习没有模考分区。")
+            checked = mock_config({"limits": config["limits"], "used": body.mock_elapsed},
+                                  {q["section"] for q in questions.values()})
+            config["used"] = {section: max(value, checked["used"][section]) for section, value in config["used"].items()}
         conn.execute(
             "UPDATE sessions SET answers_json=?, current_uid=?, elapsed_sec=?, audio_pos=?, audio_paper_key=?, "
-            "state_revision=?, state_client_id=?, state_client_revision=?, shuffle_choices=?, timer_paused=?, "
+            "state_revision=?, state_client_id=?, state_client_revision=?, shuffle_choices=?, timer_paused=?, mock_json=?, "
             "updated_at=datetime('now','localtime') WHERE id=?",
             (json.dumps(answers, ensure_ascii=False), cur, elapsed, audio, audio_key,
-             revision, body.client_id, body.client_revision or 0, shuffle, paused, sid),
+             revision, body.client_id, body.client_revision or 0, shuffle, paused, json.dumps(config), sid),
         )
         conn.commit()
         return {"ok": True, "saved": len(answers), "state_revision": revision}
@@ -819,7 +874,7 @@ def submit_session(sid: int):
             "detail": detail,
             "note": kaoyan.RESULT_NOTE if is_kaoyan else "正确率为客观题正确数/已作答且有标准答案的题数，非四六级考试成绩。",
         }
-        if is_kaoyan and sess["mode"] == "full" and paper["year"] >= kaoyan.SCORE_FROM_YEAR:
+        if is_kaoyan and sess["mode"] in {"full", "mock"} and paper["year"] >= kaoyan.SCORE_FROM_YEAR:
             # Extra key: _backup_result ignores it, and backups carry result_json verbatim.
             result["score"] = kaoyan.score((qrows[uid]["section"], d["verdict"]) for uid, d in detail.items()
                                            if d.get("kind") == "objective")
@@ -884,6 +939,62 @@ def history(limit: int = Query(100, ge=1, le=1000)):
                     d["score"] = {"earned": res["score"].get("earned"), "total": res["score"].get("total")}
             out.append(d)
         return {"history": out}
+    finally:
+        conn.close()
+
+
+@app.get("/api/stats/study")
+def study_stats(exam: ExamType, days: int = Query(7, ge=1, le=90)):
+    conn = db.connect()
+    try:
+        labels = kaoyan.SECTION_CN if exam == "kaoyan" else SECTION_CN
+        by_label = {name: section for section, name in labels.items()}
+        totals = {}
+
+        def bucket(section):
+            return totals.setdefault(section, {"section": section, "correct": 0, "wrong": 0,
+                                               "unanswered": 0, "timed_seconds": 0, "timed_rounds": 0,
+                                               "repeat_wrong": 0})
+
+        since = f"-{days} days"
+        rows = conn.execute(
+            "SELECT s.result_json,s.mock_json FROM sessions s JOIN papers p ON p.id=s.paper_id "
+            "WHERE p.exam_type=? AND s.submitted_at >= datetime('now','localtime',?)", (exam, since),
+        ).fetchall()
+        for row in rows:
+            summary = json.loads(row["result_json"] or "{}")
+            for title, values in summary.get("per_section", {}).items():
+                section = by_label.get(title, title)
+                record = bucket(section)
+                for name in ("correct", "wrong", "unanswered"):
+                    record[name] += values.get(name, 0)
+            for section, elapsed in json.loads(row["mock_json"]).get("used", {}).items():
+                if elapsed:
+                    record = bucket(section)
+                    record["timed_seconds"] += elapsed
+                    record["timed_rounds"] += 1
+        for section, count in conn.execute(
+            "SELECT q.section,COUNT(*) FROM wrong_book w JOIN questions q ON q.uid=w.uid JOIN papers p ON p.id=q.paper_id "
+            "WHERE p.exam_type=? AND w.wrong_count>1 AND w.resolved=0 AND "
+            "w.last_wrong_at >= datetime('now','localtime',?) GROUP BY q.section", (exam, since),
+        ):
+            bucket(section)["repeat_wrong"] = count
+        return {"rounds": len(rows), "sections": [totals[key] for key in SECTION_ORDER if key in totals]}
+    finally:
+        conn.close()
+
+
+@app.get("/api/stats/unfinished-listening")
+def unfinished_listening(exam: ExamType):
+    conn = db.connect()
+    try:
+        row = conn.execute(
+            "SELECT s.id,p.paper_key,p.custom_title,p.audio_path,s.audio_pos FROM sessions s JOIN papers p ON p.id=s.paper_id "
+            "WHERE p.exam_type=? AND s.submitted_at IS NULL AND s.mode IN ('redo','full') AND p.audio_path IS NOT NULL "
+            "AND (s.audio_pos>0 OR s.current_uid IN (SELECT uid FROM questions WHERE paper_id=p.id AND section='listening')) "
+            "ORDER BY COALESCE(s.updated_at,s.started_at) DESC,s.id DESC LIMIT 1", (exam,),
+        ).fetchone()
+        return {"session": dict(row) if row is not None else None}
     finally:
         conn.close()
 
@@ -1437,7 +1548,7 @@ def _prepare_backup(conn, data):
             except (ValueError, AttributeError) as exc:
                 raise HTTPException(400, "练习记录标识无效，未修改任何数据") from exc
         mode = session.get("mode", "full")
-        if mode not in ("full", "redo", "wrong_redo", "passage"):
+        if mode not in ("full", "redo", "wrong_redo", "passage", "mock"):
             raise HTTPException(400, "会话模式无效，未修改任何数据")
         session["mode"] = mode
         scope = _backup_json(session.get("scope_json", "[]"), list, "练习范围")
@@ -1477,6 +1588,13 @@ def _prepare_backup(conn, data):
         session["scope_json"] = json.dumps(scope)
         session["revealed_uids"] = json.dumps(list(dict.fromkeys(revealed)))
         session["elapsed_sec"] = _backup_int(session.get("elapsed_sec", 0), "练习用时")
+        config = _backup_json(session.get("mock_json", "{}"), dict, "模考时间")
+        require_mock = mode == "mock"
+        if require_mock:
+            config = mock_config(config, {questions[uid]["section"] for uid in effective_scope})
+        elif config:
+            raise HTTPException(400, "非模考练习带有模考分区。")
+        session["mock_json"] = json.dumps(config)
         for field in ("shuffle_choices", "timer_paused"):
             flag = _backup_int(session.get(field, 0), "练习选项")
             if flag > 1:
@@ -1559,7 +1677,7 @@ def backup_import(body: BackupImport, merge: bool = Query(True), sync: bool = Fa
         session_ids = {}
         imports, updates = [], []
         fields = ("updated_at", "submitted_at", "answers_json", "current_uid", "elapsed_sec", "audio_pos",
-                  "revealed_uids", "result_json", "audio_paper_key", "state_revision", "shuffle_choices", "timer_paused")
+                  "revealed_uids", "result_json", "audio_paper_key", "state_revision", "shuffle_choices", "timer_paused", "mock_json")
 
         def rank(session):
             return (bool(session.get("submitted_at")), _time_number(session.get("submitted_at") or session.get("updated_at")),
@@ -1615,13 +1733,14 @@ def backup_import(body: BackupImport, merge: bool = Query(True), sync: bool = Fa
             conn.execute(
                 "INSERT INTO sessions(id, paper_id, mode, started_at, updated_at, submitted_at, "
                 "answers_json, current_uid, elapsed_sec, audio_pos, revealed_uids, result_json, scope_json, "
-                "audio_paper_key, state_revision, session_key, shuffle_choices, timer_paused) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "audio_paper_key, state_revision, session_key, shuffle_choices, timer_paused, mock_json) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (s["id"], s["paper_id"], s.get("mode", "full"),
                  s.get("started_at"), s.get("updated_at"), s.get("submitted_at"),
                  s["answers_json"], s.get("current_uid"), s["elapsed_sec"], s["audio_pos"],
                  s["revealed_uids"], s.get("result_json"), s["scope_json"],
-                 s.get("audio_paper_key"), s["state_revision"], s["session_key"], s["shuffle_choices"], s["timer_paused"]),
+                 s.get("audio_paper_key"), s["state_revision"], s["session_key"], s["shuffle_choices"], s["timer_paused"],
+                 s["mock_json"]),
             )
             counts["sessions"] += 1
         for sid, session in updates:

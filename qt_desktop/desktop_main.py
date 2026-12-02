@@ -12,12 +12,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
     QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
-from practice import Practice, QuestionDetail
+from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage
 from assistant import AssistantDialog
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import HeroImage, Job, box, button, choose, label, opened_file, scroll_body, set_rows, stylesheet, table, toolbar
 from tools_dialogs import LanDialog, UpdateDialog
+from study_plans import MockSetup, StudyReport, TodayPage
 from updater import VERSION
 from vocabulary import VocabularyPage, WordBook
 
@@ -109,7 +110,8 @@ class Papers(QWidget):
         self.restart = button("重新练习", lambda: self.open_selected(True))
         self.audio = button("听力专项", self.open_audio)
         self.passage = button("随机篇目", self.open_passage)
-        sheet.addLayout(toolbar(self.start, self.passage, self.audio, self.restart, None))
+        self.mock = button("限时模考", self.open_mock)
+        sheet.addLayout(toolbar(self.start, self.passage, self.mock, self.audio, self.restart, None))
         body.addWidget(self.library, 1)
         self.year.currentIndexChanged.connect(lambda _: self.filter())
         self.variant.currentIndexChanged.connect(lambda _: self.filter())
@@ -197,6 +199,32 @@ class Papers(QWidget):
         self.restart.setVisible(not self.listening)
         self.passage.setVisible(not self.listening)
         self.passage.setEnabled(bool(self.rows))
+        self.mock.setVisible(not self.listening)
+        self.mock.setEnabled(row is not None)
+
+    @safe
+    def open_mock(self):
+        row = self.item()
+        if not row:
+            return
+        payload = self.window.api.request(f"papers/{row['paper_key']}")
+        setup = MockSetup(self, payload["paper"], payload["questions"])
+        if not setup.exec():
+            return
+        data = {"paper_key": row["paper_key"], "limits": setup.limits()}
+        session = self.window.api.request("sessions/mock", "POST", data=data)
+        if session["resumed"]:
+            prompt = QMessageBox(QMessageBox.Icon.Question, "续做模考", "这套卷还有一场未交卷的模考。", parent=self)
+            resume = prompt.addButton("继续现有模考", QMessageBox.ButtonRole.AcceptRole)
+            restart = prompt.addButton("按新时限开始", QMessageBox.ButtonRole.ActionRole)
+            prompt.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            prompt.setDefaultButton(resume)
+            prompt.exec()
+            if prompt.clickedButton() == restart:
+                session = self.window.api.request("sessions/mock", "POST", data={**data, "restart": True})
+            elif prompt.clickedButton() != resume:
+                return
+        self.window.practice(session["session_id"])
 
     @safe
     def open_passage(self):
@@ -375,7 +403,8 @@ class Review(QWidget):
             elif index == 2:
                 output.append((row.get("text"), name, section_title(row), row.get("created_at", "")[:16].replace("T", " ")))
             else:
-                mode = {"full": "整卷", "redo": "专项练习", "wrong_redo": "错题重做", "passage": "篇目练习"}.get(row.get("mode"), "练习")
+                mode = {"full": "整卷", "redo": "专项练习", "wrong_redo": "错题重做", "passage": "篇目练习",
+                        "mock": "限时模考"}.get(row.get("mode"), "练习")
                 output.append((name, mode, row.get("submitted_at"), row.get("correct"), row.get("wrong"), accuracy(row.get("accuracy"))))
         self.rows = found
         set_rows(board, output)
@@ -603,7 +632,7 @@ class Window(QMainWindow):
             self.exam = "cet6"
         self.job = None
         self.esq_job = None
-        self.current = "papers"
+        self.current = "today"
         self.setWindowTitle("英语研习室 · CET Practice")
         self.setMinimumSize(1000, 650)
         self.resize(1290, 820)
@@ -617,8 +646,8 @@ class Window(QMainWindow):
         sidebar_body.addWidget(label("CET Practice", "Muted"))
         sidebar_body.addSpacing(13)
         self.navigation = {}
-        for key, title in (("papers", "试卷库"), ("listening", "听力专项"), ("words", "背单词"),
-                           ("review", "复习空间"), ("report", "题库报告"), ("settings", "设置与备份")):
+        for key, title in (("today", "今日复习"), ("papers", "试卷库"), ("listening", "听力专项"), ("words", "背单词"),
+                           ("review", "复习空间"), ("study", "薄弱项报告"), ("report", "题库报告"), ("settings", "设置与备份")):
             nav = button(title, lambda name=key: self.go(name), "Nav")
             self.navigation[key] = nav
             sidebar_body.addWidget(nav)
@@ -647,16 +676,18 @@ class Window(QMainWindow):
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.papers = Papers(self)
-        self.words = VocabularyPage(self.book)
+        self.words = VocabularyPage(self.book, self.open_context)
         self.review = Review(self)
         self.report = Report(self)
         self.preferences = Preferences(self)
-        for page in [self.papers, self.words, self.review, self.report, self.preferences]:
+        self.today = TodayPage(self)
+        self.study = StudyReport(self)
+        for page in [self.today, self.papers, self.words, self.review, self.study, self.report, self.preferences]:
             self.stack.addWidget(page)
         shell.addWidget(central, 1)
         self.setCentralWidget(main)
         self.set_theme(self.prefs.get("dark", False), save=False)
-        self.go("papers")
+        self.go("today")
         if self.content.bank_ready():
             QTimer.singleShot(50, self.prepare)
         elif self.content.database.is_file():
@@ -679,6 +710,37 @@ class Window(QMainWindow):
 
     def show_updates(self):
         UpdateDialog(self).exec()
+
+    def study_action(self, work):
+        try:
+            return work()
+        except (OSError, RuntimeError, ValueError) as error:
+            QMessageBox.warning(self, "英语研习室", str(error))
+
+    def open_context(self, context):
+        if not self.require_bank():
+            return
+        from ui import material_for
+        item = self.api.request(f"questions/{context['uid']}")
+        if item["paper_key"] != context["paper_key"]:
+            raise ValueError("这条词卡来源与本机题库不符。")
+        dialog = QuestionDetail(self, self.api, item)
+        player = None
+        if item.get("section") == "listening" and "audio_pos" in context:
+            paper = self.api.request(f"papers/{context['paper_key']}")
+            material = material_for(paper, item).get("content") or {}
+            tracks = material.get("audio_tracks") or []
+            asset = tracks[0] if tracks else paper["paper"].get("audio_path")
+            if self.content.audio_available(asset):
+                player = Audio(self.content)
+                player.select(context["paper_key"], asset)
+                player.initial_seek = round(context["audio_pos"] * 1000)
+                dialog.layout().insertWidget(dialog.layout().count() - 1, player)
+        try:
+            dialog.exec()
+        finally:
+            if player is not None:
+                player.close_media()
 
     def set_theme(self, dark, save=True):
         QApplication.instance().setStyleSheet(stylesheet(dark))
@@ -706,13 +768,15 @@ class Window(QMainWindow):
             control.setProperty("active", section == key)
             control.style().unpolish(control)
             control.style().polish(control)
-        page = {"papers": self.papers, "listening": self.papers, "words": self.words,
-                "review": self.review, "report": self.report, "settings": self.preferences}[section]
+        page = {"today": self.today, "papers": self.papers, "listening": self.papers, "words": self.words,
+                "review": self.review, "study": self.study, "report": self.report, "settings": self.preferences}[section]
         self.stack.setCurrentWidget(page)
         if section in {"papers", "listening"}:
             self.papers.reload(section == "listening", reset=False)
         elif section in {"review", "report"}:
             page.reload()
+        elif section in {"today", "study"}:
+            self.study_action(page.refresh)
         else:
             page.refresh()
 

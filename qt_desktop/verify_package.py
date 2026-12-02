@@ -22,6 +22,7 @@ def verify(application, output):
         application.processEvents()
         assert not window.content.bank_ready() and window.api.client is None
         assert len(window.book.items) >= 60 and window.papers.download.isEnabled()
+        assert window.current == "today" and window.today.actions[0].isEnabled()
         assert 20 * 1024**2 <= window.content.bank_download_bytes() <= 26 * 1024**2
         assert all(item["id"] > 0 for item in window.content.manifest["archives"].values())
         assert all(window.content.upstream[group].keys() == window.content.manifest[group].keys()
@@ -41,6 +42,7 @@ def verify(application, output):
         from practice import Audio
         native = Window(Path(fixture))
         native.show()
+        native.go("papers")
         def wait_for(ready, wait_seconds=20):
             deadline = time.monotonic() + wait_seconds
             while time.monotonic() < deadline:

@@ -125,7 +125,7 @@ def unpack(data):
         for word in words:
             if (not isinstance(word.get("term"), str) or not isinstance(word.get("meaning", ""), str)
                     or any(type(word.get(field, 0)) not in {int, float}
-                           or not math.isfinite(word.get(field, 0)) for field in ("stage", "due", "updated_at"))):
+                           or not math.isfinite(word.get(field, 0)) for field in ("stage", "due", "updated_at", "reviewed_at"))):
                 raise ValueError()
     except (KeyError, ValueError, TypeError, OverflowError, AttributeError, RecursionError) as error:
         raise ValueError("对方的学习记录格式无效。") from error

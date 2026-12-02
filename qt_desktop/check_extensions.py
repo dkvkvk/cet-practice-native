@@ -193,12 +193,12 @@ def verify_lan(window, sid, report):
 
 
 def verify_updater(window, app, report):
-    filename = "CET-Practice-Setup-2.2.1-win-x64.exe"
+    filename = "CET-Practice-Setup-2.3.1-win-x64.exe"
     payload = b"MZFake updater test file, never executed"
-    url = f"{RELEASES}/download/v2.2.1/{filename}"
-    metadata = {"tag_name": "v2.2.1", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
+    url = f"{RELEASES}/download/v2.3.1/{filename}"
+    metadata = {"tag_name": "v2.3.1", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
         "digest": "sha256:" + hashlib.sha256(payload).hexdigest(), "browser_download_url": url}]}
-    assert release_update(metadata, current="2.3.0") is None
+    assert release_update(metadata, current="2.4.0") is None
 
     def response(request):
         if str(request.url) == API_URL:
@@ -214,7 +214,7 @@ def verify_updater(window, app, report):
         dialog.show()
         dialog.lookup()
         until(app, lambda: dialog.job is None)
-        assert dialog.download.isEnabled() and dialog.update.version == "2.2.1"
+        assert dialog.download.isEnabled() and dialog.update.version == "2.3.1"
         dialog.fetch()
         until(app, lambda: dialog.job is None)
         assert dialog.install.isEnabled() and dialog.path.read_bytes() == payload
