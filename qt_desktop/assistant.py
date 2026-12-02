@@ -159,10 +159,11 @@ class ModelSettings(QDialog):
 
 
 class AssistantPanel(QWidget):
-    def __init__(self, profile, snapshot_provider=None, on_words_added=None):
+    def __init__(self, profile, snapshot_provider=None, on_words_added=None, exam_provider=None):
         super().__init__()
         self.snapshot_provider = snapshot_provider
         self.on_words_added = on_words_added
+        self.exam_provider = exam_provider
         self.snapshot = None
         self.config = profile / "assistant-config.json"
         self.history = profile / "assistant-chat.json"
@@ -450,7 +451,7 @@ class AssistantPanel(QWidget):
             (
                 "错题归因诊断（读取本机错题）",
                 "diagnosis",
-                "请读取我近期的作答统计与待复盘错题，分析主要薄弱题型和重复出错原因，并给出未来 3 天的针对性纠错清单。",
+                "请读取我近期的作答统计与待复盘错题：\n1. 按题型归纳主要薄弱点与重复出错原因；\n2. 给出未来 3 天的针对性练习量与复盘纠错清单。",
                 True,
                 False,
                 False,
@@ -458,7 +459,7 @@ class AssistantPanel(QWidget):
             (
                 "个性化今日复习计划（读取学习汇总）",
                 "coach",
-                "请结合我当前的到期词卡数量和近期各题型正确率，为我安排一份今日 30 分钟按优先级排序的复习计划。",
+                "请读取我当前的到期词卡与近期各题型正确率，为我安排一份今日 30 分钟按优先级排序的复习计划（精确到分钟与具体任务）。",
                 True,
                 False,
                 False,
@@ -466,7 +467,7 @@ class AssistantPanel(QWidget):
             (
                 "到期词卡串联精讲（读取到期词卡）",
                 "vocabulary",
-                "请读取我当前到期的词卡列表，挑出最容易混淆的核心词汇，用词根或语境对比帮我串联记忆一遍。",
+                "请读取我当前到期的词卡列表，筛选 5-8 个最容易混淆的核心词汇，按词根/主题或语境对比帮我串联记忆一遍。",
                 True,
                 False,
                 False,
@@ -475,7 +476,7 @@ class AssistantPanel(QWidget):
             (
                 "写作 / 翻译评分与高分润色",
                 "polish",
-                "请按四六级/考研评分标准为下面的写作或翻译估分、逐句批改并给出高分升格范文：\n\n【题目要求】\n\n【我的草稿】\n",
+                "【提问目标】\n请按对应考试评分标准为我的写作/翻译估分、逐句批改并给出两档高分润色范文。\n\n【题目要求】\n（在这里粘贴题目要求）\n\n【我的草稿】\n",
                 False,
                 False,
                 True,
@@ -483,7 +484,7 @@ class AssistantPanel(QWidget):
             (
                 "高频词提炼并加入单词本",
                 "keywords",
-                "请从下面这段阅读或听力材料中提炼 5-8 个高频核心词与常考同义替换，并将最值得复习的重点词直接加入我的单词本：",
+                "【提问目标】\n请从下面材料中提炼 5-8 个高频核心词与常考同义替换，并调用工具将最值得复习的重点词直接加入我的单词本。\n\n【原文材料】\n",
                 False,
                 True,
                 True,
@@ -491,7 +492,7 @@ class AssistantPanel(QWidget):
             (
                 "长难句拆解与语境精讲",
                 "sentence",
-                "请拆解下面这个长难句的主干、从句和修饰关系，给出自然译文，并讲解其中的重点词与搭配：",
+                "【提问目标】\n请拆解下面这个长难句的主干、从句和修饰关系，给出自然中文译文，并讲解核心重点词与仿写句式。\n\n【选中句子】\n",
                 False,
                 False,
                 True,
@@ -726,6 +727,7 @@ class AssistantPanel(QWidget):
         task = self.task_key()
         snapshot = self.snapshot if self.use_records.isChecked() else None
         allow_write = self.allow_write.isChecked()
+        exam_name = self.exam_provider() if self.exam_provider else ""
         progress = ReplySignals()
         self.refresh()
         self.add_turn(f"我 · {TASKS[task][0]}", user_text, user=True)
@@ -749,6 +751,7 @@ class AssistantPanel(QWidget):
                 allow_write=allow_write,
                 on_tool=progress.tool.emit,
                 on_words=progress.words.emit,
+                exam_name=exam_name,
             )
         )
         self.set_busy(True)

@@ -11,6 +11,7 @@ from PySide6.QtTextToSpeech import QTextToSpeech
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QStackedWidget,
                                QVBoxLayout, QWidget)
 
+from prompts import build_word_prompt
 from runtime import ASSETS, read_json, write_json
 from ui import ChoiceBox, box, button, choose, divider, label, menu_button, progress_bar, reader, set_rows, table, toolbar
 
@@ -319,10 +320,13 @@ class VocabularyPage(QWidget):
             return
         card = self.book.items[self.current]
         source = self.refresh_context()
-        lines = [f"词语 {card['term']}"]
-        if source:
-            lines.append(f"例句\n{source['sentence']}")
-        self.assistant("\n\n".join(lines), task="vocabulary")
+        draft = build_word_prompt(
+            card["term"],
+            meaning=card.get("meaning") or "",
+            sentence=(source or {}).get("sentence") or "",
+            source_title=(source or {}).get("title") or "",
+        )
+        self.assistant(draft, task="vocabulary")
 
     def show_meaning(self):
         if self.current in self.book.items:

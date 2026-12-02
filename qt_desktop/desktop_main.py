@@ -880,6 +880,7 @@ class Window(QMainWindow):
                 self.content.profile,
                 lambda: coach_snapshot(self),
                 self.commit_agent_words,
+                lambda: EXAMS.get(self.exam, ""),
             )
             self.assistant_page.layout().addWidget(self.assistant)
         return self.assistant

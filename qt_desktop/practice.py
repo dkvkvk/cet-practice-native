@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
     QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QRadioButton, QScrollArea, QSlider, QSplitter,
     QTextEdit, QVBoxLayout, QWidget)
 
-from runtime import ASSETS, exam_of, paper_title, read_json, section_title
+from prompts import build_question_prompt
+from runtime import ASSETS, EXAMS, exam_of, paper_title, read_json, section_title
 from dictation import DictationDialog
 from mock_exam import MockClock, MockReport
 from ui import (ChoiceBox, Job, block_text, box, button, choose, join_pdf_lines, label, material_for, material_text,
@@ -268,7 +269,20 @@ class QuestionDetail(QDialog):
     def ask(self):
         if self.assistant:
             tid, ttitle = paper_thread_info(self.item)
-            self.assistant(self.content.toPlainText()[:20000], self, task="options", thread_id=tid, thread_title=ttitle)
+            draft = build_question_prompt(
+                mode="options",
+                exam_name=EXAMS.get(exam_of(self.item), ""),
+                paper_name=paper_title(self.item),
+                section_name=section_title(self.item),
+                q_no=str(self.item.get("q_no", "—")),
+                qtype=self.item.get("qtype", ""),
+                stem=str(self.item.get("stem") or self.item.get("preview") or ""),
+                options=question_options(self.item, {}),
+                reference_answer=str(self.item.get("answer") or self.item.get("answer_word") or ""),
+                material=self.content.toPlainText(),
+                reviewing=True,
+            )
+            self.assistant(draft[:24000], self, task="options", thread_id=tid, thread_title=ttitle)
 
     def render(self):
         item = self.item
@@ -707,44 +721,31 @@ class Practice(QDialog):
     def _question_context_draft(self, mode, allow_write=False):
         selected, sentence = selected_sentence(self.material.textCursor())
         question = self.current
-        subjective = question.get("qtype") in {"essay", "translation"}
-        material_excerpt = self.material.toPlainText()[:12000].strip()
-
-        if mode in {"sentence", "vocabulary"}:
-            if selected:
-                return f"选中的内容\n{selected}\n\n所在原句\n{sentence}"
-            target_label = "重点词汇、短语及容易混淆的用法" if mode == "vocabulary" else "关键长难句的主干结构与修饰关系"
-            focus_text = material_excerpt[:9000] if subjective else (self.stem.text().strip() or material_excerpt[:4000])
-            return f"请分析下面这段题目材料中的{target_label}：\n\n{focus_text}\n\n参考材料\n{material_excerpt[:6000]}"
-
-        if mode in {"polish", "composition"}:
-            draft_text = self.draft.toPlainText().strip() or "（当前尚未填写草稿，请先结合题目要求给出破题思路、得分要点与参考范文。）"
-            return f"题目\n{material_excerpt[:9000]}\n\n我的草稿\n{draft_text}"
-
-        if mode == "keywords":
-            action_note = (
-                "请提炼 5-8 个高频核心词与常考同义替换，并调用工具将最值得复习的重点词直接加入我的单词本。"
-                if allow_write
-                else "请从下面材料中提炼 5-8 个高频核心词、短语及阅读/听力常考同义替换。"
-            )
-            return f"{action_note}\n\n题干\n{self.stem.text()}\n\n材料\n{material_excerpt}"
-
-        if mode == "diagnosis":
-            return (
-                f"请读取我近期的作答统计与待复盘错题，重点诊断「{section_title(question)}」"
-                f"（第 {question.get('q_no', '—')} 题，{paper_title(self.paper)}）同类题型的常见失分原因，"
-                f"并给出未来 3 天的针对性练习建议。\n\n当前题目预览\n{self.stem.text()[:600]}"
-            )
-
+        key = question.get("paper_key", self.paper["paper_key"])
+        source = (self.model.get("papers_by_key") or {}).get(key, self.paper)
         options = self.display_options(question)
-        rendered = "\n".join(f"{caption}. {text}" for caption, _, text in options)
-        choices = {key: caption for caption, key, _ in options}
+        choices = {opt_key: caption for caption, opt_key, _ in options}
         answer = self.answers.get(question["uid"])
         result = ((self.session.get("result") or {}).get("detail") or {}).get(question["uid"], {})
-        response = f"\n我的作答 {choices.get(answer, answer)}" if answer else ""
-        key = result.get("answer") if self.reviewing else None
-        reference = f"\n参考答案 {choices.get(key, key)}" if key else ""
-        return f"题目\n{self.stem.text()}\n{rendered}{response}{reference}\n\n材料\n{material_excerpt}"
+        ref_key = result.get("answer") if self.reviewing else None
+        return build_question_prompt(
+            mode=mode,
+            exam_name=EXAMS.get(exam_of({**source, "paper_key": key}), ""),
+            paper_name=paper_title({**source, "paper_key": key}),
+            section_name=section_title(question),
+            q_no=str(question.get("q_no", "—")),
+            qtype=question.get("qtype", ""),
+            stem=self.stem.text(),
+            options=[(caption, text) for caption, _, text in options],
+            user_answer=choices.get(answer, answer or ""),
+            reference_answer=choices.get(ref_key, ref_key or ""),
+            draft_text=self.draft.toPlainText(),
+            selected=selected,
+            sentence=sentence,
+            material=self.material.toPlainText(),
+            reviewing=self.reviewing,
+            allow_write=allow_write,
+        )
 
     def _paper_thread(self):
         key = self.current.get("paper_key", self.paper["paper_key"])
@@ -799,25 +800,15 @@ class Practice(QDialog):
             )
 
     def ask_assistant(self):
-        selected, sentence = selected_sentence(self.material.textCursor())
+        selected, _ = selected_sentence(self.material.textCursor())
         question = self.current
         if selected:
             mode = "vocabulary" if len(re.findall(r"[A-Za-z]+", selected)) <= 4 and len(selected) <= 90 else "sentence"
-            draft = f"选中的内容\n{selected}\n\n所在原句\n{sentence}"
         elif question.get("qtype") in {"essay", "translation"}:
             mode = "composition"
-            draft = f"题目\n{self.material.toPlainText()[:9000]}\n\n我的草稿\n{self.draft.toPlainText()}"
         else:
             mode = "options" if self.reviewing else "hint"
-            options = self.display_options(question)
-            rendered = "\n".join(f"{caption}. {text}" for caption, _, text in options)
-            choices = {key: caption for caption, key, _ in options}
-            answer = self.answers.get(question["uid"])
-            result = ((self.session.get("result") or {}).get("detail") or {}).get(question["uid"], {})
-            response = f"\n我的作答 {choices.get(answer, answer)}" if answer else ""
-            key = result.get("answer") if self.reviewing else None
-            reference = f"\n参考答案 {choices.get(key, key)}" if key else ""
-            draft = f"题目\n{self.stem.text()}\n{rendered}{response}{reference}\n\n材料\n{self.material.toPlainText()[:12000]}"
+        draft = self._question_context_draft(mode)
         tid, ttitle = self._paper_thread()
         self.app.show_assistant(draft[:24000], self, task=mode, thread_id=tid, thread_title=ttitle)
 

@@ -25,8 +25,9 @@ from check_flows import until
 from desktop_main import Window, create_application
 from esq import ESQPackage
 from lan import FORMAT, Pairing, Share, current_snapshot, exchange, merge_snapshot
-from markdown_view import render_markdown_html
+from markdown_view import render_chat_document, render_markdown_html
 from practice import Practice
+from prompts import build_question_prompt, build_system_prompt, clean_material_excerpt
 from runtime import read_json, write_json
 from tools_dialogs import LanDialog, UpdateDialog
 from ui import theme_colors
@@ -351,6 +352,25 @@ def verify_assistant(window, app, report):
         coach.use_records.setChecked(False)
         ordered_html = render_markdown_html("1. 第一点\n\n2. 第二点\n\n3. 第三点", theme_colors(False))
         assert all(marker in ordered_html for marker in ("1.", "2.", "3.")), ordered_html
+        hint_sys = build_system_prompt("hint", exam_name="大学英语六级")
+        assert "两到三条" in hint_sys and "严禁" in hint_sys and "六级" in hint_sys
+        assert "按优先级" in build_system_prompt("coach", has_read=True)
+        assert "add_word_to_book" in build_system_prompt("keywords", allow_write=True)
+        cleaned_mat = clean_material_excerpt("Paragraph body.\n\nQuestions 51 to 55 are based on the following passage.\n")
+        assert cleaned_mat == "Paragraph body.", repr(cleaned_mat)
+        sample_prompt = build_question_prompt(
+            mode="hint",
+            exam_name="大学英语六级",
+            paper_name="2026 年 6 月 · 第 1 套",
+            section_name="仔细阅读",
+            q_no="52",
+            stem="What does the author say?",
+            options=[("A", "One"), ("B", "Two")],
+            material="Long passage " * 50,
+        )
+        assert all(tag in sample_prompt for tag in ("【提问目标】", "【题目信息】", "【原文材料】"))
+        bubble_html = render_chat_document([{"role": "user", "title": "我", "content": sample_prompt}], theme_colors(False))
+        assert "已附完整原文" in bubble_html
         window.show_assistant(
             "这道题怎么定位？",
             task="hint",

@@ -234,8 +234,32 @@ def render_markdown_html(text: str, colors: dict) -> str:
 
 
 def _format_user_text(text: str, colors: dict) -> str:
-    escaped = html.escape(text, quote=True).replace("\n", "<br/>")
-    return f"<div style=\"line-height:1.6; color:{colors['ink']}; font-size:14px;\">{escaped}</div>"
+    raw = text.replace("\r\n", "\n").replace("\r", "\n")
+    marker = "【原文材料】\n" if "【原文材料】\n" in raw else ("\n\n材料\n" if "\n\n材料\n" in raw else "")
+    if not marker:
+        escaped = html.escape(raw, quote=True).replace("\n", "<br/>")
+        return f"<div style=\"line-height:1.6; color:{colors['ink']}; font-size:14px;\">{escaped}</div>"
+
+    head, material = raw.split(marker, 1)
+    head_html = re.sub(
+        r"(【[^】\n]+】)",
+        rf"<span style=\"color:{colors['accent']}; font-weight:700;\">\1</span>",
+        html.escape(head.strip(), quote=True),
+    ).replace("\n", "<br/>")
+    mat_clean = material.strip()
+    if len(mat_clean) > 360:
+        preview = f"{mat_clean[:360].rstrip()}……（已附完整原文，共 {len(mat_clean)} 字）"
+    else:
+        preview = mat_clean
+    mat_html = html.escape(preview, quote=True).replace("\n", "<br/>")
+    return (
+        f"<div style=\"line-height:1.6; color:{colors['ink']}; font-size:14px;\">{head_html}</div>"
+        f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
+        f"style=\"margin-top:8px; background-color:{colors['sheet']}; border-left:2px solid {colors['border_strong']};\">"
+        f"<tr><td style=\"padding:6px 10px; font-size:12.5px; line-height:1.5; color:{colors['mute']};\">"
+        f"<span style=\"color:{colors['ink_soft']}; font-weight:700;\">所附原文材料</span><br/>{mat_html}"
+        f"</td></tr></table>"
+    )
 
 
 def _render_tool_trace(tools: list[dict], colors: dict) -> str:
