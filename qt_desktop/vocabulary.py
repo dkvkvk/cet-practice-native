@@ -137,7 +137,7 @@ class WordBook:
 
 
 class VocabularyPage(QWidget):
-    def __init__(self, book, open_context=None):
+    def __init__(self, book, open_context=None, assistant=None):
         super().__init__()
         self.book = book
         self.engine = None
@@ -148,6 +148,7 @@ class VocabularyPage(QWidget):
         self.total = 0
         self.finished = 0
         self.open_context = open_context
+        self.assistant = assistant
         self.context_index = 0
         panel = QVBoxLayout(self)
         panel.setContentsMargins(26, 18, 26, 21)
@@ -170,8 +171,9 @@ class VocabularyPage(QWidget):
         self.context = label("", "Muted")
         self.source = button("查看真题来源", self.visit_context)
         self.next_context = button("换一条例句", self.cycle_context)
+        self.ask = button("问 AI", self.ask_word)
         flash_body.addWidget(self.context)
-        flash_body.addLayout(toolbar(self.source, self.next_context, None))
+        flash_body.addLayout(toolbar(self.source, self.next_context, self.ask, None))
         flash_body.addWidget(self.meaning)
         review_body.addWidget(flash, 1)
         self.reveal = button("显示释义", self.show_meaning, "Primary")
@@ -243,6 +245,7 @@ class VocabularyPage(QWidget):
         self.context.setVisible(chosen is not None)
         self.source.setVisible(bool(chosen and self.open_context))
         self.next_context.setVisible(len(contexts) > 1)
+        self.ask.setVisible(bool(self.current and self.assistant))
         if chosen:
             self.context.setText(f"{chosen['sentence']}\n{chosen['title']}")
         return chosen
@@ -255,6 +258,16 @@ class VocabularyPage(QWidget):
     def cycle_context(self):
         self.context_index += 1
         self.refresh_context()
+
+    def ask_word(self):
+        if not self.current or not self.assistant:
+            return
+        card = self.book.items[self.current]
+        source = self.refresh_context()
+        lines = [f"词语 {card['term']}"]
+        if source:
+            lines.append(f"例句\n{source['sentence']}")
+        self.assistant("\n\n".join(lines), task="vocabulary")
 
     def show_meaning(self):
         if self.current in self.book.items:

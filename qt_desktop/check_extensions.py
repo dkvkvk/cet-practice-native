@@ -1,7 +1,7 @@
 """Exercise imported exams, model chat, encrypted LAN exchange and the updater in Windows CI."""
 from dataclasses import replace
 import hashlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
@@ -117,37 +117,100 @@ class ModelServer(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/v1/chat/completions"
         assert body["model"] == "fixture-english"
-        assert body["messages"][-1]["content"] == "Explain the sentence."
         assert self.headers["Authorization"] == "Bearer test-model-key"
-        response = json.dumps({"choices": [{"message": {"content": "The sentence describes a time."}}]}).encode()
+        prompt = body["messages"][-1]["content"]
+        if prompt == "你好":
+            assert body["stream"] is False
+            self.send_json("OK")
+            return
+        if prompt == "Please recheck." and not body["stream"]:
+            self.send_json("The request completed without streaming.")
+            return
+        assert body["stream"] is True and len(body["messages"]) == 2
+        assert "两到三条" in body["messages"][0]["content"]
         self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            self.event({"choices": [{"delta": {"role": "assistant", "reasoning_content": "internal text"}}]})
+            if prompt == "Explain the sentence.":
+                self.event({"choices": [{"delta": {"content": "The sentence "}}]})
+                self.server.continue_reply.wait(12)
+                self.event({"choices": [{"delta": {"content": "describes a time."}, "finish_reason": "stop"}]})
+            else:
+                assert prompt == "Please recheck."
+                self.event({"choices": [{"delta": {"content": "Partial reply"}}]})
+                self.server.end_cancellation.wait(12)
+                self.event({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+
+    def event(self, item):
+        self.wfile.write(b"data: " + json.dumps(item).encode("utf-8") + b"\r\n\r\n")
+        self.wfile.flush()
+
+    def send_json(self, message):
+        response = json.dumps({"choices": [{"message": {"content": message}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(response)))
         self.end_headers()
         self.wfile.write(response)
 
 
 def verify_assistant(window, app, report):
-    server = HTTPServer(("127.0.0.1", 0), ModelServer)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ModelServer)
+    server.continue_reply = threading.Event()
+    server.end_cancellation = threading.Event()
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        dialog = AssistantDialog(window.content.profile, window, "Explain the sentence.")
+        dialog = AssistantDialog(window.content.profile, window, "Explain the sentence.", "hint")
         key = protect("test-model-key")
         assert "test-model-key" not in key and protect(key, decrypt=True) == "test-model-key"
         write_json(dialog.config, {"base": f"http://127.0.0.1:{server.server_port}/v1", "model": "fixture-english",
                                   "protected_key": key})
         dialog.refresh()
         dialog.show()
+        assert dialog.task.currentData() == "hint" and not dialog.context.isChecked()
         dialog.send()
+        until(app, lambda: "The sentence " in dialog.chat.toPlainText())
+        assert dialog.job is not None and dialog.stop.isEnabled()
+        assert "internal text" not in dialog.chat.toPlainText()
+        server.continue_reply.set()
         until(app, lambda: dialog.job is None)
         assert read_json(dialog.history, [])[-1]["content"] == "The sentence describes a time."
+
+        dialog.prompt.setPlainText("Please recheck.")
+        dialog.send()
+        until(app, lambda: "Partial reply" in dialog.chat.toPlainText())
+        before = time.monotonic()
+        dialog.cancel_reply()
+        until(app, lambda: dialog.job is None, 2.0)
+        assert time.monotonic() - before < 2.0 and "已停止" in dialog.status.text()
+        assert dialog.prompt.toPlainText() == "Please recheck."
+        assert len(read_json(dialog.history, [])) == 2
+        server.end_cancellation.set()
+        config = read_json(dialog.config, {})
+        write_json(dialog.config, {**config, "stream": False})
+        dialog.send()
+        until(app, lambda: dialog.job is None)
+        assert read_json(dialog.history, [])[-1]["content"] == "The request completed without streaming."
+        assert dialog.copy_reply.isEnabled()
+        app.processEvents()
         assert dialog.grab().save(str(report / "assistant.png"))
         dialog.close()
         settings = ModelSettings(dialog.config, window)
+        settings.show()
+        settings.probe()
+        until(app, lambda: settings.probe_job is None)
+        assert "连接正常" in settings.probe_status.text() and not settings.streaming.isChecked()
         settings.base.setText("http://localhost:11434/v1")
         settings.save()
         assert not read_json(dialog.config, {})["protected_key"]
     finally:
+        server.continue_reply.set()
+        server.end_cancellation.set()
         server.shutdown()
         server.server_close()
 
@@ -193,10 +256,10 @@ def verify_lan(window, sid, report):
 
 
 def verify_updater(window, app, report):
-    filename = "CET-Practice-Setup-2.3.1-win-x64.exe"
+    filename = "CET-Practice-Setup-2.3.2-win-x64.exe"
     payload = b"MZFake updater test file, never executed"
-    url = f"{RELEASES}/download/v2.3.1/{filename}"
-    metadata = {"tag_name": "v2.3.1", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
+    url = f"{RELEASES}/download/v2.3.2/{filename}"
+    metadata = {"tag_name": "v2.3.2", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
         "digest": "sha256:" + hashlib.sha256(payload).hexdigest(), "browser_download_url": url}]}
     assert release_update(metadata, current="2.4.0") is None
 
@@ -214,7 +277,7 @@ def verify_updater(window, app, report):
         dialog.show()
         dialog.lookup()
         until(app, lambda: dialog.job is None)
-        assert dialog.download.isEnabled() and dialog.update.version == "2.3.1"
+        assert dialog.download.isEnabled() and dialog.update.version == "2.3.2"
         dialog.fetch()
         until(app, lambda: dialog.job is None)
         assert dialog.install.isEnabled() and dialog.path.read_bytes() == payload
@@ -255,7 +318,8 @@ def main():
         QTest.qWait(450)
     write_json(report / "extensions-check.json", {"esq_1_0": True, "esq_1_1": True, "ai_chat": True,
         "dpapi": True, "pinned_lan_exchange": True, "record_merge": True, "verified_installer_download": True,
-        "official_bank_plus_esq": len(sys.argv) > 2})
+        "official_bank_plus_esq": len(sys.argv) > 2, "streamed_chat": True, "cancelled_chat": True,
+        "non_streaming_reply": True, "model_connectivity": True})
 
 
 if __name__ == "__main__":

@@ -425,7 +425,7 @@ class Review(QWidget):
             self.window.practice(row["id"])
         else:
             item = self.window.api.request(f"questions/{row['uid']}")
-            QuestionDetail(self, self.window.api, item).exec()
+            QuestionDetail(self, self.window.api, item, assistant=self.window.show_assistant).exec()
             self.reload()
 
     @safe
@@ -676,7 +676,7 @@ class Window(QMainWindow):
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.papers = Papers(self)
-        self.words = VocabularyPage(self.book, self.open_context)
+        self.words = VocabularyPage(self.book, self.open_context, self.show_assistant)
         self.review = Review(self)
         self.report = Report(self)
         self.preferences = Preferences(self)
@@ -701,8 +701,11 @@ class Window(QMainWindow):
     def save_prefs(self):
         write_json(self.settings, self.prefs)
 
-    def show_assistant(self, draft="", parent=None):
-        AssistantDialog(self.content.profile, parent or self, draft).exec()
+    def show_assistant(self, draft="", parent=None, task="general"):
+        dialog = AssistantDialog(self.content.profile, parent or self, draft, task)
+        dialog.exec()
+        if dialog.job is None:
+            dialog.deleteLater()
 
     def show_lan(self):
         LanDialog(self).exec()
@@ -724,7 +727,7 @@ class Window(QMainWindow):
         item = self.api.request(f"questions/{context['uid']}")
         if item["paper_key"] != context["paper_key"]:
             raise ValueError("这条词卡来源与本机题库不符。")
-        dialog = QuestionDetail(self, self.api, item)
+        dialog = QuestionDetail(self, self.api, item, assistant=self.show_assistant)
         player = None
         if item.get("section") == "listening" and "audio_pos" in context:
             paper = self.api.request(f"papers/{context['paper_key']}")

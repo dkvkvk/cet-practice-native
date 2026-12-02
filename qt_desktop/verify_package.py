@@ -5,6 +5,38 @@ import tempfile
 import time
 
 
+def verify_ai_transport():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from assistant_client import ask_model
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            assert self.path == "/v1/chat/completions"
+            self.rfile.read(int(self.headers["Content-Length"]))
+            text = b'data: {"choices":[{"delta":{"content":"AI ready"},"finish_reason":"stop"}]}\r\n\r\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    chunks = []
+    try:
+        result = ask_model(f"http://127.0.0.1:{server.server_port}/v1", "test-model", "",
+                           [{"role": "user", "content": "Test chat"}], threading.Event(), emit=chunks.append)
+        assert result == "AI ready" and chunks == ["AI ready"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def verify(application, output):
     from desktop_main import Window
     from runtime import ASSETS, write_json
@@ -15,6 +47,7 @@ def verify(application, output):
     ui_font = QRawFont.fromFont(application.font())
     assert ui_font.isValid() and ui_font.supportsCharacter(ord("研")), application.font().family()
     output.mkdir(parents=True, exist_ok=True)
+    verify_ai_transport()
     with tempfile.TemporaryDirectory(prefix="cet-installed-check-") as temporary:
         window = Window(Path(temporary))
         window.resize(1280, 808)
@@ -68,5 +101,6 @@ def verify(application, output):
             application.processEvents()
     write_json(output / "installed-check.json", {"native": "PySide6 Qt Widgets", "offline_words": True,
         "exam_bank_inside_installer": False, "audio_inside_installer": False, "headphone_illustration": True,
-        "installed_backend_and_player": bool(fixture), "chinese_font": application.font().family()})
+        "installed_backend_and_player": bool(fixture), "chinese_font": application.font().family(),
+        "installed_ai_stream": True})
     return 0

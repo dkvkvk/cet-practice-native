@@ -231,9 +231,10 @@ class Audio(QWidget):
 
 
 class QuestionDetail(QDialog):
-    def __init__(self, parent, api, item, launched=None):
+    def __init__(self, parent, api, item, assistant=None):
         super().__init__(parent)
         self.api, self.item = api, item
+        self.assistant = assistant
         self.setWindowTitle("题目详情 · CET Practice")
         self.resize(850, 680)
         layout = QVBoxLayout(self)
@@ -247,8 +248,15 @@ class QuestionDetail(QDialog):
         layout.addWidget(self.note, 1)
         self.favorite = button("", self.toggle_favorite)
         self.render()
-        layout.addLayout(toolbar(self.favorite, button("校正题干或答案", self.correct), None,
+        help_button = button("请 AI 讲解", self.ask)
+        if assistant is None:
+            help_button.hide()
+        layout.addLayout(toolbar(self.favorite, button("校正题干或答案", self.correct), help_button, None,
                                  button("保存笔记", self.save_note, "Primary"), button("关闭", self.accept)))
+
+    def ask(self):
+        if self.assistant:
+            self.assistant(self.content.toPlainText()[:20000], self, task="options")
 
     def render(self):
         item = self.item
@@ -603,13 +611,26 @@ class Practice(QDialog):
         self.image.setVisible(self.image_key() is not None)
 
     def ask_assistant(self):
-        selected = self.selection().strip()
+        selected, sentence = selected_sentence(self.material.textCursor())
+        question = self.current
         if selected:
-            draft = f"请解释这段英文在当前题目中的意思。\n\n{selected[:20000]}"
+            mode = "vocabulary" if len(re.findall(r"[A-Za-z]+", selected)) <= 4 and len(selected) <= 90 else "sentence"
+            draft = f"选中的内容\n{selected}\n\n所在原句\n{sentence}"
+        elif question.get("qtype") in {"essay", "translation"}:
+            mode = "composition"
+            draft = f"题目\n{self.material.toPlainText()[:9000]}\n\n我的草稿\n{self.draft.toPlainText()}"
         else:
-            options = "\n".join(f"{caption}. {text}" for caption, _, text in self.display_options(self.current))
-            draft = f"请带我分析这道英语题，说明定位与选项辨析。\n\n{self.stem.text()}\n{options}\n\n{self.material.toPlainText()[:12000]}"
-        self.app.show_assistant(draft[:24000], self)
+            mode = "options" if self.reviewing else "hint"
+            options = self.display_options(question)
+            rendered = "\n".join(f"{caption}. {text}" for caption, _, text in options)
+            choices = {key: caption for caption, key, _ in options}
+            answer = self.answers.get(question["uid"])
+            result = ((self.session.get("result") or {}).get("detail") or {}).get(question["uid"], {})
+            response = f"\n我的作答 {choices.get(answer, answer)}" if answer else ""
+            key = result.get("answer") if self.reviewing else None
+            reference = f"\n参考答案 {choices.get(key, key)}" if key else ""
+            draft = f"题目\n{self.stem.text()}\n{rendered}{response}{reference}\n\n材料\n{self.material.toPlainText()[:12000]}"
+        self.app.show_assistant(draft[:24000], self, task=mode)
 
     def open_dictation(self):
         if not self.audio.asset or (self.mock_clock and not self.reviewing):
@@ -781,7 +802,7 @@ class Practice(QDialog):
             if not self.reviewing:
                 self.api.request(f"sessions/{self.sid}/reveal", "POST", data={"uid": uid})
             item = self.api.request(f"questions/{uid}", params={"session": self.sid})
-            QuestionDetail(self, self.api, item).exec()
+            QuestionDetail(self, self.api, item, assistant=self.app.show_assistant).exec()
         self.action(show)
 
     def favorite(self):
