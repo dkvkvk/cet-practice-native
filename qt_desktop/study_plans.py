@@ -2,11 +2,10 @@
 from datetime import date, datetime
 import time
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QMessageBox, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractSpinBox, QDialog, QFormLayout, QGridLayout, QSpinBox, QVBoxLayout, QWidget
 
 from runtime import EXAMS, exam_of, paper_title, section_title
-from ui import ChoiceBox, HeroImage, box, button, divider, label, scroll_body, set_rows, table, toolbar
+from ui import SegmentedOptions, box, button, divider, label, progress_bar, scroll_body, set_rows, table, toolbar
 
 
 def duration(seconds):
@@ -56,65 +55,47 @@ class TodayPage(QWidget):
         intro.addWidget(self.caption)
         body.addWidget(header)
 
-        columns = QHBoxLayout()
-        columns.setSpacing(19)
-        main = QVBoxLayout()
-        main.setSpacing(16)
-        plan, plan_body = box("FocusPanel", 20, 11)
-        self.budget = ChoiceBox()
-        for minutes in (10, 20):
-            self.budget.addItem(f"{minutes} 分钟", minutes)
+        plan, plan_body = box("Card", 20, 13)
+        plan_body.addWidget(label("本轮复习", "Heading"))
+        self.budget = SegmentedOptions((("10 分钟", 10), ("20 分钟", 20)))
         self.budget.setAccessibleName("本轮复习时长")
         self.budget.currentIndexChanged.connect(lambda _: self.refresh())
-        plan_body.addLayout(toolbar(label("本轮安排", "Kicker"), None, self.budget))
-        self.plan_title = label("", "FocusTitle")
         self.plan_note = label("", "Muted")
-        plan_body.addWidget(self.plan_title)
-        plan_body.addWidget(self.plan_note)
+        self.plan_note.setWordWrap(False)
         self.primary = button("开始复习", self.start_priority, "Primary")
-        plan_body.addLayout(toolbar(self.primary, button("AI 帮我安排", self.open_coach, "Quiet"), None))
-        main.addWidget(plan)
-        main.addWidget(label("按项目复习", "Heading"))
+        self.primary.setMinimumWidth(129)
+        plan_body.addLayout(toolbar(self.budget, self.plan_note, None, self.primary))
+        body.addWidget(plan)
+
+        tasks, task_body = box("Card", 20, 12)
+        task_body.addWidget(label("待复习任务", "Heading"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(1, 1)
         self.descriptions = []
         self.actions = []
         self.activations = (self.start_words, self.start_errors, self.resume_audio)
         rows = (
-            ("到期词卡", "去复习"),
-            ("待复盘错题", "去重做"),
-            ("未完成听力", "继续听"),
+            ("到期词卡", "复习单词"),
+            ("待复盘错题", "重做错题"),
+            ("未完成听力", "继续听力"),
         )
-        for (title, action), callback in zip(rows, self.activations):
-            item, content = box("Flat", 0, 8)
-            heading = QVBoxLayout()
-            heading.setSpacing(3)
-            heading.addWidget(label(title))
+        for index, ((title, action), callback) in enumerate(zip(rows, self.activations)):
             description = label("", "Muted")
-            heading.addWidget(description)
             self.descriptions.append(description)
-            control = button(action, callback, "Quiet")
-            control.setAccessibleName(f"{action} · {title}")
+            control = button(action, callback)
+            control.setMinimumWidth(110)
             self.actions.append(control)
-            row = toolbar(control)
-            row.insertLayout(0, heading, 1)
-            content.addLayout(row)
-            main.addWidget(item)
-            main.addWidget(divider())
-        main.addStretch(1)
-        columns.addLayout(main, 5)
-
-        resources, resources_body = box("SidePanel", 15, 11)
-        resources.setMinimumWidth(230)
-        resources.setMaximumWidth(330)
-        image = HeroImage()
-        image.setMinimumSize(155, 126)
-        image.setMaximumHeight(155)
-        resources_body.addWidget(image)
-        resources_body.addWidget(label("练习素材", "Heading"))
-        self.resources_note = label("", "Muted")
-        resources_body.addWidget(self.resources_note)
-        resources_body.addLayout(toolbar(button("打开试卷库", lambda: window.go("papers"), "Quiet"), None))
-        columns.addWidget(resources, 3, Qt.AlignmentFlag.AlignTop)
-        body.addLayout(columns, 1)
+            grid.addWidget(label(title, "Heading"), index * 2, 0)
+            grid.addWidget(description, index * 2, 1)
+            grid.addWidget(control, index * 2, 2)
+            if index < len(rows) - 1:
+                grid.addWidget(divider(), index * 2 + 1, 0, 1, 3)
+        task_body.addLayout(grid)
+        body.addWidget(tasks)
+        body.addLayout(toolbar(button("AI 安排计划", self.open_coach), None))
+        body.addStretch(1)
 
     def refresh(self):
         now = time.time()
@@ -136,22 +117,11 @@ class TodayPage(QWidget):
             control.setEnabled(available)
         self.priority = next((index for index, available in enumerate(ready) if available), None)
         if self.priority is None:
-            self.plan_title.setText("挑一组练习")
-            self.plan_note.setText("当前没有待复习项目，可以从试卷库开始一套真题。")
+            self.plan_note.setText("当前没有待复习项目")
             self.primary.setText("查看试卷")
         else:
-            self.plan_title.setText(("复习到期词卡", "重做常错题", "继续上次听力")[self.priority])
-            self.plan_note.setText((f"按到期顺序复习 {min(due, self.budget.currentData())} 张词卡。",
-                                    f"本轮 {min(len(self.wrong), self.error_limit())} 道，优先重复出错的题。",
-                                    self.descriptions[2].text())[self.priority])
-            self.primary.setText(("开始背单词", "开始错题复盘", "继续听力")[self.priority])
-        if self.window.exam == "esq" and self.window.api.client:
-            resources = "已导入自定义题库。打开试卷库选择练习。"
-        elif self.window.api.public_ready:
-            resources = "题库已准备好。听力录音可逐套下载。"
-        else:
-            resources = "词卡可离线使用。打开试卷库下载真题或导入自己的题库。"
-        self.resources_note.setText(resources)
+            self.plan_note.setText(f"{sum(ready)} 项待复习")
+            self.primary.setText("开始复习 →")
 
     def error_limit(self):
         return 3 if self.budget.currentData() == 10 else 6
@@ -187,27 +157,38 @@ class StudyReport(QWidget):
         super().__init__()
         self.window = window
         self.weak = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 26, 30, 26)
-        layout.setSpacing(14)
-        layout.addWidget(label("薄弱项报告", "Title"))
-        self.period = ChoiceBox()
-        self.period.addItem("近 7 天", 7)
-        self.period.addItem("近 30 天", 30)
+        shell = QVBoxLayout(self)
+        shell.setContentsMargins(0, 0, 0, 0)
+        scroll, layout = scroll_body()
+        shell.addWidget(scroll)
+        self.period = SegmentedOptions((("近 7 天", 7), ("近 30 天", 30)))
         self.period.setAccessibleName("统计时间范围")
         self.period.currentIndexChanged.connect(lambda _: window.study_action(self.refresh))
-        summary, body = box("FocusPanel", 18, 10)
-        self.summary = label("", "Heading")
-        self.summary.setWordWrap(False)
-        body.addLayout(toolbar(self.summary, None, self.period))
+        layout.addLayout(toolbar(label("薄弱项报告", "Title"), None, self.period))
+        results, chart_body = box("Card", 18, 12)
+        chart_body.addWidget(label("各题型正确率", "Heading"))
+        self.summary = label("", "Muted")
+        chart_body.addWidget(self.summary)
+        self.chart = QGridLayout()
+        self.chart.setColumnStretch(1, 1)
+        self.chart.setHorizontalSpacing(16)
+        self.chart.setVerticalSpacing(12)
+        chart_body.addLayout(self.chart)
+        layout.addWidget(results)
+        summary, body = box("Card", 18, 10)
+        body.addWidget(label("优先复习", "Heading"))
         self.hint = label("", "Muted")
         body.addWidget(self.hint)
         self.training = button("练习薄弱题型", lambda: window.study_action(self.train), "Primary")
-        body.addLayout(toolbar(self.training, button("用 AI 制订复盘计划", lambda: window.show_assistant(
-            "请按近 7 天的薄弱题型给我一份有明确练习量的复盘计划。", self, "coach"), "Quiet"), None))
+        self.detail = button("查看统计明细", self.toggle_details, "Quiet")
+        body.addLayout(toolbar(self.detail, None, button("AI 制订计划", lambda: window.show_assistant(
+            "请按近 7 天的薄弱题型给我一份有明确练习量的复盘计划。", self, "coach")), self.training))
         layout.addWidget(summary)
         self.results = table(["题型", "正确率", "正确 / 可判分", "重复错题", "模考平均用时"])
+        self.results.setMinimumHeight(246)
+        self.results.hide()
         layout.addWidget(self.results, 1)
+        layout.addStretch(0)
 
     def refresh(self):
         report = self.window.api.request("stats/study", params={"exam": self.window.exam, "days": self.period.currentData()}) if self.window.api.client else {"rounds": 0, "sections": []}
@@ -218,13 +199,26 @@ class StudyReport(QWidget):
         rows = report["sections"]
         candidates = [row for row in rows if total(row) >= 3 and row["correct"] < total(row)]
         self.weak = min(candidates, key=lambda row: (row["correct"] / total(row), -row["repeat_wrong"])) if candidates else None
-        self.hint.setText(f"优先复盘 {self.section(self.weak['section'])}。正确率按可判分题目计算，含漏答。"
+        self.hint.setText(f"{self.section(self.weak['section'])} · 正确率 {self.weak['correct'] / total(self.weak):.1%}"
+                          f" · 重复错题 {self.weak['repeat_wrong']} 道"
                           if self.weak else "交卷后按题型汇总。至少完成 3 道同题型的可判分题，才纳入薄弱项排序。")
+        while self.chart.count():
+            self.chart.takeAt(0).widget().deleteLater()
+        for index, row in enumerate(rows):
+            rate = row["correct"] / total(row) if total(row) else None
+            self.chart.addWidget(label(self.section(row["section"])), index, 0)
+            self.chart.addWidget(progress_bar(1000, round(rate * 1000) if rate is not None else 0, row is self.weak), index, 1)
+            self.chart.addWidget(label(f"{rate:.0%}" if rate is not None else "—", "Kicker"), index, 2)
         set_rows(self.results, [(self.section(row["section"]), f"{row['correct'] / total(row):.1%}" if total(row) else "—",
                                  f"{row['correct']} / {total(row)}", row["repeat_wrong"],
                                  duration(row["timed_seconds"] / row["timed_rounds"]) if row["timed_rounds"] else "—")
                                 for row in rows])
         self.training.setEnabled(bool(self.weak))
+
+    def toggle_details(self):
+        visible = self.results.isHidden()
+        self.results.setVisible(visible)
+        self.detail.setText("收起统计明细" if visible else "查看统计明细")
 
     def section(self, section):
         return section_title({"section": section, "exam_type": self.window.exam})
@@ -259,25 +253,43 @@ class StudyReport(QWidget):
 class MockSetup(QDialog):
     def __init__(self, parent, paper, questions):
         super().__init__(parent)
-        self.setWindowTitle("设置限时模考")
-        self.setMinimumWidth(465)
+        self.setWindowTitle("模考设置")
+        self.resize(690, 560)
         outer = QVBoxLayout(self)
-        outer.addWidget(label("分区倒计时", "Title"))
-        outer.addWidget(label(paper_title(paper), "Muted"))
+        outer.setContentsMargins(26, 20, 26, 22)
+        outer.addWidget(label("模考设置", "Title"))
+        outer.addWidget(label("确认试卷及各区时限后开始。", "Muted"))
+        card, content = box("Card", 20, 10)
+        content.addWidget(label("考试配置", "Heading"))
+        content.addWidget(label(paper_title(paper)))
+        content.addWidget(divider())
+        content.addWidget(label("分区计时", "Heading"))
         form = QFormLayout()
-        outer.addLayout(form)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(7)
+        content.addLayout(form)
         defaults = {"writing": 30, "listening": 25, "cloze": 12, "matching": 12,
                     "reading1": 18, "reading2": 18, "translation": 25}
         self.controls = {}
+        self.total = label("", "Heading")
         for section in dict.fromkeys(q["section"] for q in questions):
             control = QSpinBox()
             control.setRange(1, 120)
             control.setValue(defaults.get(section, 15))
             control.setSuffix(" 分钟")
+            control.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+            control.valueChanged.connect(self.update_total)
             form.addRow(section_title(next(q for q in questions if q["section"] == section)), control)
             self.controls[section] = control
-        outer.addWidget(label("这里是可调整的练习时限。某个分区到时后会锁定，所有分区到时会自动交卷。", "Muted"))
-        outer.addLayout(toolbar(None, button("取消", self.reject), button("开始模考", self.accept, "Primary")))
+        content.addWidget(divider())
+        content.addWidget(self.total)
+        content.addWidget(label("分区到时会锁定。所有分区到时会自动交卷。", "Muted"))
+        content.addLayout(toolbar(None, button("取消", self.reject), button("开始模考", self.accept, "Primary")))
+        outer.addWidget(card, 1)
+        self.update_total()
+
+    def update_total(self, _=0):
+        self.total.setText(f"总计 {sum(self.limits().values())} 分钟")
 
     def limits(self):
         return {section: control.value() * 60 for section, control in self.controls.items()}

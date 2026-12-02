@@ -19,7 +19,8 @@ from desktop_main import Window, create_application
 from dictation import DictationDialog
 from mock_exam import MockReport
 from practice import Audio, Practice, QuestionDetail
-from runtime import CONTENT_RELEASE, Content, SourceUnavailable, archive_names, write_json
+from runtime import CONTENT_RELEASE, Content, SourceUnavailable, archive_names, read_json, write_json
+from study_plans import MockSetup
 from ui import material_for, material_text
 
 
@@ -180,6 +181,7 @@ def verify_study_plans(window, app, report, paper, questions):
     audio.player.pause()
     audio.player.setPosition(1200)
     until(app, lambda: abs(audio.player.position() - 1200) < 100)
+    assert dictation.comparison.isHidden() and dictation.grab().save(str(report / "dictation-closed.png"))
     dictation.set_a.click()
     audio.player.setPosition(2400)
     until(app, lambda: abs(audio.player.position() - 2400) < 100)
@@ -217,6 +219,14 @@ def verify_study_plans(window, app, report, paper, questions):
     assert window.grab().save(str(report / "context-card.png"))
 
     full = api.request(f"papers/{paper['paper_key']}")["questions"]
+    setup = MockSetup(window, paper, full)
+    setup.show()
+    control = next(iter(setup.controls.values()))
+    control.setValue(control.value() + 1)
+    assert str(sum(setup.limits().values())) in setup.total.text()
+    app.processEvents()
+    assert setup.grab().save(str(report / "mock-setup.png"))
+    setup.close()
     limits = dict.fromkeys((q["section"] for q in full), 60)
     options = {"paper_key": paper["paper_key"], "limits": limits}
     mock_sid = api.request("sessions/mock", "POST", data=options)["session_id"]
@@ -294,6 +304,12 @@ def main():
         assert image_path.stat().st_size == window.content.manifest["bank"][image]["bytes"]
         app.processEvents()
         assert window.grab().save(str(report / "paper-library.png"))
+        initial_key = window.papers.visible_rows[0]["paper_key"]
+        assert len(window.papers.visible_rows) == window.papers.PAGE_SIZE
+        window.papers.next_page.click()
+        assert window.papers.page == 1 and window.papers.visible_rows[0]["paper_key"] != initial_key
+        window.papers.previous_page.click()
+        assert window.papers.visible_rows[0]["paper_key"] == initial_key
         api = window.api
         paper = next(row for row in window.papers.source if window.content.audio_available(row.get("audio_path")))
         meta = api.request(f"papers/{paper['paper_key']}")
@@ -353,12 +369,25 @@ def main():
         window.go("review")
         window.review.section.setCurrentIndex(window.review.section.findData("listening"))
         assert len(window.review.rows) == 1
+        app.processEvents()
+        assert window.grab().save(str(report / "wrong-book.png"))
         window.go("report")
-        assert "76 套试卷" in window.report.summary.text()
+        assert window.report.metrics[0].text() == "76 套" and window.report.coverage.rowCount() > 0
+        app.processEvents()
+        assert window.grab().save(str(report / "bank-report.png"))
         print("Testing complete passage draws, shuffled option grading, pause/resume and unanswered navigation.")
         verify_passages(window, app, report)
         print("Testing the daily plan, audio loops and dictation, context cards, mock timings and study report.")
         mock_id, mock_limits = verify_study_plans(window, app, report, paper, questions)
+        window.go("settings")
+        assert [window.preferences.tabs.tabText(i) for i in range(4)] == ["通用", "本地资源", "备份与同步", "关于与更新"]
+        window.preferences.theme_choice.setCurrentIndex(1)
+        window.preferences.save_general()
+        assert read_json(window.settings, {})["dark"] and app.property("cetDarkTheme")
+        window.preferences.theme_choice.setCurrentIndex(0)
+        window.preferences.save_general()
+        app.processEvents()
+        assert window.grab().save(str(report / "settings.png"))
         backup = api.request("backup/export")
         saved = next(s for s in backup["sessions"] if s["mode"] == "passage" and s["shuffle_choices"] == s["timer_paused"] == 1)
         api.request("backup/import", "POST", params={"merge": "true"}, data={"data": backup})
@@ -384,7 +413,7 @@ def main():
         "annotations": True, "backup": True, "resumed_transfer": True, "fallback_on_primary_failure": True,
         "offline_zip": True, "complete_passages": True, "stable_shuffle": True, "paused_timer": True,
         "unanswered_navigation": True, "today_review": True, "ab_dictation": True, "context_cards": True,
-        "mock_exam": True, "study_report": True})
+        "mock_exam": True, "study_report": True, "reference_layouts": True, "paginated_library": True, "settings_tabs": True})
     print("Windows Qt flows passed.")
 
 

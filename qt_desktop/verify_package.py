@@ -121,7 +121,8 @@ def verify(application, output):
             wait_for(lambda: native.api.client is not None and len(native.papers.source) == 76)
             native.go("listening")
             application.processEvents()
-            assert native.papers.start.isEnabled() and native.papers.selected_meta.text()
+            assert native.papers.visible_rows and native.papers.row_actions[0].isEnabled()
+            assert native.papers.table.isColumnHidden(5)
             assert native.grab().save(str(output / "installed-listening-library.png"))
             row = next(row for row in native.papers.source if native.content.audio_path(row.get("audio_path")))
             player = Audio(native.content)
@@ -137,7 +138,7 @@ def verify(application, output):
             native.close()
             application.processEvents()
     write_json(output / "installed-check.json", {"native": "PySide6 Qt Widgets", "offline_words": True,
-        "exam_bank_inside_installer": False, "audio_inside_installer": False, "headphone_illustration": True,
+        "exam_bank_inside_installer": False, "audio_inside_installer": False, "minimal_workspace": True,
         "installed_backend_and_player": bool(fixture), "chinese_font": application.font().family(),
         "installed_ai_stream": True, "installed_study_agent": True, "installed_choice_keyboard": True,
         "installed_study_workspace": True, "compact_assistant_page": True})

@@ -1,7 +1,7 @@
 """A separate listening workspace with an A–B loop and local dictation draft."""
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer
 from PySide6.QtMultimedia import QMediaPlayer
-from PySide6.QtWidgets import QCheckBox, QDialog, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QVBoxLayout
 
 from runtime import read_json, write_json
 from ui import box, button, label, reader, toolbar
@@ -21,10 +21,12 @@ class DictationDialog(QDialog):
         self.marker_a = saved.get("a") if type(saved.get("a")) is int else None
         self.marker_b = saved.get("b") if type(saved.get("b")) is int else None
         self.setWindowTitle("精听与听写")
-        self.resize(920, 690)
+        self.resize(1070, 720)
         body = QVBoxLayout(self)
-        body.setContentsMargins(22, 17, 22, 18)
+        body.setContentsMargins(25, 19, 25, 20)
+        body.setSpacing(12)
         body.addWidget(label("精听与听写", "Title"))
+        body.addWidget(label(paper, "Muted"))
         player, tools = box("AudioShelf", 14, 8)
         tools.addWidget(audio)
         self.loop = QCheckBox("循环 A–B")
@@ -38,29 +40,26 @@ class DictationDialog(QDialog):
         self.draft.setReadOnly(False)
         self.draft.setPlaceholderText("边听边写，草稿自动保存。")
         self.draft.setPlainText(saved.get("text") or "")
-        draft_panel = QWidget()
-        draft_layout = QVBoxLayout(draft_panel)
-        draft_layout.setContentsMargins(0, 0, 0, 0)
+        draft_panel, draft_layout = box("Card", 15, 9)
         draft_layout.addWidget(label("听写草稿", "Heading"))
         draft_layout.addWidget(self.draft, 1)
+        body.addWidget(draft_panel, 1)
         self.transcript = reader()
+        self.transcript.setMinimumHeight(122)
         self.transcript.setPlainText(references)
-        self.comparison = QWidget()
-        reference_layout = QVBoxLayout(self.comparison)
-        reference_layout.setContentsMargins(0, 0, 0, 0)
-        reference_layout.addWidget(label("原文对照", "Heading"))
-        reference_layout.addWidget(self.transcript, 1)
-        self.save_word = button("选词加入单词本", self.save_selection)
-        reference_layout.addLayout(toolbar(self.save_word, None))
-        columns = QSplitter(Qt.Orientation.Horizontal)
-        columns.addWidget(draft_panel)
-        columns.addWidget(self.comparison)
+        reference_panel, reference_layout = box("Card", 12, 9)
+        self.reveal = button("展开原文", self.toggle_reference)
+        reference_layout.addLayout(toolbar(label("原文核对", "Heading"), None, self.reveal))
+        self.comparison = self.transcript
         self.comparison.hide()
-        body.addWidget(columns, 1)
+        reference_layout.addWidget(self.comparison)
+        body.addWidget(reference_panel)
+        self.save_word = button("添加选词及原句", self.save_selection)
+        self.save_word.setEnabled(False)
+        self.transcript.selectionChanged.connect(lambda: self.save_word.setEnabled(self.transcript.textCursor().hasSelection()))
         self.status = label("", "Muted")
-        self.reveal = button("展开原文核对", self.toggle_reference)
-        body.addWidget(self.status)
-        body.addLayout(toolbar(self.reveal, None, button("返回练习", self.reject)))
+        body.addLayout(toolbar(self.save_word, self.status, None, button("保存草稿", lambda: self.save(True)),
+                               button("返回练习", self.reject)))
 
         self.saver = QTimer(self)
         self.saver.setSingleShot(True)
@@ -77,11 +76,13 @@ class DictationDialog(QDialog):
     def schedule_save(self):
         self.saver.start()
 
-    def save(self):
+    def save(self, notify=False):
         try:
             drafts = read_json(self.path, {})
             drafts[self.draft_key] = {"a": self.marker_a, "b": self.marker_b, "text": self.draft.toPlainText()[:80000]}
             write_json(self.path, drafts)
+            if notify:
+                self.status.setText("草稿已保存。")
         except (OSError, ValueError):
             self.status.setText("听写草稿暂时无法保存。")
 
@@ -132,7 +133,7 @@ class DictationDialog(QDialog):
     def toggle_reference(self):
         visible = self.comparison.isHidden()
         self.comparison.setVisible(visible)
-        self.reveal.setText("收起原文" if visible else "展开原文核对")
+        self.reveal.setText("收起原文" if visible else "展开原文")
 
     def save_selection(self):
         position = self.marker_a if self.marker_a is not None else self.audio.player.position()

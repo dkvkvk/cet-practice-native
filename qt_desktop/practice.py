@@ -6,17 +6,18 @@ import time
 from datetime import datetime
 from uuid import uuid4
 
-from PySide6.QtCore import QThreadPool, QTimer, QUrl, Qt
+from PySide6.QtCore import QEvent, QSize, QThreadPool, QTimer, QUrl, Qt
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFileDialog, QHBoxLayout,
-    QInputDialog, QLabel, QListWidget, QMessageBox, QRadioButton, QScrollArea, QSlider, QSplitter,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+    QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMessageBox, QRadioButton, QScrollArea, QSlider, QSplitter,
     QTextEdit, QVBoxLayout, QWidget)
 
 from runtime import ASSETS, exam_of, paper_title, read_json, section_title
 from dictation import DictationDialog
 from mock_exam import MockClock, MockReport
-from ui import ChoiceBox, Job, block_text, box, button, choose, label, material_for, material_text, question_options, reader, toolbar
+from ui import (ChoiceBox, Job, block_text, box, button, choose, label, material_for, material_text, progress_bar,
+                question_options, reader, toolbar)
 from vocabulary import selected_sentence
 
 
@@ -307,6 +308,37 @@ class QuestionDetail(QDialog):
         self.act(apply)
 
 
+class AnswerChoice(QFrame):
+    def __init__(self, caption, value):
+        super().__init__()
+        self.setObjectName("AnswerChoice")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(9, 6, 9, 6)
+        self.radio = QRadioButton(f"{caption}.")
+        self.radio.setObjectName("OptionLetter")
+        self.radio.setAccessibleName(f"选项 {caption} {value}")
+        row.addWidget(self.radio)
+        self.text = label(str(value))
+        self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.text.installEventFilter(self)
+        self.installEventFilter(self)
+        row.addWidget(self.text, 1)
+        self.radio.toggled.connect(self.update_selection)
+
+    def eventFilter(self, target, event):
+        if (event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton
+                and self.radio.isEnabled() and (target is self or not self.text.hasSelectedText())):
+            self.radio.click()
+            return True
+        return super().eventFilter(target, event)
+
+    def update_selection(self, selected):
+        self.setProperty("chosen", selected)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+
 class Practice(QDialog):
     def __init__(self, parent, sid):
         super().__init__(parent)
@@ -330,32 +362,36 @@ class Practice(QDialog):
         self.mock_clock = MockClock(self.session["mock"]) if self.session.get("mock") else None
         self.listening = self.session.get("mode") == "redo" and all(q["section"] == "listening" for q in self.questions)
         self.image_job = None
-        self.setWindowTitle("练习工作台 · CET Practice")
+        self.setWindowTitle("答题工作台 · CET Practice")
         self.setMinimumSize(960, 620)
         self.resize(1280, 780)
         shell = QVBoxLayout(self)
-        shell.setContentsMargins(19, 14, 19, 15)
-        shell.setSpacing(10)
+        shell.setContentsMargins(23, 16, 23, 17)
+        shell.setSpacing(11)
         title = paper_title(self.paper)
         mode = "听力专项" if self.listening else {"full": "整卷练习", "passage": "篇目练习",
                                                     "mock": "限时模考"}.get(self.session["mode"], "复习练习")
         header, header_body = box("Flat", 0, 5)
-        self.title = label(title, "FocusTitle")
+        self.title = label(f"{title}  /  {mode}", "Muted")
         self.timer_control = button("", self.toggle_timer)
         self.timer_control.setToolTip("暂停或继续计时。答题和听力仍可操作。")
-        self.save_button = button("保存进度", self.manual_save, "Quiet")
-        self.submit_button = button("交卷", self.submit)
+        self.save_button = button("保存进度", self.manual_save)
+        self.submit_button = button("交卷", self.submit, "Primary")
+        self.submit_button.setMinimumWidth(96)
         title_block = QVBoxLayout()
         title_block.setSpacing(2)
-        title_block.addWidget(label(mode, "Kicker"))
+        title_block.addWidget(label("答题工作台", "Title"))
         title_block.addWidget(self.title)
-        header_row = toolbar(self.timer_control, self.save_button, self.submit_button, button("返回", self.close, "Quiet"))
+        header_row = toolbar(self.timer_control, button("返回", self.close, "Quiet"))
         header_row.insertLayout(0, title_block, 1)
         header_body.addLayout(header_row)
         self.result = label("", "Kicker")
         self.mock_report = button("模考复盘", self.show_mock_report)
         header_body.addLayout(toolbar(self.result, None, self.mock_report))
         shell.addWidget(header)
+        self.progress = progress_bar(len(self.questions))
+        self.progress.setAccessibleName("本次答题进度")
+        shell.addWidget(self.progress)
 
         self.audio = Audio(self.app.content)
         previous = self.session.get("audio_paper_key")
@@ -372,22 +408,32 @@ class Practice(QDialog):
         columns.setHandleWidth(8)
         shell.addWidget(columns, 1)
         nav, nav_body = box("Panel", 12, 8)
-        nav.setMinimumWidth(147)
+        nav.setMinimumWidth(175)
+        nav.setMaximumWidth(229)
         self.section_filter = ChoiceBox()
         self.section_filter.addItem("全部题型", "")
         for section in dict.fromkeys(q["section"] for q in self.questions):
             self.section_filter.addItem(section_title(next(q for q in self.questions if q["section"] == section)), section)
         self.navigation = QListWidget()
+        self.navigation.setObjectName("AnswerGrid")
+        self.navigation.setViewMode(QListView.ViewMode.IconMode)
+        self.navigation.setMovement(QListView.Movement.Static)
+        self.navigation.setResizeMode(QListView.ResizeMode.Adjust)
+        self.navigation.setWrapping(True)
+        self.navigation.setGridSize(QSize(44, 37))
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.navigation.setAccessibleName("题目导航")
+        self.navigation.setAccessibleName("答题卡")
         self.section_filter.currentIndexChanged.connect(lambda _: self.refresh_nav())
         self.navigation.currentRowChanged.connect(self.navigate)
-        nav_body.addWidget(label("题目导航", "Heading"))
+        nav_body.addWidget(label("答题卡", "Heading"))
         nav_body.addWidget(self.section_filter)
         nav_body.addWidget(self.navigation, 1)
         self.unanswered_control = button("定位未答题", self.goto_unanswered)
+        self.nav_progress = label("", "Muted")
+        nav_body.addWidget(self.nav_progress)
         nav_body.addWidget(self.unanswered_control)
-        columns.addWidget(nav)
+        self.star = button("收藏本题", self.favorite)
+        nav_body.addWidget(self.star)
 
         middle, middle_body = box("Panel", 13, 8)
         self.material_heading = label("阅读材料", "Heading")
@@ -411,14 +457,13 @@ class Practice(QDialog):
         self.shuffle.setToolTip("仅改变普通选择题的显示顺序，交卷后按原卷标号对照解析。")
         self.shuffle.setChecked(self.session.get("shuffle_choices", False))
         self.shuffle.toggled.connect(self.toggle_shuffle)
-        self.stem = label("")
+        self.stem = label("", "QuestionStem")
         self.stem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.verdict = label("", "Kicker")
         self.detail_button = button("解析与笔记", self.details, "Quiet")
-        self.star = button("收藏此题", self.favorite, "Quiet")
         self.ask = button("问 AI", self.ask_assistant, "Quiet")
         self.prev = button("← 上一题", lambda: self.step(-1))
-        self.next = button("下一题 →", lambda: self.step(1), "Primary")
+        self.next = button("下一题 →", lambda: self.step(1))
         answer_body.addLayout(toolbar(self.question_title, None, self.shuffle))
         choice_scroll = QScrollArea()
         choice_scroll.setObjectName("AnswerOptions")
@@ -440,14 +485,15 @@ class Practice(QDialog):
         choice_layout.addStretch(1)
         choice_scroll.setWidget(choice_content)
         answer_body.addWidget(choice_scroll, 1)
-        answer_body.addLayout(toolbar(self.detail_button, self.star, None, button("清除答案", self.clear_answer)))
-        answer_body.addLayout(toolbar(self.prev, None, self.ask, None, self.next))
+        answer_body.addLayout(toolbar(self.detail_button, self.ask, None, button("清除答案", self.clear_answer, "Quiet")))
         columns.addWidget(answer)
-        columns.setSizes([165, 525, 485])
+        columns.addWidget(nav)
+        columns.setSizes([440, 410, 195])
+        columns.setStretchFactor(0, 3)
         columns.setStretchFactor(1, 3)
-        columns.setStretchFactor(2, 3)
 
         self.status = label("进度每 5 秒自动保存。", "Muted")
+        shell.addLayout(toolbar(self.prev, self.next, None, self.save_button, self.submit_button))
         shell.addWidget(self.status)
         for key, handler in (("Ctrl+S", self.manual_save), ("Alt+Left", lambda: self.step(-1)), ("Alt+Right", lambda: self.step(1))):
             shortcut = QShortcut(QKeySequence(key), self)
@@ -480,7 +526,10 @@ class Practice(QDialog):
         self.navigation.blockSignals(True)
         self.navigation.clear()
         for index in self.visible:
-            self.navigation.addItem(self.nav_text(index))
+            item = QListWidgetItem(self.nav_text(index))
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item.setToolTip(section_title(self.questions[index]))
+            self.navigation.addItem(item)
         self.navigation.setCurrentRow(self.visible.index(self.selected))
         self.navigation.blockSignals(False)
         self.render_question()
@@ -488,8 +537,13 @@ class Practice(QDialog):
     def nav_text(self, index):
         q = self.questions[index]
         result = ((self.session.get("result") or {}).get("detail") or {}).get(q["uid"], {}).get("verdict")
-        symbol = {"correct": "✓", "wrong": "×"}.get(result, "●" if self.answers.get(q["uid"]) else "○")
-        return f"{symbol}  {q.get('q_no', '—')}   {section_title(q)}"
+        symbol = {"correct": "✓", "wrong": "×"}.get(result, "•" if self.answers.get(q["uid"]) else "")
+        return f"{q.get('q_no') or index + 1} {symbol}".strip()
+
+    def update_progress(self):
+        answered = sum(bool(self.answers.get(q["uid"])) for q in self.questions)
+        self.progress.setValue(answered)
+        self.nav_progress.setText(f"已答 {answered} / {len(self.questions)}")
 
     def navigate(self, item):
         if item < 0:
@@ -574,16 +628,8 @@ class Practice(QDialog):
         self.shuffle.setEnabled(not self.reviewing and not self.answers)
         self.unanswered_control.setEnabled(not self.reviewing and bool(self.unanswered()))
         for caption, key, value in options:
-            wrapper = QWidget()
-            wrapper.setObjectName("AnswerChoice")
-            row = QHBoxLayout(wrapper)
-            row.setContentsMargins(1, 2, 1, 2)
-            radio = QRadioButton(str(caption))
-            radio.setAccessibleName(f"选项 {caption}")
-            body = label(str(value))
-            body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            row.addWidget(radio)
-            row.addWidget(body, 1)
+            wrapper = AnswerChoice(caption, value)
+            radio = wrapper.radio
             self.group.addButton(radio)
             radio.setChecked(key == self.answers.get(uid))
             radio.setEnabled(not self.reviewing and not locked)
@@ -598,6 +644,7 @@ class Practice(QDialog):
         self.star.setEnabled(True)
         self.prev.setEnabled(self.navigation.currentRow() > 0)
         self.next.setEnabled(self.navigation.currentRow() < self.navigation.count() - 1)
+        self.update_progress()
         self.render_material()
         key = q.get("paper_key", self.paper["paper_key"])
         if q["section"] == "listening":
@@ -668,6 +715,7 @@ class Practice(QDialog):
         current_item = self.navigation.currentItem()
         if current_item:
             current_item.setText(self.nav_text(self.selected))
+        self.update_progress()
         self.shuffle.setEnabled(not self.answers)
         self.unanswered_control.setEnabled(bool(self.unanswered()))
         self.status.setText(f"已作答 {len(self.answers)} / {len(self.questions)} · 待自动保存")

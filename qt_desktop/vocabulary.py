@@ -8,11 +8,11 @@ import time
 
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtTextToSpeech import QTextToSpeech
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QProgressBar,
-                               QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
 from runtime import ASSETS, read_json, write_json
-from ui import ChoiceBox, box, button, choose, divider, label, reader, set_rows, table, toolbar
+from ui import ChoiceBox, box, button, choose, divider, label, menu_button, progress_bar, reader, set_rows, table, toolbar
 
 
 def word_contexts(*groups):
@@ -153,77 +153,82 @@ class VocabularyPage(QWidget):
         self.context_index = 0
         panel = QVBoxLayout(self)
         panel.setContentsMargins(30, 26, 30, 26)
-        panel.setSpacing(13)
+        panel.setSpacing(12)
         panel.addWidget(label("背单词", "Title"))
-        tabs = QTabWidget()
-        self.tabs = tabs
-        panel.addWidget(tabs, 1)
-
-        review, review_body = box("Flat", 0, 13)
-        review_body.setContentsMargins(0, 13, 0, 0)
+        panel.addWidget(label("先回忆单词含义，再揭晓释义。", "Muted"))
         self.mode = ChoiceBox()
         for key, name in (("due", "到期复习"), ("all", "全部词卡"), ("new", "未掌握")):
             self.mode.addItem(name, key)
         self.mode.setAccessibleName("词卡复习范围")
+        self.restart = button("开始一轮", self.start)
+        self.book_toggle = button("单词本管理", lambda: self.tabs.setCurrentIndex(1 - self.tabs.currentIndex()))
+        transfer = menu_button("导入 / 导出", (("导入词表", self.import_words), ("导出词表", self.export_words)))
+        panel.addLayout(toolbar(self.mode, self.restart, None, self.book_toggle, transfer))
+        self.tabs = QStackedWidget()
+        panel.addWidget(self.tabs, 1)
+
+        review, review_body = box("Flat", 0, 12)
         self.progress = label("", "Muted")
         self.progress.setWordWrap(False)
-        review_body.addLayout(toolbar(self.progress, None, self.mode, button("开始一轮", self.start, "Quiet")))
-        self.review_progress = QProgressBar()
-        self.review_progress.setTextVisible(False)
-        self.review_progress.setFixedHeight(6)
+        self.review_progress = progress_bar()
         self.review_progress.setAccessibleName("本轮词卡进度")
-        review_body.addWidget(self.review_progress)
+        progress = toolbar(self.progress, self.review_progress)
+        progress.setStretch(1, 1)
+        review_body.addLayout(progress)
 
-        columns = QHBoxLayout()
-        columns.setSpacing(14)
-        flash, flash_body = box("Flashcard", 20, 10)
+        center = QHBoxLayout()
+        center.setSpacing(0)
+        center.addStretch(1)
+        drill, drill_body = box("Flat", 0, 12)
+        drill.setMinimumWidth(386)
+        drill.setMaximumWidth(940)
+        center.addWidget(drill, 10)
+        center.addStretch(1)
+        flash, flash_body = box("Flashcard", 18, 6)
         flash_body.addStretch(1)
-        self.word = label("", "Display")
+        self.word = label("", "VocabularyWord")
         self.word.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.meaning = reader()
         self.meaning.setObjectName("CardMeaning")
         self.meaning.setAccessibleName("词卡释义")
-        self.meaning.setMaximumHeight(110)
+        self.meaning.setFixedHeight(78)
         options = self.meaning.document().defaultTextOption()
         options.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.meaning.document().setDefaultTextOption(options)
         flash_body.addWidget(self.word)
+        self.listen = button("朗读", self.speak)
+        flash_body.addLayout(toolbar(None, self.listen, None))
         flash_body.addWidget(self.meaning)
-        flash_body.addStretch(1)
         self.reveal = button("显示释义", self.show_meaning, "Primary")
-        self.listen = button("朗读", self.speak, "Quiet")
-        self.known = button("认识", lambda: self.rate(True), "Primary")
-        self.unknown = button("还需复习", lambda: self.rate(False))
-        self.skip = button("跳过", self.advance, "Quiet")
-        flash_body.addLayout(toolbar(self.listen, self.skip, None, self.reveal, self.unknown, self.known))
-        columns.addWidget(flash, 3)
+        self.reveal.setMinimumWidth(145)
+        flash_body.addLayout(toolbar(None, self.reveal, None))
+        flash_body.addStretch(1)
+        drill_body.addWidget(flash, 1)
 
-        context_panel, context_body = box("SidePanel", 16, 11)
-        context_panel.setMinimumWidth(207)
-        context_panel.setMaximumWidth(295)
-        context_body.addWidget(label("真题语境", "Heading"))
+        self.known = button("已掌握", lambda: self.rate(True), "Primary")
+        self.unknown = button("还需复习", lambda: self.rate(False))
+        self.skip = button("跳过", self.advance)
+        ratings = toolbar(self.unknown, self.skip, self.known)
+        for index in range(3):
+            ratings.setStretch(index, 1)
+        drill_body.addLayout(ratings)
+
         self.context = label("")
         self.context.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.empty_context = label("从真题或听写收藏单词时，例句也会出现在这里。", "Muted")
-        context_body.addWidget(self.context)
-        context_body.addWidget(self.empty_context)
+        drill_body.addWidget(self.context)
         self.source = button("查看真题来源", self.visit_context, "Quiet")
         self.next_context = button("换一条例句", self.cycle_context, "Quiet")
-        self.ask = button("让 AI 讲解", self.ask_word)
-        context_body.addWidget(self.source)
-        context_body.addWidget(self.next_context)
-        context_body.addStretch(1)
-        context_body.addWidget(self.ask)
-        columns.addWidget(context_panel, 2, Qt.AlignmentFlag.AlignTop)
-        review_body.addLayout(columns, 1)
-        tabs.addTab(review, "词卡复习")
+        self.ask = button("让 AI 讲解", self.ask_word, "Quiet")
+        drill_body.addLayout(toolbar(self.source, self.next_context, None, self.ask))
+        review_body.addLayout(center, 1)
+        self.tabs.addWidget(review)
 
         library, library_body = box("Flat", 0, 12)
         library_body.setContentsMargins(0, 13, 0, 0)
         self.search = QLineEdit(placeholderText="搜索英文或中文释义")
         self.search.setAccessibleName("搜索单词本")
         self.search.textChanged.connect(lambda _: self.refresh())
-        library_body.addLayout(toolbar(self.search, button("导入词表", self.import_words), button("导出词表", self.export_words)))
+        library_body.addWidget(self.search)
         self.list = table(["单词或短语", "中文释义", "下次复习"])
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.list.cellDoubleClicked.connect(self.load_for_edit)
@@ -233,9 +238,16 @@ class VocabularyPage(QWidget):
         self.edit_meaning = QLineEdit(placeholderText="中文释义", accessibleName="中文释义")
         library_body.addLayout(toolbar(self.edit_term, self.edit_meaning, button("保存", self.add_word, "Primary"),
                                        button("新建", self.clear_edit), button("删除选中", self.delete_word)))
-        tabs.addTab(library, "我的单词本")
-        tabs.currentChanged.connect(lambda _: self.refresh())
+        self.tabs.addWidget(library)
+        self.tabs.currentChanged.connect(self.switch_view)
         self.start()
+
+    def switch_view(self, index):
+        reviewing = index == 0
+        self.mode.setVisible(reviewing)
+        self.restart.setVisible(reviewing)
+        self.book_toggle.setText("单词本管理" if reviewing else "返回词卡")
+        self.refresh()
 
     def refresh(self):
         text = self.search.text().strip().casefold()
@@ -275,8 +287,6 @@ class VocabularyPage(QWidget):
             control.setEnabled(self.current is not None)
         self.known.setEnabled(False)
         self.unknown.setEnabled(False)
-        self.known.hide()
-        self.unknown.hide()
         self.reveal.show()
         self.context_index = 0
         self.refresh_context()
@@ -285,7 +295,6 @@ class VocabularyPage(QWidget):
         contexts = self.book.items.get(self.current, {}).get("contexts", [])
         chosen = contexts[self.context_index % len(contexts)] if contexts else None
         self.context.setVisible(chosen is not None)
-        self.empty_context.setVisible(chosen is None)
         self.source.setVisible(bool(chosen and self.open_context))
         self.next_context.setVisible(len(contexts) > 1)
         self.ask.setVisible(bool(self.current and self.assistant))
@@ -319,8 +328,6 @@ class VocabularyPage(QWidget):
             self.known.setEnabled(True)
             self.unknown.setEnabled(True)
             self.reveal.hide()
-            self.unknown.show()
-            self.known.show()
             if focus_next:
                 self.known.setFocus()
 
