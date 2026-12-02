@@ -876,9 +876,19 @@ class Window(QMainWindow):
 
     def assistant_panel(self):
         if self.assistant is None:
-            self.assistant = AssistantPanel(self.content.profile, lambda: coach_snapshot(self))
+            self.assistant = AssistantPanel(
+                self.content.profile,
+                lambda: coach_snapshot(self),
+                self.commit_agent_words,
+            )
             self.assistant_page.layout().addWidget(self.assistant)
         return self.assistant
+
+    def commit_agent_words(self, entries):
+        added = self.book.merge(entries)
+        self.words.refresh()
+        self.study_action(self.today.refresh)
+        return added
 
     def show_assistant(self, draft="", parent=None, task="general"):
         panel = self.assistant_panel()

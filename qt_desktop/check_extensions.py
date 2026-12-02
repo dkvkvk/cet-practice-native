@@ -119,75 +119,132 @@ class ModelServer(BaseHTTPRequestHandler):
         assert self.path == "/v1/chat/completions"
         assert body["model"] == "fixture-english"
         assert self.headers["Authorization"] == "Bearer test-model-key"
-        prompt = body["messages"][-1]["content"]
-        if "按优先级" in body["messages"][0]["content"]:
-            self.coach(body)
-            return
+        last = body["messages"][-1]
+        prompt = last.get("content", "")
+        if "按优先级" in body["messages"][0]["content"] or "add_word_to_book" in {
+            t["function"]["name"] for t in body.get("tools", [])
+        }:
+            if prompt not in ("Explain the sentence.", "Please recheck."):
+                self.coach(body)
+                return
         if prompt == "你好":
-            assert body["stream"] is False
+            assert not body.get("stream")
             self.send_json("OK")
             return
-        if prompt == "Please recheck." and not body["stream"]:
+        if prompt == "Please recheck." and not body.get("stream"):
             self.send_json("The request completed without streaming.")
             return
-        assert body["stream"] is True and len(body["messages"]) == 2
+        assert body.get("stream") is True and len(body["messages"]) == 2
         assert "两到三条" in body["messages"][0]["content"]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
-            self.event({"choices": [{"delta": {"role": "assistant", "reasoning_content": "internal text"}}]})
+            self.event({"delta": {"role": "assistant", "reasoning_content": "internal text"}})
             if prompt == "Explain the sentence.":
-                self.event({"choices": [{"delta": {"content": "The sentence "}}]})
+                self.event({"delta": {"content": "The sentence "}})
                 self.server.continue_reply.wait(12)
-                self.event({"choices": [{"delta": {"content": "describes a time."}, "finish_reason": "stop"}]})
+                self.event({"delta": {"content": "describes a time."}, "finish_reason": None})
+                self.event({"delta": {}, "finish_reason": "stop"})
             else:
                 assert prompt == "Please recheck."
-                self.event({"choices": [{"delta": {"content": "Partial reply"}}]})
+                self.event({"delta": {"content": "Partial reply"}})
                 self.server.end_cancellation.wait(12)
-                self.event({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+                self.event({"delta": {}, "finish_reason": "stop"})
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            self.wfile.flush()
         except (ConnectionResetError, BrokenPipeError):
             pass
 
-    def event(self, item):
-        self.wfile.write(b"data: " + json.dumps(item).encode("utf-8") + b"\r\n\r\n")
+    def event(self, choice):
+        payload = {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "created": 1700000000,
+            "model": "fixture-english",
+            "choices": [{"index": 0, **choice}],
+        }
+        self.wfile.write(b"data: " + json.dumps(payload).encode("utf-8") + b"\r\n\r\n")
         self.wfile.flush()
 
-    def send_json(self, message):
-        reply = {"content": message} if isinstance(message, str) else message
-        response = json.dumps({"choices": [{"message": reply}]}).encode()
+    def send_json(self, message, finish="stop"):
+        reply = {"role": "assistant", "content": message} if isinstance(message, str) else {"role": "assistant", **message}
+        response = json.dumps({
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 1700000000,
+            "model": "fixture-english",
+            "choices": [{"index": 0, "message": reply, "finish_reason": finish}],
+        }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(response)))
         self.end_headers()
         self.wfile.write(response)
 
-    def coach(self, body):
-        messages = body["messages"]
-        prompt = messages[-1]["content"]
-        if prompt == "只给通用复习建议。":
-            assert "tools" not in body and len(messages) == 2
-            self.send_json("可以先做两道阅读，再复习词卡。")
-        elif body.get("tool_choice") == "none":
-            assert body["stream"] and len(messages) == 4
-            assert messages[-2]["tool_calls"][0]["id"] == messages[-1]["tool_call_id"] == "call_review"
-            assert messages[-1]["role"] == "tool" and json.loads(prompt)["天数"] == 7
-            assert json.loads(prompt)["交卷次数"] == 1
+    def send_sse_text(self, text):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.event({"delta": {"role": "assistant", "content": text}, "finish_reason": None})
+        self.event({"delta": {}, "finish_reason": "stop"})
+        self.wfile.write(b"data: [DONE]\r\n\r\n")
+        self.wfile.flush()
+
+    def send_tool_call(self, name, args, stream):
+        if stream:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            self.event({"choices": [{"delta": {"content": "你近 7 天交卷 1 次。今天先做一组听力，再记录易错点。"}, "finish_reason": "stop"}]})
+            self.event({
+                "delta": {"role": "assistant", "tool_calls": [
+                    {"index": 0, "id": "call_review", "type": "function",
+                     "function": {"name": name, "arguments": json.dumps(args)}}
+                ]},
+                "finish_reason": None,
+            })
+            self.event({"delta": {}, "finish_reason": "tool_calls"})
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            self.wfile.flush()
+        else:
+            self.send_json({"content": None, "tool_calls": [
+                {"id": "call_review", "type": "function",
+                 "function": {"name": name, "arguments": json.dumps(args)}}
+            ]}, finish="tool_calls")
+
+    def coach(self, body):
+        messages = body["messages"]
+        last = messages[-1]
+        prompt = last.get("content", "")
+        stream = bool(body.get("stream"))
+        if prompt == "只给通用复习建议。":
+            assert "tools" not in body and len(messages) == 2
+            self.send_json("可以先做两道阅读，再复习词卡。")
+        elif last.get("role") == "tool":
+            assert last["tool_call_id"] == "call_review"
+            payload = json.loads(prompt)
+            if payload.get("status") == "added":
+                assert payload["term"] == "persevere"
+                self.send_sse_text("已将 persevere 加入你的单词本。")
+            else:
+                assert payload["天数"] == 7 and payload["交卷次数"] == 1
+                self.send_sse_text("你近 7 天交卷 1 次。今天先做一组听力，再记录易错点。")
         elif "tools" in body:
-            assert not body["stream"] and len(messages) == 2
-            assert {tool["function"]["name"] for tool in body["tools"]} == {"word_stats", "review_stats"}
+            tool_names = {tool["function"]["name"] for tool in body["tools"]}
             if prompt == "兼容不支持工具的服务。":
                 self.send_error(400)
                 return
-            name = "read_file" if prompt == "测试未授权工具。" else "review_stats"
-            self.send_json({"content": None, "tool_calls": [
-                {"id": "call_review", "type": "function", "function": {"name": name, "arguments": "{}"}}]})
+            if prompt == "帮我把 persevere 加入单词本":
+                assert "add_word_to_book" in tool_names
+                self.send_tool_call("add_word_to_book", {"term": "persevere", "meaning": "坚持不懈"}, stream)
+                return
+            assert {"get_word_stats", "get_study_stats"}.issubset(tool_names)
+            if prompt == "测试未授权工具。":
+                self.send_tool_call("read_file", {}, stream)
+            else:
+                self.send_tool_call("get_study_stats", {"days": 7}, stream)
         else:
-            assert messages[-2]["content"] == "兼容不支持工具的服务。"
+            assert "兼容不支持工具的服务。" in prompt
             assert "词卡总数" in prompt and "交卷次数" in prompt
             self.send_json("已结合本机汇总安排复习。")
 
@@ -263,6 +320,14 @@ def verify_assistant(window, app, report):
         coach.send()
         until(app, lambda: coach.job is None)
         assert "无法读取" in coach.status.text() and not coach.sources.isVisible()
+        coach.use_records.setChecked(False)
+        coach.allow_write.setChecked(True)
+        coach.prompt.setPlainText("帮我把 persevere 加入单词本")
+        coach.send()
+        until(app, lambda: coach.job is None)
+        assert "persevere" in window.book.items and "加入单词本" in coach.sources.text()
+        coach.allow_write.setChecked(False)
+        coach.use_records.setChecked(True)
         coach.prompt.setPlainText("兼容不支持工具的服务。")
         write_json(coach.config, {**config, "stream": False})
         coach.send()

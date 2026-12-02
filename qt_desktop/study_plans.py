@@ -24,17 +24,60 @@ def ranked_errors(window, section=None):
 
 def coach_snapshot(window):
     now = time.time()
-    words = window.book.items.values()
-    facts = {"word_stats": {"词卡总数": len(words), "当前到期": sum(word["due"] <= now for word in words)}}
+    words = list(window.book.items.values())
+    due_list = sorted((w for w in words if w["due"] <= now), key=lambda w: w["due"])
+    facts = {
+        "exam": EXAMS[window.exam],
+        "word_stats": {
+            "词卡总数": len(words),
+            "当前到期": len(due_list),
+            "已掌握": sum(1 for w in words if w.get("stage", 0) >= 3),
+            "学习中": sum(1 for w in words if 0 < w.get("stage", 0) < 3),
+        },
+        "due_words": [
+            {
+                "term": w["term"],
+                "meaning": w.get("meaning", ""),
+                "stage": w.get("stage", 0),
+                "sentence": (w.get("contexts") or [{}])[0].get("sentence", ""),
+            }
+            for w in due_list[:20]
+        ],
+        "vocabulary": [
+            {"term": w["term"], "meaning": w.get("meaning", ""), "stage": w.get("stage", 0)}
+            for w in sorted(words, key=lambda item: item["term"].casefold())[:400]
+        ],
+    }
     if window.api.client:
-        summary = window.api.request("stats/study", params={"exam": window.exam, "days": 7})
-        facts["review_stats"] = {
-            "考试": EXAMS[window.exam], "天数": 7, "交卷次数": summary["rounds"],
-            "待复盘错题总数（不限日期）": len(ranked_errors(window)),
-            "题型": [{"名称": section_title({"section": row["section"], "exam_type": window.exam}),
-                     "正确": row["correct"], "可判分": row["correct"] + row["wrong"] + row["unanswered"],
-                     "重复错题": row["repeat_wrong"]} for row in summary["sections"]],
-        }
+        wrong_rows = ranked_errors(window)
+        for days, field in ((7, "review_stats"), (30, "review_stats_30d")):
+            summary = window.api.request("stats/study", params={"exam": window.exam, "days": days})
+            facts[field] = {
+                "考试": EXAMS[window.exam],
+                "天数": days,
+                "交卷次数": summary["rounds"],
+                "待复盘错题总数（不限日期）": len(wrong_rows),
+                "题型": [
+                    {
+                        "名称": section_title({"section": row["section"], "exam_type": window.exam}),
+                        "正确": row["correct"],
+                        "可判分": row["correct"] + row["wrong"] + row["unanswered"],
+                        "重复错题": row["repeat_wrong"],
+                    }
+                    for row in summary["sections"]
+                ],
+            }
+        facts["wrong_questions"] = [
+            {
+                "section": row.get("section", ""),
+                "section_name": section_title(row),
+                "paper": paper_title(row),
+                "q_no": row.get("q_no"),
+                "wrong_count": row.get("wrong_count", 1),
+                "stem": (row.get("preview") or row.get("stem") or "").replace("\n", " ")[:180],
+            }
+            for row in wrong_rows[:30]
+        ]
     return facts
 
 

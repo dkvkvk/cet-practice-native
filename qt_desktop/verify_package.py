@@ -18,27 +18,55 @@ def verify_ai_transport():
         def do_POST(self):
             assert self.path == "/v1/chat/completions"
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if body.get("tools") and not body["stream"]:
-                tool = body["tools"][0]["function"]["name"]
-                assert tool == "word_stats" and len(body["messages"]) == 2
-                message = {"content": None, "tool_calls": [{"id": "ready", "type": "function",
-                            "function": {"name": tool, "arguments": "{}"}}]}
-                data = json.dumps({"choices": [{"message": message}]}).encode()
+            model = body.get("model", "test-model")
+            last = body["messages"][-1]
+            if body.get("tools") and last.get("role") != "tool":
+                tools = {tool["function"]["name"] for tool in body["tools"]}
+                assert "get_word_stats" in tools
+                if body.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    chunks = [
+                        {"id": "c1", "object": "chat.completion.chunk", "created": 1700000000, "model": model,
+                         "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [
+                             {"index": 0, "id": "ready", "type": "function",
+                              "function": {"name": "get_word_stats", "arguments": "{}"}}
+                         ]}, "finish_reason": None}]},
+                        {"id": "c1", "object": "chat.completion.chunk", "created": 1700000000, "model": model,
+                         "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                    ]
+                    for item in chunks:
+                        self.wfile.write(b"data: " + json.dumps(item).encode() + b"\r\n\r\n")
+                    self.wfile.write(b"data: [DONE]\r\n\r\n")
+                    self.wfile.flush()
+                    return
+                message = {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "ready", "type": "function", "function": {"name": "get_word_stats", "arguments": "{}"}}
+                ]}
+                data = json.dumps({"id": "c1", "object": "chat.completion", "created": 1700000000, "model": model,
+                                   "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            if body.get("tools"):
-                assert body["tool_choice"] == "none" and body["messages"][-1]["tool_call_id"] == "ready"
-                assert json.loads(body["messages"][-1]["content"])["due"] == 3
-            text = b'data: {"choices":[{"delta":{"content":"AI ready"},"finish_reason":"stop"}]}\r\n\r\n'
+            if last.get("role") == "tool":
+                assert last["tool_call_id"] == "ready"
+                assert json.loads(last["content"])["当前到期"] == 3
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(text)))
             self.end_headers()
-            self.wfile.write(text)
+            for chunk in (
+                {"id": "c2", "object": "chat.completion.chunk", "created": 1700000000, "model": model,
+                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": "AI ready"}, "finish_reason": None}]},
+                {"id": "c2", "object": "chat.completion.chunk", "created": 1700000000, "model": model,
+                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            ):
+                self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\r\n\r\n")
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            self.wfile.flush()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -47,7 +75,7 @@ def verify_ai_transport():
     try:
         base = f"http://127.0.0.1:{server.server_port}/v1"
         messages = [{"role": "user", "content": "Test chat"}]
-        for task, tools in (("general", None), ("coach", {"word_stats": {"due": 3}})):
+        for task, tools in (("general", None), ("coach", {"word_stats": {"词卡总数": 10, "当前到期": 3}})):
             chunks.clear()
             result = ask_model(base, "test-model", "", messages, threading.Event(), task=task,
                                study_tools=tools, emit=chunks.append)

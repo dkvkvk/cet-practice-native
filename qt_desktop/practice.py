@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
 from runtime import ASSETS, exam_of, paper_title, read_json, section_title
 from dictation import DictationDialog
 from mock_exam import MockClock, MockReport
-from ui import (ChoiceBox, Job, block_text, box, button, choose, label, material_for, material_text, progress_bar,
-                question_options, reader, set_reading_document, theme_colors, toolbar)
+from ui import (ChoiceBox, Job, block_text, box, button, choose, join_pdf_lines, label, material_for, material_text,
+                progress_bar, question_options, reader, set_reading_document, theme_colors, toolbar)
 from vocabulary import selected_sentence
 
 
@@ -482,10 +482,11 @@ class Practice(QDialog):
         self.options_body = QVBoxLayout()
         choice_layout.addLayout(self.options_body)
         self.draft = QTextEdit(placeholderText="在这里写下草稿。")
-        self.draft.setMinimumHeight(175)
+        self.draft.setMinimumHeight(260)
         self.draft.textChanged.connect(self.update_draft)
         choice_layout.addWidget(self.draft)
         choice_layout.addStretch(1)
+        self.choice_layout = choice_layout
         choice_scroll.setWidget(choice_content)
         answer_body.addWidget(choice_scroll, 1)
         answer_body.addLayout(toolbar(self.detail_button, self.ask, None, button("清除答案", self.clear_answer, "Quiet")))
@@ -607,9 +608,21 @@ class Practice(QDialog):
             self.mock_clock.enter(q["section"])
         locked = self.is_locked(q)
         testing = self.mock_clock is not None and not self.reviewing
+        subjective = q.get("qtype") in {"essay", "translation"}
         self.question_title.setText(f"{section_title(q)} · 第 {q.get('q_no', '—')} 题")
-        self.stem.setText(q.get("stem") or q.get("preview") or
-                          ("请听录音并选择答案。" if q["section"] == "listening" else "请根据左侧材料作答。"))
+        if subjective:
+            self.stem.setText(
+                "请根据左侧中文材料完成英文翻译，草稿会自动保存。"
+                if q.get("qtype") == "translation"
+                else "请根据左侧写作要求完成作文，草稿会自动保存。"
+            )
+        else:
+            raw_stem = (
+                q.get("stem")
+                or q.get("preview")
+                or ("请听录音并选择答案。" if q["section"] == "listening" else "请根据左侧材料作答。")
+            )
+            self.stem.setText(join_pdf_lines(raw_stem))
         self.verdict.setText("")
         if self.reviewing:
             info = ((self.session.get("result") or {}).get("detail") or {}).get(uid, {})
@@ -620,8 +633,9 @@ class Practice(QDialog):
         self.draft.setPlainText(self.answers.get(uid) or "")
         self.draft.setReadOnly(self.reviewing or locked)
         self.draft.blockSignals(False)
-        subjective = q.get("qtype") in {"essay", "translation"}
         self.draft.setVisible(subjective)
+        self.choice_layout.setStretch(3, 1 if subjective else 0)
+        self.choice_layout.setStretch(4, 0 if subjective else 1)
         clear(self.options_body)
         if getattr(self, "group", None) is not None:
             self.group.deleteLater()

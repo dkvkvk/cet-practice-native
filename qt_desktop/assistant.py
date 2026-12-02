@@ -48,6 +48,8 @@ def protect(value, decrypt=False):
 class ReplySignals(QObject):
     fragment = Signal(str)
     source = Signal(str)
+    tool = Signal(object)
+    words = Signal(object)
 
 
 class ModelSettings(QDialog):
@@ -153,9 +155,10 @@ class ModelSettings(QDialog):
 
 
 class AssistantPanel(QWidget):
-    def __init__(self, profile, snapshot_provider=None):
+    def __init__(self, profile, snapshot_provider=None, on_words_added=None):
         super().__init__()
         self.snapshot_provider = snapshot_provider
+        self.on_words_added = on_words_added
         self.snapshot = None
         self.config = profile / "assistant-config.json"
         self.history = profile / "assistant-chat.json"
@@ -164,6 +167,8 @@ class AssistantPanel(QWidget):
         self.last_reply = ""
         self._turns = []
         self._live_text = None
+        self._live_tools = []
+        self._committed_words = []
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(60)
@@ -172,7 +177,7 @@ class AssistantPanel(QWidget):
         layout.setContentsMargins(28, 22, 28, 18)
         layout.setSpacing(10)
         layout.addWidget(label("AI 学习助手", "Title"))
-        layout.addWidget(label("选择辅导方式，围绕当前学习内容提问。", "Muted"))
+        layout.addWidget(label("选择辅导方式，Agent 可按需查询你的学习数据或添加重点词卡。", "Muted"))
         self.task = ChoiceBox()
         self.task.setAccessibleName("辅导方式")
         for key, (name, _) in TASKS.items():
@@ -187,8 +192,9 @@ class AssistantPanel(QWidget):
         self.copy_reply = button("复制回复", self.copy_latest, "Quiet")
         self.context = QCheckBox("带上近期对话")
         self.context.setChecked(True)
-        self.use_records = QCheckBox("允许使用本机学习汇总")
+        self.use_records = QCheckBox("读取学习数据")
         self.preview_records = button("预览汇总", self.show_snapshot, "Quiet")
+        self.allow_write = QCheckBox("允许添加词卡")
         self.use_records.toggled.connect(self.load_snapshot)
         self.task.currentIndexChanged.connect(self.update_coach_controls)
         self.sources = label("", "Kicker")
@@ -201,7 +207,7 @@ class AssistantPanel(QWidget):
         layout.addWidget(self.chat, 1)
         layout.addWidget(self.sources)
         self.records_area, records = box("Flat", 0, 0)
-        records.addLayout(toolbar(self.use_records, self.preview_records))
+        records.addLayout(toolbar(self.use_records, self.preview_records, self.allow_write))
         layout.addLayout(toolbar(self.context, self.records_area, None, self.copy_reply, self.reset))
         self.prompt = QPlainTextEdit()
         self.prompt.setObjectName("ChatPrompt")
@@ -241,6 +247,7 @@ class AssistantPanel(QWidget):
         self.task.setCurrentIndex(self.task.findData(task))
         self.context.setChecked(False)
         self.use_records.setChecked(False)
+        self.allow_write.setChecked(False)
         self.sources.hide()
         self.prompt.setPlainText(draft)
         self.prompt.setFocus()
@@ -256,7 +263,7 @@ class AssistantPanel(QWidget):
         if not self._turns and self._live_text is None:
             self.chat.clear()
             return
-        streaming = ("AI 学习助手", self._live_text) if self._live_text is not None else None
+        streaming = ("AI 学习助手", self._live_text, list(self._live_tools)) if self._live_text is not None else None
         self.chat.setHtml(render_chat_document(self._turns, colors, streaming=streaming))
         if scroll_bottom or (not keep_scroll and at_bottom):
             scrollbar.setValue(scrollbar.maximum())
@@ -275,11 +282,13 @@ class AssistantPanel(QWidget):
         self.model.setToolTip(model or "")
         self.chat.setPlaceholderText("输入一个问题开始学习。" if model else "先配置模型，再发送你的问题。")
         self._live_text = None
+        self._live_tools = []
         self._turns = [
             {
                 "role": item["role"],
                 "title": "我" if item["role"] == "user" else "AI 学习助手",
                 "content": item["content"],
+                "tools": item.get("tools") or [],
             }
             for item in self.messages
         ]
@@ -296,6 +305,7 @@ class AssistantPanel(QWidget):
             self._render_chat(scroll_bottom=True)
         else:
             self._live_text = ""
+            self._live_tools = []
             self._render_chat(scroll_bottom=True)
         return None
 
@@ -303,12 +313,12 @@ class AssistantPanel(QWidget):
         self._render_chat(keep_scroll=True)
 
     def update_coach_controls(self):
-        in_coach = self.task_key() == "coach"
-        is_coach = in_coach and self.snapshot_provider is not None
-        if in_coach:
+        if self.task_key() == "coach":
             self.context.setChecked(False)
-        self.records_area.setVisible(is_coach)
-        if not is_coach:
+        has_provider = self.snapshot_provider is not None
+        self.records_area.setVisible(has_provider)
+        self.allow_write.setVisible(self.on_words_added is not None or has_provider)
+        if not has_provider:
             self.use_records.setChecked(False)
             self.sources.hide()
 
@@ -392,24 +402,66 @@ class AssistantPanel(QWidget):
         entry = {"role": "user", "content": user_text}
         outbound = [*self.messages[-8:], entry] if self.context.isChecked() else [entry]
         task = self.task_key()
-        snapshot = self.snapshot if task == "coach" and self.use_records.isChecked() else None
+        snapshot = self.snapshot if self.use_records.isChecked() else None
+        allow_write = self.allow_write.isChecked()
         progress = ReplySignals()
         self.refresh()
         self.add_turn(f"我 · {TASKS[task][0]}", user_text, user=True)
         self.add_turn("AI 学习助手")
         self.sources.hide()
-        self.status.setText("正在判断需要哪些学习数据…" if snapshot else "正在等待模型回复…")
+        self._committed_words = []
+        self.status.setText("正在准备学习工具并连接模型…" if (snapshot or allow_write) else "正在等待模型回复…")
         seen = []
-        job = self.job = Job(lambda _, stop: ask_model(settings["base"], settings["model"], key, outbound, stop,
-                                                       task=task, stream=settings.get("stream", True), emit=progress.fragment.emit,
-                                                       study_tools=snapshot, report=progress.source.emit))
+        job = self.job = Job(
+            lambda _, stop: ask_model(
+                settings["base"],
+                settings["model"],
+                key,
+                outbound,
+                stop,
+                task=task,
+                stream=settings.get("stream", True),
+                emit=progress.fragment.emit,
+                study_tools=snapshot,
+                report=progress.source.emit,
+                allow_write=allow_write,
+                on_tool=progress.tool.emit,
+                on_words=progress.words.emit,
+            )
+        )
         self.set_busy(True)
 
         def show_source(names):
             if self.job is job and not job.stop.is_set():
                 self.sources.setText(f"本次使用 · {names}")
                 self.sources.show()
-                self.status.setText("已准备学习汇总，正在生成复习安排…")
+
+        def handle_tool(event):
+            if self.job is not job or job.stop.is_set():
+                return
+            stage = event.get("stage")
+            tool_name = event.get("tool", "")
+            tool_label = event.get("label", tool_name)
+            detail = event.get("detail", "")
+            if stage == "call":
+                self._live_tools.append(
+                    {"tool": tool_name, "label": tool_label, "status": "running", "detail": detail}
+                )
+                self.status.setText(f"正在调用工具：{tool_label}…")
+                names = "、".join(dict.fromkeys(item["label"] for item in self._live_tools))
+                self.sources.setText(f"本次使用 · {names}")
+                self.sources.show()
+            elif stage == "result":
+                for item in reversed(self._live_tools):
+                    if item["tool"] == tool_name and item["status"] == "running":
+                        item["status"] = "done"
+                        break
+                self.status.setText("工具结果已返回，正在生成回复…")
+            self._render_chat()
+
+        def capture_words(entries):
+            if self.job is job and not job.stop.is_set() and entries:
+                self._committed_words = list(entries)
 
         def append(text):
             if self.job is not job or job.stop.is_set():
@@ -428,10 +480,30 @@ class AssistantPanel(QWidget):
             if job.stop.is_set():
                 failed("已停止生成。")
                 return
-            self.messages = (self.messages + [entry, {"role": "assistant", "content": reply}])[-60:]
+            added_count = 0
+            if self._committed_words and self.on_words_added:
+                try:
+                    added_count = int(self.on_words_added(self._committed_words) or 0)
+                except (OSError, RuntimeError, ValueError):
+                    added_count = 0
+            tools_saved = [
+                {"tool": t["tool"], "label": t["label"], "status": "done", "detail": t["detail"]}
+                for t in self._live_tools
+            ]
+            assistant_entry = {"role": "assistant", "content": reply}
+            if tools_saved:
+                assistant_entry["tools"] = tools_saved
+            self.messages = (self.messages + [entry, assistant_entry])[-60:]
             try:
                 write_json(self.history, self.messages)
-                self.status.setText("已收到回复")
+                if self._committed_words:
+                    self.status.setText(
+                        f"已收到回复 · 已加入 {added_count} 张新词卡"
+                        if added_count
+                        else "已收到回复 · 词卡已更新"
+                    )
+                else:
+                    self.status.setText("已收到回复")
             except OSError:
                 self.status.setText("已收到回复，本机对话保存失败。")
             self.prompt.clear()
@@ -452,12 +524,14 @@ class AssistantPanel(QWidget):
 
         progress.fragment.connect(append, Qt.ConnectionType.QueuedConnection)
         progress.source.connect(show_source, Qt.ConnectionType.QueuedConnection)
+        progress.tool.connect(handle_tool, Qt.ConnectionType.QueuedConnection)
+        progress.words.connect(capture_words, Qt.ConnectionType.QueuedConnection)
         job.signals.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
         job.signals.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(job)
 
     def set_busy(self, busy):
-        for control in (self.submit, self.settings, self.task, self.context, self.use_records):
+        for control in (self.submit, self.settings, self.task, self.context, self.use_records, self.allow_write):
             control.setEnabled(not busy)
         self.reset.setEnabled(bool(self.messages) and not busy)
         self.preview_records.setEnabled(not busy and bool(self.snapshot))

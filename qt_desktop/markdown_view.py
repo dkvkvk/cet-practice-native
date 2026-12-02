@@ -232,26 +232,59 @@ def _format_user_text(text: str, colors: dict) -> str:
     return f"<div style=\"line-height:1.6; color:{colors['ink']}; font-size:14px;\">{escaped}</div>"
 
 
+def _render_tool_trace(tools: list[dict], colors: dict) -> str:
+    if not tools:
+        return ""
+    rows: list[str] = []
+    for entry in tools:
+        label = html.escape(str(entry.get("label") or entry.get("tool") or ""))
+        detail = html.escape(str(entry.get("detail") or ""))
+        running = entry.get("status") == "running"
+        badge_color = colors["accent"] if running else colors["success"]
+        glyph = "●" if running else "✓"
+        suffix = "…" if running else ""
+        detail_html = f" <span style=\"color:{colors['mute']};\">({detail})</span>" if detail else ""
+        rows.append(
+            f"<div style=\"margin:1px 0;\">"
+            f"<span style=\"color:{badge_color}; font-weight:700;\">{glyph}</span> "
+            f"<span style=\"color:{colors['ink_soft']};\">{label}{suffix}</span>{detail_html}</div>"
+        )
+    return (
+        f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
+        f"style=\"margin:2px 0 8px 0; background-color:{colors['sheet']}; border:1px solid {colors['border']};\">"
+        f"<tr><td style=\"padding:6px 10px; font-size:12px; line-height:1.5;\">"
+        f"{''.join(rows)}</td></tr></table>"
+    )
+
+
 def render_chat_document(
     messages: list[dict],
     colors: dict,
-    streaming: tuple[str, str] | None = None,
+    streaming: tuple | None = None,
 ) -> str:
     """Render full chat transcript HTML with user and assistant bubbles."""
-    turns: list[tuple[str, str, bool]] = []
+    turns: list[tuple[str, str, bool, list[dict]]] = []
     for item in messages:
         is_user = item.get("role") == "user"
         title = item.get("title") or ("我" if is_user else "AI 学习助手")
-        turns.append((title, item.get("content", ""), is_user))
+        tools = [] if is_user else (item.get("tools") or [])
+        turns.append((title, item.get("content", ""), is_user, tools))
     if streaming is not None:
-        turns.append(("AI 学习助手", streaming[1] if isinstance(streaming, tuple) else str(streaming), False))
+        if isinstance(streaming, tuple):
+            s_title = streaming[0]
+            s_text = streaming[1]
+            s_tools = streaming[2] if len(streaming) > 2 else []
+        else:
+            s_title, s_text, s_tools = "AI 学习助手", str(streaming), []
+        turns.append((s_title, s_text, False, s_tools))
 
     blocks: list[str] = []
-    for title, content, is_user in turns:
+    for title, content, is_user, tools in turns:
         align = "right" if is_user else "left"
         width = "74%" if is_user else "90%"
         bg = colors["selected"] if is_user else colors["faint"]
         border = colors["selected_border"] if is_user else colors["border"]
+        tool_html = "" if is_user else _render_tool_trace(tools, colors)
         body_html = _format_user_text(content, colors) if is_user else render_markdown_html(content, colors)
         if not body_html:
             body_html = f"<span style=\"color:{colors['mute']};\">…</span>"
@@ -263,7 +296,7 @@ def render_chat_document(
             f"<tr><td style=\"padding:11px 15px;\">"
             f"<div style=\"font-size:12px; font-weight:700; color:{colors['accent']}; margin-bottom:5px;\">"
             f"{html.escape(title)}</div>"
-            f"{body_html}"
+            f"{tool_html}{body_html}"
             f"</td></tr></table>"
             f"</td></tr></table>"
         )

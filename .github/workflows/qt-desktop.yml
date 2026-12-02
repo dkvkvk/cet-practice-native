@@ -69,7 +69,10 @@ jobs:
             '--noconfirm','--onedir','--windowed','--name','CETPractice','--icon',"$assets/app.ico",
             '--distpath',$bundle,'--workpath',"$env:RUNNER_TEMP/work",'--specpath',"$env:RUNNER_TEMP/spec",
             '--paths','backend','--paths','qt_desktop','--copy-metadata','fastapi','--copy-metadata','opentelemetry-api',
+            '--copy-metadata','pydantic-ai-slim','--copy-metadata','pydantic-graph','--copy-metadata','openai','--copy-metadata','genai-prices','--copy-metadata','griffe',
+            '--collect-data','genai_prices',
             '--hidden-import','anyio._backends._asyncio',
+            '--hidden-import','pydantic_ai.models.openai','--hidden-import','pydantic_ai.providers.openai',
             '--exclude-module','PySide6.QtWebEngineCore','--exclude-module','PySide6.QtWebEngineWidgets',
             '--exclude-module','PySide6.QtWebEngineQuick','--exclude-module','PySide6.QtWebChannel'
           )
