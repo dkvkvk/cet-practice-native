@@ -268,7 +268,14 @@ async def _execute_agent(
     output = ""
     if agent_run.result is not None and isinstance(agent_run.result.output, str):
         output = agent_run.result.output
-    text = ("".join(fragments) if fragments else output).strip()[:MAX_REPLY]
+    streamed = "".join(fragments).strip()
+    out_clean = output.strip()
+    if not streamed:
+        text = out_clean[:MAX_REPLY]
+    elif out_clean and len(streamed) < MAX_REPLY and out_clean not in streamed:
+        text = f"{streamed}\n\n{out_clean}"[:MAX_REPLY]
+    else:
+        text = streamed[:MAX_REPLY]
     if not text:
         raise RuntimeError("模型没有返回可显示的文字。")
     return text

@@ -52,6 +52,14 @@ async def interruptible(request, stop):
             task.exception()
 
 
+def _clip_history_entry(content, limit):
+    if len(content) <= limit:
+        return content
+    note = "\n…（前文过长已节选）"
+    keep = max(0, limit - len(note))
+    return content[:keep].rstrip() + note
+
+
 def ask_model(
     base,
     model,
@@ -85,14 +93,19 @@ def ask_model(
         )
     )
     history = []
-    budget = 20000
+    budget = 48000
     newest = messages[-1:]
-    for entry in reversed(messages[-9:-1]):
-        remaining = budget - len(entry["content"])
-        if remaining < 0:
+    for entry in reversed(messages[-13:-1]):
+        content = entry["content"]
+        if len(content) <= budget:
+            budget -= len(content)
+            history.append(entry)
+        elif budget >= 800:
+            history.append({**entry, "content": _clip_history_entry(content, budget)})
+            budget = 0
             break
-        budget = remaining
-        history.append(entry)
+        else:
+            break
     if history and history[-1]["role"] == "assistant":
         history.pop()
     outbound = [*reversed(history), *newest]

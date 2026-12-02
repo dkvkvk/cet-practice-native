@@ -39,6 +39,7 @@
       page: "today",
       preset: "oxford",
       dark: false,
+      onboardingVersion: 0,
       fonts: { ui: "", display: "", reading: "", mono: "" },
       activePaperKey: "cet6-2025-12-sample",
       snapshot: {
@@ -71,6 +72,7 @@
     };
   }
 
+  let hadStoredState = false;
   let state = loadState();
   let starterVocab = [];
   let vocabIndex = 0;
@@ -82,6 +84,7 @@
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return base;
+      hadStoredState = true;
       const parsed = JSON.parse(raw);
       return {
         ...base,
@@ -243,6 +246,38 @@
     });
     document.getElementById("sidebar").classList.remove("open");
     renderPage();
+  }
+
+  function setExam(exam) {
+    state.exam = exam;
+    const examSelect = document.getElementById("exam-select");
+    if (examSelect && examSelect.value !== exam) examSelect.value = exam;
+    const candidate = allPapersForExam()[0];
+    if (candidate) state.activePaperKey = candidate.paper_key;
+    saveState();
+    renderPage();
+  }
+
+  function guideContext() {
+    return {
+      getExam: () => state.exam,
+      setExam,
+      navigate,
+      markSeen: () => {
+        if (window.VerbaGuide) {
+          state.onboardingVersion = window.VerbaGuide.GUIDE_VERSION;
+          saveState();
+        }
+      },
+    };
+  }
+
+  function openWelcomeGuide() {
+    if (window.VerbaGuide) window.VerbaGuide.openWelcomeGuide(guideContext());
+  }
+
+  function openSyncHelp(topic = "overview") {
+    if (window.VerbaGuide) window.VerbaGuide.openSyncHelp(guideContext(), topic);
   }
 
   function renderPage() {
@@ -729,7 +764,7 @@
       saveState();
       renderPage();
     };
-    document.getElementById("send-ai-btn").onclick = async () => {
+    const sendAiPrompt = async () => {
       const prompt = document.getElementById("ai-prompt-input").value.trim();
       if (!prompt || aiBusy) return;
       state.ai.baseUrl = document.getElementById("ai-base-url").value.trim() || state.ai.baseUrl;
@@ -751,6 +786,11 @@
           `你是「素笺研习（Verba Folio）」资深英语备考教师，语言精炼直接，使用 ### 小标题与递增序号列表作答。` +
           `当前任务模式【${modeName}】：${modeRule}`;
         const endpoint = `${state.ai.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+        const recent = list.slice(-12);
+        const contextMsgs =
+          list.length > 12 && list[0] && list[0].role === "user" && String(list[0].content || "").length <= 16000
+            ? [list[0], ...recent]
+            : recent;
         const res = await fetch(endpoint, {
           method: "POST",
           headers: {
@@ -759,7 +799,7 @@
           },
           body: JSON.stringify({
             model: state.ai.model,
-            messages: [{ role: "system", content: sysMsg }, ...list.slice(-8)],
+            messages: [{ role: "system", content: sysMsg }, ...contextMsgs],
             temperature: 0.4,
           }),
         });
@@ -773,8 +813,17 @@
         aiBusy = false;
         saveState();
         renderPage();
-        const chatBox = document.getElementById("chat-log");
-        if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+        if (state.page === "assistant") {
+          const chatBox = document.getElementById("chat-log");
+          if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+        }
+      }
+    };
+    document.getElementById("send-ai-btn").onclick = sendAiPrompt;
+    document.getElementById("ai-prompt-input").onkeydown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        sendAiPrompt();
       }
     };
   }
@@ -786,6 +835,20 @@
         <div>
           <h1 class="page-title">云端互通</h1>
           <p class="page-sub">使用 GitHub Personal Access Token 登录，借用免费私密 Gist 或私有仓库与桌面端双向互通学习数据。</p>
+        </div>
+        <div class="row">
+          <button id="open-sync-help-page-btn" class="btn-secondary" type="button">数据互传教程</button>
+        </div>
+      </div>
+
+      <div class="sync-guide-strip">
+        <div>
+          <strong>第一次在多端同步？</strong>
+          <span class="muted">选「私密 Gist」无需建仓库，生成一个 Token 即可与桌面版合并单词本与记录；也可不登录直接导出/导入 JSON。</span>
+        </div>
+        <div class="row">
+          <button id="sync-strip-cloud-btn" class="btn-quiet" type="button">5 步配置 GitHub 同步</button>
+          <button id="sync-strip-file-btn" class="btn-quiet" type="button">离线文件说明</button>
         </div>
       </div>
 
@@ -799,7 +862,13 @@
           </select>
 
           <label for="cloud-token">GitHub Token</label>
-          <input id="cloud-token" type="password" class="input-control" value="${escapeHtml(c.token)}" placeholder="ghp_... 或 github_pat_...（需勾选 gist 或 repo 权限）" />
+          <div>
+            <input id="cloud-token" type="password" class="input-control" value="${escapeHtml(c.token)}" placeholder="ghp_... 或 github_pat_...（需勾选 gist 或 repo 权限）" />
+            <div class="row space-between" style="margin-top:6px;">
+              <span class="muted">只需在 GitHub 生成一次令牌，自动预设好权限。</span>
+              <a id="token-help-link" class="repo-link" href="https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync" target="_blank" rel="noopener">一键创建 Gist Token (gist) ↗</a>
+            </div>
+          </div>
 
           <label id="gist-row-label" for="cloud-gist-id">Gist ID</label>
           <input id="cloud-gist-id" class="input-control" value="${escapeHtml(c.gistId)}" placeholder="可留空，首次同步自动定位/创建私密 Gist" />
@@ -824,8 +893,11 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title">2. 离线文件互传（兼容桌面端 JSON 备份）</h2>
-        <p class="muted">如暂不配置 Token，也可直接导出/导入标准快照 JSON 与 Windows 桌面端互传。</p>
+        <div class="row space-between" style="margin-bottom:8px;">
+          <h2 class="card-title" style="margin:0;">2. 离线文件互传（兼容桌面端 JSON 备份）</h2>
+          <button id="sync-file-help-btn" class="btn-quiet" type="button">文件互传注意事项</button>
+        </div>
+        <p class="muted">如暂不配置 Token，也可直接导出互通 JSON 或导入 Windows 桌面端「导出备份」的 .json 文件（所有导入均为合并）。</p>
         <div class="row">
           <button id="export-json-btn" class="btn-secondary">导出互通 JSON</button>
           <label class="btn-secondary" style="display:inline-block; cursor:pointer;">
@@ -836,14 +908,25 @@
       </div>
     `;
 
+    document.getElementById("open-sync-help-page-btn").onclick = () => openSyncHelp("overview");
+    document.getElementById("sync-strip-cloud-btn").onclick = () => openSyncHelp("cloud");
+    document.getElementById("sync-strip-file-btn").onclick = () => openSyncHelp("file");
+    document.getElementById("sync-file-help-btn").onclick = () => openSyncHelp("file");
+
     const toggleRows = () => {
-      const isRepo = document.getElementById("cloud-mode").value === "repo";
+      const mode = document.getElementById("cloud-mode").value;
+      const isRepo = mode === "repo";
       document.getElementById("gist-row-label").classList.toggle("hidden", isRepo);
       document.getElementById("cloud-gist-id").classList.toggle("hidden", isRepo);
       document.getElementById("repo-row-label").classList.toggle("hidden", !isRepo);
       document.getElementById("cloud-repo").classList.toggle("hidden", !isRepo);
       document.getElementById("branch-row-label").classList.toggle("hidden", !isRepo);
       document.getElementById("cloud-branch").classList.toggle("hidden", !isRepo);
+      const tokenLink = document.getElementById("token-help-link");
+      if (tokenLink && window.VerbaGuide) {
+        tokenLink.href = window.VerbaGuide.tokenCreateUrl(mode);
+        tokenLink.textContent = isRepo ? "一键创建仓库 Token (repo) ↗" : "一键创建 Gist Token (gist) ↗";
+      }
     };
     const saveCloudInputs = () => {
       state.cloud.mode = document.getElementById("cloud-mode").value;
@@ -887,8 +970,9 @@
           setStatus("云端尚无同步文件，可点击「双向同步」首次创建。");
           return;
         }
-        state.snapshot = window.VerbaSync.mergeState(state.snapshot, state.webRecords, res.payload).snapshot;
-        state.webRecords = window.VerbaSync.mergeState(state.snapshot, state.webRecords, res.payload).web_records;
+        const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, res.payload);
+        state.snapshot = merged.snapshot;
+        state.webRecords = merged.web_records;
         state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
         saveState();
         setStatus(`已拉取并合并：词卡 ${state.snapshot.vocabulary.length} 条 · 桌面练习 ${(state.snapshot.study && state.snapshot.study.sessions ? state.snapshot.study.sessions.length : 0)} 次。`);
@@ -956,10 +1040,12 @@
       a.href = URL.createObjectURL(blob);
       a.download = `verba-folio-sync-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
+      showToast("已导出互通 JSON 文件");
     };
 
     document.getElementById("import-json-input").onchange = async (e) => {
       const file = e.target.files && e.target.files[0];
+      e.target.value = "";
       if (!file) return;
       try {
         const parsed = JSON.parse(await file.text());
@@ -1037,7 +1123,21 @@
           <div class="mono muted">00:45 / 25:00 · 正确率 92.5% · 第 47 题</div>
         </div>
       </div>
+
+      <div class="card">
+        <h2 class="card-title">帮助与关于</h2>
+        <p class="muted" style="margin-top:0;">随时重新查看首次引导，或了解如何通过 GitHub / JSON 与 Windows 桌面版互通记录。</p>
+        <div class="row">
+          <button id="settings-open-guide" class="btn-secondary" type="button">使用指引</button>
+          <button id="settings-open-sync-help" class="btn-secondary" type="button">数据互传帮助</button>
+          <button id="settings-go-sync" class="btn-quiet" type="button">前往云端互通 →</button>
+        </div>
+      </div>
     `;
+
+    document.getElementById("settings-open-guide").onclick = () => openWelcomeGuide();
+    document.getElementById("settings-open-sync-help").onclick = () => openSyncHelp("overview");
+    document.getElementById("settings-go-sync").onclick = () => navigate("sync");
 
     document.getElementById("set-preset").onchange = (e) => {
       state.preset = e.target.value;
@@ -1069,13 +1169,7 @@
     updateSyncBadge();
     const examSelect = document.getElementById("exam-select");
     examSelect.value = state.exam;
-    examSelect.onchange = () => {
-      state.exam = examSelect.value;
-      const candidate = allPapersForExam()[0];
-      if (candidate) state.activePaperKey = candidate.paper_key;
-      saveState();
-      renderPage();
-    };
+    examSelect.onchange = () => setExam(examSelect.value);
 
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.onclick = () => navigate(btn.dataset.page);
@@ -1084,11 +1178,21 @@
       document.getElementById("sidebar").classList.toggle("open");
     };
     document.getElementById("quick-sync-btn").onclick = () => navigate("sync");
+    document.getElementById("open-guide-btn").onclick = () => openWelcomeGuide();
+    document.getElementById("open-sync-help-btn").onclick = () => openSyncHelp("overview");
 
     loadStarterVocab().then(() => {
       if (state.page === "today" || state.page === "vocab") renderPage();
     });
     navigate(state.page);
+    if (window.VerbaGuide) {
+      if (!hadStoredState) {
+        openWelcomeGuide();
+      } else if (Number(state.onboardingVersion || 0) < window.VerbaGuide.GUIDE_VERSION) {
+        state.onboardingVersion = window.VerbaGuide.GUIDE_VERSION;
+        saveState();
+      }
+    }
   }
 
   init();

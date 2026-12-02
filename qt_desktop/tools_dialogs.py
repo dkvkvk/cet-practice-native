@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFormLayout, QLineEdit, QPr
 from assistant import protect
 from cloud_sync import DEFAULT_REPO_PATH, PAGES_URL, apply_remote_payload, build_sync_payload, pull_remote, push_remote, verify_token
 from lan import Pairing, Share, addresses, current_snapshot, exchange, merge_snapshot
+from sync_help import SyncHelp, open_token_page
 from ui import ChoiceBox, Job, box, button, choose, label, toolbar
 from updater import RELEASES, VERSION, check_update, fetch_installer
 
@@ -54,7 +55,7 @@ class LanDialog(BackgroundDialog):
     def __init__(self, window):
         super().__init__(window)
         self.setWindowTitle("局域网同步")
-        self.resize(735, 495)
+        self.resize(740, 560)
         self.share = None
         self.incoming = None
         layout = QVBoxLayout(self)
@@ -62,6 +63,15 @@ class LanDialog(BackgroundDialog):
         layout.setSpacing(12)
         layout.addWidget(label("局域网同步", "Title"))
         layout.addWidget(label("两台电脑连接同一网络。交换练习记录、错题、收藏、标记和词卡。涉及 ESQ 记录时，请先在两台电脑导入相同题库。", "Muted"))
+        guide_box, guide_body = box("AudioShelf", 12, 4)
+        guide_body.addLayout(toolbar(label("使用步骤", "RowTitle"), None,
+                                     button("局域网同步帮助", lambda: SyncHelp(self, "lan").exec(), "Quiet")))
+        guide_body.addWidget(label(
+            "1. 两台电脑连接同一 Wi-Fi / 路由器  →  2. 电脑 A 点「开启配对」并「复制配对码」\n"
+            "3. 电脑 B 粘贴配对码并点「交换记录」  →  4. 两边各自点「合并收到的记录」完成",
+            "Muted",
+        ))
+        layout.addWidget(guide_box)
         host_panel, host = box()
         host.addWidget(label("生成配对码", "Heading"))
         self.interface = ChoiceBox()
@@ -242,13 +252,25 @@ class CloudSyncDialog(BackgroundDialog):
     def __init__(self, window):
         super().__init__(window)
         self.setWindowTitle("GitHub 云端同步 · 网页互通")
-        self.resize(650, 470)
+        self.resize(720, 625)
         saved = dict(window.prefs.get("cloud_sync") or {})
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(12)
+        layout.setSpacing(11)
         layout.addWidget(label("GitHub 云端同步（桌面端 ↔ 网页版互通）", "Title"))
         layout.addWidget(label("使用 GitHub Personal Access Token（需勾选 gist 或 repo 权限）登录，借用免费私密 Gist 或私有仓库跨端互通学习记录与生词本。", "Muted"))
+
+        guide_box, guide_body = box("AudioShelf", 13, 5)
+        self.create_token_btn = button("创建 Gist Token ↗", lambda: open_token_page(self.mode_choice.currentData() or "gist"), "Quiet")
+        guide_body.addLayout(toolbar(
+            label("首次使用教程（3 步开通）", "RowTitle"),
+            None,
+            self.create_token_btn,
+            button("完整互传教程", lambda: SyncHelp(self, "cloud").exec(), "Quiet"),
+        ))
+        self.guide_hint = label("", "Muted")
+        guide_body.addWidget(self.guide_hint)
+        layout.addWidget(guide_box)
 
         card, card_body = box("Card", 16, 10)
         form = QFormLayout()
@@ -309,6 +331,20 @@ class CloudSyncDialog(BackgroundDialog):
         self.repo_input.setVisible(is_repo)
         self.branch_label.setVisible(is_repo)
         self.branch_input.setVisible(is_repo)
+        if is_repo:
+            self.create_token_btn.setText("创建仓库 Token (repo) ↗")
+            self.guide_hint.setText(
+                "1. 先在 GitHub 新建一个 Private 仓库，再点右上角「创建仓库 Token」生成勾选 repo 权限的令牌。\n"
+                "2. 粘贴 Token，填写 owner/repo 和分支（默认 main），点「验证并保存」。\n"
+                "3. 点「双向同步（推荐）」即可与网页版「云端互通」或另一台电脑合并数据。"
+            )
+        else:
+            self.create_token_btn.setText("创建 Gist Token (gist) ↗")
+            self.guide_hint.setText(
+                "1. 点右上角「创建 Gist Token」打开 GitHub，拉到页面底部点 Generate token，复制 ghp_ 开头的令牌（只显示一次）。\n"
+                "2. 粘贴到下方 GitHub Token，Gist ID 留空，点「验证并保存」。\n"
+                "3. 点「双向同步（推荐）」自动创建私密 verba-folio-sync.json；之后在网页版「云端互通」填入同一 Token 即可。"
+            )
 
     def _config(self):
         saved = dict(self.window.prefs.get("cloud_sync") or {})

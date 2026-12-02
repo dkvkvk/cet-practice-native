@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
 
 from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage
+from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
+from sync_help import SyncHelp
 from assistant import AssistantPanel
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
@@ -760,13 +762,15 @@ class Preferences(QWidget):
         content.addLayout(toolbar(button("导出备份", self.export_backup, "Primary"), button("导入并合并", self.import_backup),
                                   button("局域网同步", window.show_lan), None))
         content.addLayout(toolbar(button("GitHub 云端同步（网页互通）", window.show_cloud_sync, "Primary"),
-                                  button("打开网页版", lambda: QDesktopServices.openUrl(QUrl("https://dkvkvk.github.io/cet-practice-native/"))), None))
+                                  button("打开网页版", lambda: QDesktopServices.openUrl(QUrl("https://dkvkvk.github.io/cet-practice-native/"))),
+                                  button("数据互传帮助", lambda: window.show_sync_help("overview"), "Quiet"), None))
         content.addStretch(1)
         self.tabs.addTab(backups, "备份与同步")
         tools, content = box("Flat", 0, 11)
         content.setContentsMargins(0, 16, 0, 0)
         content.addWidget(label(f"素笺研习 · Verba Folio {VERSION}", "Heading"))
-        content.addLayout(toolbar(button("检查更新", window.show_updates, "Primary"), None))
+        content.addLayout(toolbar(button("检查更新", window.show_updates, "Primary"),
+                                  button("使用指引", window.show_guide), None))
         content.addStretch(1)
         self.tabs.addTab(tools, "关于与更新")
 
@@ -877,14 +881,22 @@ class Preferences(QWidget):
         data = read_json(Path(filename), None)
         if not isinstance(data, dict):
             raise ValueError("备份文件格式无效。")
-        wrapped = data.get("format") == "cet-practice-qt-backup"
-        api_data = data.get("study") if wrapped else data
+        fmt = data.get("format")
+        if fmt == "verba-folio-sync-1":
+            snap = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
+            api_data, vocab = snap.get("study"), snap.get("vocabulary")
+        elif fmt == "cet-lan-snapshot-1":
+            api_data, vocab = data.get("study"), data.get("vocabulary")
+        elif fmt == "cet-practice-qt-backup":
+            api_data, vocab = data.get("study"), data.get("vocabulary")
+        else:
+            api_data, vocab = data, None
         if api_data is not None and not self.window.require_bank():
             return
         if api_data is not None:
             self.window.api.request("backup/import", "POST", params={"merge": "true"}, data={"data": api_data})
-        if wrapped and data.get("vocabulary"):
-            self.window.book.merge(data["vocabulary"])
+        if isinstance(vocab, list) and vocab:
+            self.window.book.merge(vocab, synchronize=fmt in {"verba-folio-sync-1", "cet-lan-snapshot-1"})
         QMessageBox.information(self, "学习记录", "已合并所选备份。")
 
 
@@ -895,6 +907,7 @@ class Window(QMainWindow):
         self.api = StudyAPI(self.content)
         self.book = WordBook(profile)
         self.settings = profile / "settings.json"
+        self.first_run = not self.settings.is_file()
         self.prefs = read_json(self.settings, {})
         self.exam = self.prefs.get("exam", "cet6")
         if self.exam not in EXAMS:
@@ -1041,7 +1054,6 @@ class Window(QMainWindow):
             )
             dialog.exec()
         finally:
-            panel.cancel_reply()
             self.assistant_page.layout().addWidget(panel)
             dialog.deleteLater()
 
@@ -1053,8 +1065,27 @@ class Window(QMainWindow):
         CloudSyncDialog(self).exec()
         self.go(self.current)
 
+    def show_sync_help(self, topic="overview"):
+        SyncHelp(self, topic=topic).exec()
+
     def show_updates(self):
         UpdateDialog(self).exec()
+
+    def show_guide(self):
+        guide = WelcomeGuide(self)
+        try:
+            finished = guide.exec()
+        finally:
+            guide.deleteLater()
+        self.go("today" if finished else self.current)
+
+    def maybe_show_guide(self):
+        if not guide_pending(self.prefs):
+            return
+        if self.first_run:
+            self.show_guide()
+        else:
+            mark_guide_seen(self)
 
     def study_action(self, work):
         try:
@@ -1327,6 +1358,7 @@ def main():
     try:
         window = Window(profile)
         window.show()
+        QTimer.singleShot(250, window.maybe_show_guide)
         return gui.exec()
     finally:
         lock.unlock()

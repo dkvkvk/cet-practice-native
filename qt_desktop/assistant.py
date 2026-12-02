@@ -174,6 +174,7 @@ class AssistantPanel(QWidget):
         self.job = None
         self.last_reply = ""
         self._turns = []
+        self._ephemeral_turns = {}
         self._live_text = None
         self._live_tools = []
         self._committed_words = []
@@ -306,19 +307,22 @@ class AssistantPanel(QWidget):
         entry = self._threads["threads"].get(tid) or {}
         return list(entry.get("messages") or [])
 
-    def _save_active_messages(self):
-        if self.current_thread == GENERAL_THREAD:
-            write_json(self.history, self.messages)
+    def _save_messages_for_thread(self, tid, msgs):
+        if tid == GENERAL_THREAD:
+            write_json(self.history, list(msgs))
             return
         entry = self._threads["threads"].setdefault(
-            self.current_thread,
-            {"title": self.current_thread, "paper_key": self.current_thread, "updated_at": time.time(), "messages": []},
+            tid,
+            {"title": tid, "paper_key": tid, "updated_at": time.time(), "messages": []},
         )
-        entry["messages"] = list(self.messages)
+        entry["messages"] = list(msgs)
         entry["updated_at"] = time.time()
-        order = [tid for tid in self._threads["order"] if tid != self.current_thread]
-        self._threads["order"] = [self.current_thread, *order]
+        order = [existing for existing in self._threads["order"] if existing != tid]
+        self._threads["order"] = [tid, *order]
         self._save_threads()
+
+    def _save_active_messages(self):
+        self._save_messages_for_thread(self.current_thread, self.messages)
 
     def ensure_thread(self, thread_id, title=""):
         tid = (thread_id or "").strip()
@@ -437,6 +441,7 @@ class AssistantPanel(QWidget):
             return
         self._threads["threads"].pop(self.current_thread, None)
         self._threads["order"] = [tid for tid in self._threads["order"] if tid != self.current_thread]
+        self._ephemeral_turns.pop(self.current_thread, None)
         try:
             self._save_threads()
         except OSError:
@@ -603,6 +608,7 @@ class AssistantPanel(QWidget):
         self.chat.setPlaceholderText("输入一个问题开始学习。" if model else "先配置模型，再发送你的问题。")
         self._live_text = None
         self._live_tools = []
+        ephem = (self._ephemeral_turns.get(self.current_thread) or {}).get("turns") or []
         self._turns = [
             {
                 "role": item["role"],
@@ -611,7 +617,7 @@ class AssistantPanel(QWidget):
                 "tools": item.get("tools") or [],
             }
             for item in self.messages
-        ]
+        ] + list(ephem)
         self._render_chat(scroll_bottom=True)
         self.last_reply = next((item["content"] for item in reversed(self.messages) if item["role"] == "assistant"), "")
 
@@ -681,13 +687,17 @@ class AssistantPanel(QWidget):
             self.refresh()
 
     def clear(self):
-        if self.messages and choose(self, "清空当前对话的本机记录？"):
+        has_ephem = bool(self._ephemeral_turns.get(self.current_thread))
+        if (self.messages or has_ephem) and choose(self, "清空当前对话的本机记录？"):
             previous = list(self.messages)
+            prev_ephem = self._ephemeral_turns.pop(self.current_thread, None)
             self.messages.clear()
             try:
                 self._save_active_messages()
             except OSError:
                 self.messages = previous
+                if prev_ephem is not None:
+                    self._ephemeral_turns[self.current_thread] = prev_ephem
                 self.status.setText("本机对话清空失败。")
                 return
             self.sources.hide()
@@ -722,8 +732,16 @@ class AssistantPanel(QWidget):
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
             return
+        target_thread = self.current_thread
+        pending_ephem = self._ephemeral_turns.pop(target_thread, None)
+        if pending_ephem and pending_ephem.get("has_reply") and user_text != pending_ephem.get("user_text"):
+            self.messages = (self.messages + [pending_ephem["user_entry"], pending_ephem["assistant_entry"]])[-100:]
+            try:
+                self._save_messages_for_thread(target_thread, self.messages)
+            except OSError:
+                pass
         entry = {"role": "user", "content": user_text}
-        outbound = [*self.messages[-8:], entry] if self.context.isChecked() else [entry]
+        outbound = [*self.messages[-12:], entry] if self.context.isChecked() else [entry]
         task = self.task_key()
         snapshot = self.snapshot if self.use_records.isChecked() else None
         allow_write = self.allow_write.isChecked()
@@ -802,9 +820,6 @@ class AssistantPanel(QWidget):
 
         def done(reply):
             self._render_timer.stop()
-            if job.stop.is_set():
-                failed("已停止生成。")
-                return
             added_count = 0
             if self._committed_words and self.on_words_added:
                 try:
@@ -818,9 +833,14 @@ class AssistantPanel(QWidget):
             assistant_entry = {"role": "assistant", "content": reply}
             if tools_saved:
                 assistant_entry["tools"] = tools_saved
-            self.messages = (self.messages + [entry, assistant_entry])[-60:]
+            self._ephemeral_turns.pop(target_thread, None)
             try:
-                self._save_active_messages()
+                if target_thread == self.current_thread:
+                    self.messages = (self.messages + [entry, assistant_entry])[-100:]
+                    self._save_messages_for_thread(target_thread, self.messages)
+                else:
+                    saved_msgs = (self._thread_messages(target_thread) + [entry, assistant_entry])[-100:]
+                    self._save_messages_for_thread(target_thread, saved_msgs)
                 if self._committed_words:
                     self.status.setText(
                         f"已收到回复 · 已加入 {added_count} 张新词卡"
@@ -839,12 +859,35 @@ class AssistantPanel(QWidget):
         def failed(message):
             self._render_timer.stop()
             shown = "".join(seen).strip()
+            tools_saved = [
+                {"tool": t["tool"], "label": t["label"], "status": "done" if t["status"] == "done" else "running", "detail": t["detail"]}
+                for t in self._live_tools
+            ]
+            user_turn = {"role": "user", "title": f"我 · {TASKS[task][0]}", "content": user_text}
             if shown:
                 self.last_reply = shown
-                self._live_text = shown + "\n\n〔回复未完成，未写入历史。〕"
-                self._render_chat()
+                note = "〔已停止生成，可继续追问或修改原问题重发。〕" if job.stop.is_set() else f"〔回复中断：{message}〕"
+                full = f"{shown}\n\n{note}"
+                asst_turn = {"role": "assistant", "title": "AI 学习助手", "content": full, "tools": tools_saved}
+                assistant_entry = {"role": "assistant", "content": full}
+                if tools_saved:
+                    assistant_entry["tools"] = tools_saved
+                self._ephemeral_turns[target_thread] = {
+                    "has_reply": True,
+                    "user_text": user_text,
+                    "user_entry": entry,
+                    "assistant_entry": assistant_entry,
+                    "turns": [user_turn, asst_turn],
+                }
             else:
-                self.refresh()
+                reason = "已停止生成" if job.stop.is_set() else message
+                asst_turn = {"role": "assistant", "title": "AI 学习助手", "content": f"〔未能完成回复：{reason}〕", "tools": tools_saved}
+                self._ephemeral_turns[target_thread] = {
+                    "has_reply": False,
+                    "user_text": user_text,
+                    "turns": [user_turn, asst_turn],
+                }
+            self.refresh()
             self.status.setText(("已停止生成。" if job.stop.is_set() else message) + " 原问题保留在输入框，可再次发送。")
             self.set_busy(False)
 
@@ -873,7 +916,7 @@ class AssistantPanel(QWidget):
         ):
             control.setEnabled(not busy)
         self.delete_thread_btn.setEnabled(self.current_thread != GENERAL_THREAD and not busy)
-        self.reset.setEnabled(bool(self.messages) and not busy)
+        self.reset.setEnabled((bool(self.messages) or bool(self._ephemeral_turns.get(self.current_thread))) and not busy)
         self.preview_records.setEnabled(not busy and bool(self.snapshot))
         self.stop.setVisible(busy)
         self.stop.setEnabled(busy)
