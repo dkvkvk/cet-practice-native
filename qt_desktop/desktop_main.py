@@ -18,7 +18,7 @@ from assistant import AssistantDialog
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import HeroImage, Job, box, button, choose, label, opened_file, scroll_body, set_rows, stylesheet, table, toolbar
 from tools_dialogs import LanDialog, UpdateDialog
-from study_plans import MockSetup, StudyReport, TodayPage
+from study_plans import MockSetup, StudyReport, TodayPage, coach_snapshot
 from updater import VERSION
 from vocabulary import VocabularyPage, WordBook
 
@@ -640,19 +640,21 @@ class Window(QMainWindow):
         shell = QHBoxLayout(main)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
-        sidebar, sidebar_body = box("Sidebar", 16, 9)
+        sidebar, sidebar_body = box("Sidebar", 16, 6)
         sidebar.setFixedWidth(186)
         sidebar_body.addWidget(label("英语研习室", "Brand"))
         sidebar_body.addWidget(label("CET Practice", "Muted"))
         sidebar_body.addSpacing(13)
         self.navigation = {}
-        for key, title in (("today", "今日复习"), ("papers", "试卷库"), ("listening", "听力专项"), ("words", "背单词"),
+        for key, title in (("today", "今日复习"), ("words", "背单词"), ("listening", "听力专项"), ("papers", "试卷库"),
                            ("review", "复习空间"), ("study", "薄弱项报告"), ("report", "题库报告"), ("settings", "设置与备份")):
+            if key in ("review", "settings"):
+                sidebar_body.addSpacing(10)
             nav = button(title, lambda name=key: self.go(name), "Nav")
             self.navigation[key] = nav
             sidebar_body.addWidget(nav)
-        sidebar_body.addWidget(button("AI 学习助手", self.show_assistant, "Nav"))
         sidebar_body.addStretch(1)
+        sidebar_body.addWidget(button("AI 学习助手", self.show_assistant, "AccentSoft"))
         self.status = label("词卡可离线使用", "Muted")
         sidebar_body.addWidget(self.status)
         shell.addWidget(sidebar)
@@ -702,7 +704,7 @@ class Window(QMainWindow):
         write_json(self.settings, self.prefs)
 
     def show_assistant(self, draft="", parent=None, task="general"):
-        dialog = AssistantDialog(self.content.profile, parent or self, draft, task)
+        dialog = AssistantDialog(self.content.profile, parent or self, draft, task, lambda: coach_snapshot(self))
         dialog.exec()
         if dialog.job is None:
             dialog.deleteLater()

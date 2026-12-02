@@ -26,6 +26,7 @@ from esq import ESQPackage
 from lan import FORMAT, Pairing, Share, current_snapshot, exchange, merge_snapshot
 from practice import Practice
 from runtime import read_json, write_json
+from study_plans import coach_snapshot
 from tools_dialogs import LanDialog, UpdateDialog
 from updater import API_URL, RELEASES, check_update, fetch_installer, release_update
 
@@ -119,6 +120,9 @@ class ModelServer(BaseHTTPRequestHandler):
         assert body["model"] == "fixture-english"
         assert self.headers["Authorization"] == "Bearer test-model-key"
         prompt = body["messages"][-1]["content"]
+        if "按优先级" in body["messages"][0]["content"]:
+            self.coach(body)
+            return
         if prompt == "你好":
             assert body["stream"] is False
             self.send_json("OK")
@@ -150,12 +154,42 @@ class ModelServer(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def send_json(self, message):
-        response = json.dumps({"choices": [{"message": {"content": message}}]}).encode()
+        reply = {"content": message} if isinstance(message, str) else message
+        response = json.dumps({"choices": [{"message": reply}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(response)))
         self.end_headers()
         self.wfile.write(response)
+
+    def coach(self, body):
+        messages = body["messages"]
+        prompt = messages[-1]["content"]
+        if prompt == "只给通用复习建议。":
+            assert "tools" not in body and len(messages) == 2
+            self.send_json("可以先做两道阅读，再复习词卡。")
+        elif body.get("tool_choice") == "none":
+            assert body["stream"] and len(messages) == 4
+            assert messages[-2]["tool_calls"][0]["id"] == messages[-1]["tool_call_id"] == "call_review"
+            assert messages[-1]["role"] == "tool" and json.loads(prompt)["天数"] == 7
+            assert json.loads(prompt)["交卷次数"] == 1
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.event({"choices": [{"delta": {"content": "你近 7 天交卷 1 次。今天先做一组听力，再记录易错点。"}, "finish_reason": "stop"}]})
+        elif "tools" in body:
+            assert not body["stream"] and len(messages) == 2
+            assert {tool["function"]["name"] for tool in body["tools"]} == {"word_stats", "review_stats"}
+            if prompt == "兼容不支持工具的服务。":
+                self.send_error(400)
+                return
+            name = "read_file" if prompt == "测试未授权工具。" else "review_stats"
+            self.send_json({"content": None, "tool_calls": [
+                {"id": "call_review", "type": "function", "function": {"name": name, "arguments": "{}"}}]})
+        else:
+            assert messages[-2]["content"] == "兼容不支持工具的服务。"
+            assert "词卡总数" in prompt and "交卷次数" in prompt
+            self.send_json("已结合本机汇总安排复习。")
 
 
 def verify_assistant(window, app, report):
@@ -200,6 +234,35 @@ def verify_assistant(window, app, report):
         app.processEvents()
         assert dialog.grab().save(str(report / "assistant.png"))
         dialog.close()
+        coach = AssistantDialog(window.content.profile, window, "只给通用复习建议。", "coach", lambda: coach_snapshot(window))
+        coach.show()
+        assert not coach.use_records.isChecked() and not coach.preview_records.isEnabled()
+        coach.send()
+        until(app, lambda: coach.job is None)
+        assert "先做两道阅读" in coach.chat.toPlainText() and not coach.sources.isVisible()
+        coach.use_records.setChecked(True)
+        assert coach.preview_records.isEnabled() and coach.snapshot["review_stats"]["天数"] == 7
+        write_json(coach.config, {**config, "stream": True})
+        coach.prompt.setPlainText("我今天只有十分钟，可以怎么安排？")
+        coach.send()
+        until(app, lambda: coach.job is None)
+        assert "近 7 天交卷 1 次" in coach.chat.toPlainText()
+        assert "近期作答" in coach.sources.text() and "词卡进度" not in coach.sources.text()
+        assert coach.grab().save(str(report / "assistant-coach.png"))
+        window.set_theme(True, save=False)
+        app.processEvents()
+        assert coach.grab().save(str(report / "assistant-coach-dark.png"))
+        window.set_theme(False, save=False)
+        coach.prompt.setPlainText("测试未授权工具。")
+        coach.send()
+        until(app, lambda: coach.job is None)
+        assert "无法读取" in coach.status.text() and not coach.sources.isVisible()
+        coach.prompt.setPlainText("兼容不支持工具的服务。")
+        write_json(coach.config, {**config, "stream": False})
+        coach.send()
+        until(app, lambda: coach.job is None)
+        assert "已结合本机汇总" in coach.chat.toPlainText() and "词卡进度" in coach.sources.text()
+        coach.close()
         settings = ModelSettings(dialog.config, window)
         settings.show()
         settings.probe()
@@ -256,10 +319,10 @@ def verify_lan(window, sid, report):
 
 
 def verify_updater(window, app, report):
-    filename = "CET-Practice-Setup-2.3.2-win-x64.exe"
+    filename = "CET-Practice-Setup-2.3.3-win-x64.exe"
     payload = b"MZFake updater test file, never executed"
-    url = f"{RELEASES}/download/v2.3.2/{filename}"
-    metadata = {"tag_name": "v2.3.2", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
+    url = f"{RELEASES}/download/v2.3.3/{filename}"
+    metadata = {"tag_name": "v2.3.3", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
         "digest": "sha256:" + hashlib.sha256(payload).hexdigest(), "browser_download_url": url}]}
     assert release_update(metadata, current="2.4.0") is None
 
@@ -277,7 +340,7 @@ def verify_updater(window, app, report):
         dialog.show()
         dialog.lookup()
         until(app, lambda: dialog.job is None)
-        assert dialog.download.isEnabled() and dialog.update.version == "2.3.2"
+        assert dialog.download.isEnabled() and dialog.update.version == "2.3.3"
         dialog.fetch()
         until(app, lambda: dialog.job is None)
         assert dialog.install.isEnabled() and dialog.path.read_bytes() == payload
@@ -319,7 +382,8 @@ def main():
     write_json(report / "extensions-check.json", {"esq_1_0": True, "esq_1_1": True, "ai_chat": True,
         "dpapi": True, "pinned_lan_exchange": True, "record_merge": True, "verified_installer_download": True,
         "official_bank_plus_esq": len(sys.argv) > 2, "streamed_chat": True, "cancelled_chat": True,
-        "non_streaming_reply": True, "model_connectivity": True})
+        "non_streaming_reply": True, "model_connectivity": True,
+        "coach_consent": True, "coach_tool_call": True, "coach_tool_allowlist": True, "coach_compatibility": True})
 
 
 if __name__ == "__main__":

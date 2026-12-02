@@ -7,6 +7,7 @@ import time
 
 def verify_ai_transport():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import json
     import threading
     from assistant_client import ask_model
 
@@ -16,7 +17,22 @@ def verify_ai_transport():
 
         def do_POST(self):
             assert self.path == "/v1/chat/completions"
-            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if body.get("tools") and not body["stream"]:
+                tool = body["tools"][0]["function"]["name"]
+                assert tool == "word_stats" and len(body["messages"]) == 2
+                message = {"content": None, "tool_calls": [{"id": "ready", "type": "function",
+                            "function": {"name": tool, "arguments": "{}"}}]}
+                data = json.dumps({"choices": [{"message": message}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if body.get("tools"):
+                assert body["tool_choice"] == "none" and body["messages"][-1]["tool_call_id"] == "ready"
+                assert json.loads(body["messages"][-1]["content"])["due"] == 3
             text = b'data: {"choices":[{"delta":{"content":"AI ready"},"finish_reason":"stop"}]}\r\n\r\n'
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -29,9 +45,13 @@ def verify_ai_transport():
     worker.start()
     chunks = []
     try:
-        result = ask_model(f"http://127.0.0.1:{server.server_port}/v1", "test-model", "",
-                           [{"role": "user", "content": "Test chat"}], threading.Event(), emit=chunks.append)
-        assert result == "AI ready" and chunks == ["AI ready"]
+        base = f"http://127.0.0.1:{server.server_port}/v1"
+        messages = [{"role": "user", "content": "Test chat"}]
+        for task, tools in (("general", None), ("coach", {"word_stats": {"due": 3}})):
+            chunks.clear()
+            result = ask_model(base, "test-model", "", messages, threading.Event(), task=task,
+                               study_tools=tools, emit=chunks.append)
+            assert result == "AI ready" and chunks == ["AI ready"]
     finally:
         server.shutdown()
         server.server_close()
@@ -102,5 +122,5 @@ def verify(application, output):
     write_json(output / "installed-check.json", {"native": "PySide6 Qt Widgets", "offline_words": True,
         "exam_bank_inside_installer": False, "audio_inside_installer": False, "headphone_illustration": True,
         "installed_backend_and_player": bool(fixture), "chinese_font": application.font().family(),
-        "installed_ai_stream": True})
+        "installed_ai_stream": True, "installed_study_agent": True})
     return 0

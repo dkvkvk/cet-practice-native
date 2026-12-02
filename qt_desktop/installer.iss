@@ -5,7 +5,7 @@
   #define InstallerOut "installer"
 #endif
 #define ProductName "CET Practice · 英语研习室"
-#define ProductVersion "2.3.1"
+#define ProductVersion "2.3.2"
 
 [Setup]
 AppId={{7D267019-C64B-4C6B-ABB7-1AF8DDBFFC3E}

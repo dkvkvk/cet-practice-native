@@ -4,7 +4,7 @@ import time
 
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QMessageBox, QSpinBox, QVBoxLayout, QWidget)
 
-from runtime import exam_of, paper_title, section_title
+from runtime import EXAMS, exam_of, paper_title, section_title
 from ui import HeroImage, box, button, label, scroll_body, set_rows, table, toolbar
 
 
@@ -20,6 +20,22 @@ def ranked_errors(window, section=None):
                 if not row.get("resolved") and exam_of(row) == window.exam
                 and (section is None or row["section"] == section))
     return sorted(eligible, key=lambda row: (row["wrong_count"], row.get("last_wrong_at") or ""), reverse=True)
+
+
+def coach_snapshot(window):
+    now = time.time()
+    words = window.book.items.values()
+    facts = {"word_stats": {"词卡总数": len(words), "当前到期": sum(word["due"] <= now for word in words)}}
+    if window.api.client:
+        summary = window.api.request("stats/study", params={"exam": window.exam, "days": 7})
+        facts["review_stats"] = {
+            "考试": EXAMS[window.exam], "天数": 7, "交卷次数": summary["rounds"],
+            "待复盘错题总数（不限日期）": len(ranked_errors(window)),
+            "题型": [{"名称": section_title({"section": row["section"], "exam_type": window.exam}),
+                     "正确": row["correct"], "可判分": row["correct"] + row["wrong"] + row["unanswered"],
+                     "重复错题": row["repeat_wrong"]} for row in summary["sections"]],
+        }
+    return facts
 
 
 class TodayPage(QWidget):
@@ -44,7 +60,8 @@ class TodayPage(QWidget):
         intro.addWidget(label("今日复习", "Title"))
         self.caption = label("", "Muted")
         intro.addWidget(self.caption)
-        intro.addLayout(toolbar(self.budget, None, button("查看试卷库", lambda: window.go("papers"))))
+        intro.addLayout(toolbar(self.budget, button("AI 帮我安排", self.open_coach, "AccentSoft"),
+                                button("查看试卷库", lambda: window.go("papers")), None))
         intro.addStretch(1)
         row = toolbar(image)
         row.insertLayout(0, intro, 3)
@@ -94,6 +111,9 @@ class TodayPage(QWidget):
     def error_limit(self):
         return 3 if self.budget.currentData() == 10 else 6
 
+    def open_coach(self):
+        self.window.show_assistant(f"我今天有 {self.budget.currentData()} 分钟，请帮我安排英语复习。", self, "coach")
+
     def start_words(self):
         self.window.go("words")
         self.window.words.start(limit=self.budget.currentData())
@@ -130,7 +150,8 @@ class StudyReport(QWidget):
         self.hint = label("", "Muted")
         body.addWidget(self.hint)
         self.training = button("练习薄弱题型", lambda: window.study_action(self.train), "Primary")
-        body.addLayout(toolbar(self.training, None))
+        body.addLayout(toolbar(self.training, button("用 AI 制订复盘计划", lambda: window.show_assistant(
+            "请按近 7 天的薄弱题型给我一份有明确练习量的复盘计划。", self, "coach"), "AccentSoft"), None))
         layout.addWidget(summary)
         self.results = table(["题型", "正确率", "正确 / 可判分", "重复错题", "模考平均用时"])
         layout.addWidget(self.results, 1)
