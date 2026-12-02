@@ -174,7 +174,10 @@ class StudyReport(QWidget):
             else:
                 kind = "reading" if section in {"reading1", "reading2"} else section
                 keys = [row["paper_key"] for row in papers if section in row["question_counts"]]
-                answer = api.request("sessions/passage", "POST", data={"paper_keys": keys, "kind": kind})
+                payload = {"paper_keys": keys, "kind": kind}
+                if kind == "reading":
+                    payload["reading_section"] = section
+                answer = api.request("sessions/passage", "POST", data=payload)
         self.window.practice(answer["session_id"])
 
 

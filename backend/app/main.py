@@ -420,6 +420,7 @@ class PassageBody(BaseModel):
     paper_keys: list[str] = Field(min_length=1, max_length=250)
     kind: Literal["reading", "cloze", "matching"]
     redraw: bool = False
+    reading_section: Literal["reading1", "reading2"] | None = None
 
 
 class MockBody(BaseModel):
@@ -516,7 +517,7 @@ def create_redo(body: RedoBody):
 def practice_passage(body: PassageBody):
     """Draw or resume one intact material group from the filtered papers."""
     keys = list(dict.fromkeys(body.paper_keys))
-    sections = PASSAGE_SECTIONS[body.kind]
+    sections = (body.reading_section,) if body.kind == "reading" and body.reading_section else PASSAGE_SECTIONS[body.kind]
     keys_sql = ",".join("?" for _ in keys)
     section_sql = ",".join("?" for _ in sections)
     conn = db.connect()
@@ -959,7 +960,7 @@ def study_stats(exam: ExamType, days: int = Query(7, ge=1, le=90)):
         since = f"-{days} days"
         rows = conn.execute(
             "SELECT s.result_json,s.mock_json FROM sessions s JOIN papers p ON p.id=s.paper_id "
-            "WHERE p.exam_type=? AND s.submitted_at >= datetime('now','localtime',?)", (exam, since),
+            "WHERE p.exam_type=? AND datetime(s.submitted_at) >= datetime('now','localtime',?)", (exam, since),
         ).fetchall()
         for row in rows:
             summary = json.loads(row["result_json"] or "{}")
@@ -976,7 +977,7 @@ def study_stats(exam: ExamType, days: int = Query(7, ge=1, le=90)):
         for section, count in conn.execute(
             "SELECT q.section,COUNT(*) FROM wrong_book w JOIN questions q ON q.uid=w.uid JOIN papers p ON p.id=q.paper_id "
             "WHERE p.exam_type=? AND w.wrong_count>1 AND w.resolved=0 AND "
-            "w.last_wrong_at >= datetime('now','localtime',?) GROUP BY q.section", (exam, since),
+            "datetime(w.last_wrong_at) >= datetime('now','localtime',?) GROUP BY q.section", (exam, since),
         ):
             bucket(section)["repeat_wrong"] = count
         return {"rounds": len(rows), "sections": [totals[key] for key in SECTION_ORDER if key in totals]}

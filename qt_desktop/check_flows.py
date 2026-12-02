@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from PySide6.QtCore import QTimer
@@ -251,6 +252,14 @@ def verify_study_plans(window, app, report, paper, questions):
     window.study.period.setCurrentIndex(1)
     assert window.study.weak and window.study.results.rowCount() >= 4
     assert window.grab().save(str(report / "study-report.png"))
+    weak_section = window.study.weak["section"]
+    with patch.object(window, "practice") as open_practice:
+        window.study.train()
+    training_sid = open_practice.call_args.args[0]
+    assert {q["section"] for q in api.request(f"sessions/{training_sid}")["questions"]} == {weak_section}
+    exact = api.request("sessions/passage", "POST", data={"paper_keys": [paper["paper_key"]], "kind": "reading",
+                                                         "reading_section": "reading2", "redraw": True})
+    assert {q["section"] for q in api.request(f"sessions/{exact['session_id']}")["questions"]} == {"reading2"}
     return mock_sid, limits
 
 
