@@ -28,13 +28,19 @@ WizardStyle=modern
 WizardImageFile=assets\setup-hero.png
 WizardSmallImageFile=assets\setup-icon.png
 DisableWelcomePage=no
-CloseApplications=yes
+UsePreviousAppDir=yes
+DisableDirPage=auto
+DirExistsWarning=no
+CloseApplications=force
 
 [Languages]
 Name: "chinese"; MessagesFile: "compiler:Default.isl,ChineseLite.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
