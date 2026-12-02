@@ -48,6 +48,14 @@ def toolbar(*items):
     return layout
 
 
+def divider():
+    line = QFrame()
+    line.setObjectName("Divider")
+    line.setFrameShape(QFrame.Shape.NoFrame)
+    line.setFixedHeight(1)
+    return line
+
+
 def table(headers):
     widget = QTableWidget(0, len(headers))
     widget.setHorizontalHeaderLabels(headers)
@@ -86,8 +94,8 @@ def scroll_body():
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     content = QWidget()
     layout = QVBoxLayout(content)
-    layout.setContentsMargins(26, 18, 26, 24)
-    layout.setSpacing(16)
+    layout.setContentsMargins(30, 26, 30, 26)
+    layout.setSpacing(18)
     scroll.setWidget(content)
     return scroll, layout
 
@@ -106,7 +114,8 @@ class ChoiceBox(QComboBox):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         border = "accent" if self.hasFocus() and self.isEnabled() else "border"
         painter.setPen(QColor(colors[border]))
-        painter.setBrush(QColor(colors["sheet" if self.isEnabled() else "faint"]))
+        fill = "faint" if not self.isEnabled() else "hover" if self.underMouse() else "sheet"
+        painter.setBrush(QColor(colors[fill]))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 10, 10)
 
         painter.setFont(self.font())
@@ -171,12 +180,14 @@ class Job(QRunnable):
 
 
 def theme_colors(dark):
-    return (dict(bg="#1b2420", sheet="#252f2a", faint="#2c3932", border="#415449",
-                 ink="#eff4ef", mute="#bac7be", accent="#a0d6bb", on="#172a21", nav="#212d27",
-                 hero="#293c32", selected="#365744", hover="#35463d", warm="#3b3930")
-            if dark else dict(bg="#f6f5ef", sheet="#fffefb", faint="#eef2eb", border="#dce4d9",
-                              ink="#23352c", mute="#51665a", accent="#326450", on="#ffffff", nav="#edf0e8",
-                              hero="#e8efe4", selected="#dceade", hover="#e8efe7", warm="#f3eee2"))
+    return (dict(bg="#1b221e", sheet="#242e28", faint="#2c3831", border="#405147",
+                 ink="#edf3ee", mute="#bac9bf", accent="#a9d7bc", on="#192921", nav="#222b26",
+                 hero="#2b4035", selected="#365446", hover="#32443a", warm="#33352d",
+                 press="#8ec3a5", focus="#6d9e81")
+            if dark else dict(bg="#f8f7f2", sheet="#fffefa", faint="#eff0e9", border="#dde3d9",
+                              ink="#27362e", mute="#506459", accent="#2b624c", on="#ffffff", nav="#eef0e8",
+                              hero="#e6efe5", selected="#dceadd", hover="#e8eee6", warm="#f6f0e4",
+                              press="#214938", focus="#5b856f"))
 
 
 def stylesheet(dark):
@@ -184,34 +195,47 @@ def stylesheet(dark):
     QWidget {{ background:{bg}; color:{ink}; font-size:14px; }}
     QMainWindow, QDialog, QScrollArea {{ background:{bg}; }}
     QFrame#Sidebar {{ background:{nav}; border:0; border-right:1px solid {border}; }}
-    QFrame#Card, QFrame#Panel {{ background:{sheet}; border:1px solid {border}; border-radius:18px; }}
-    QFrame#Hero, QFrame#AssistantHeader {{ background:{hero}; border:1px solid {border}; border-radius:22px; }}
+    QFrame#Flat {{ background:transparent; border:0; }}
+    QFrame#Card, QFrame#Panel, QFrame#SidePanel {{ background:{sheet}; border:1px solid {border}; border-radius:14px; }}
+    QFrame#Hero, QFrame#FocusPanel {{ background:{hero}; border:1px solid {border}; border-radius:20px; }}
+    QFrame#Flashcard {{ background:{warm}; border:1px solid {border}; border-radius:20px; }}
+    QFrame#AudioShelf {{ background:{hero}; border:1px solid {border}; border-radius:14px; }}
+    QFrame#Divider {{ background:{border}; border:0; }}
     QLabel {{ background:transparent; }}
-    QLabel#Brand {{ font-size:22px; font-weight:750; }}
-    QLabel#Title {{ font-size:29px; font-weight:750; }}
+    QLabel#Brand {{ font-size:19px; font-weight:750; }}
+    QLabel#BrandMark {{ color:{on}; background:{accent}; border-radius:10px; font-size:17px; font-weight:700; }}
+    QLabel#Title {{ font-size:32px; font-weight:750; }}
+    QLabel#FocusTitle {{ font-size:23px; font-weight:730; }}
     QLabel#Heading {{ font-size:18px; font-weight:700; }}
-    QLabel#Display {{ font-size:35px; font-weight:730; }}
+    QLabel#Display {{ font-size:39px; font-weight:730; }}
+    QLabel#NavGroup {{ color:{mute}; font-size:12px; font-weight:650; padding-left:10px; }}
     QLabel#Muted {{ color:{mute}; font-size:13px; }}
     QLabel#Kicker {{ color:{accent}; font-size:13px; font-weight:700; }}
     QPushButton {{ border:1px solid {border}; background:{sheet}; border-radius:10px; padding:7px 12px; min-height:17px; font-weight:600; }}
     QPushButton:hover {{ background:{hover}; }}
-    QPushButton:focus {{ border-color:{accent}; }}
+    QPushButton:focus {{ border-color:{focus}; }}
+    QPushButton:pressed {{ background:{selected}; border-color:{focus}; }}
     QPushButton:disabled {{ color:{mute}; background:{faint}; }}
     QPushButton#Primary {{ color:{on}; background:{accent}; border-color:{accent}; }}
-    QPushButton#Primary:hover {{ border-color:{ink}; }}
+    QPushButton#Primary:hover, QPushButton#Primary:pressed {{ background:{press}; border-color:{press}; }}
     QPushButton#Primary:focus {{ border-color:{ink}; }}
     QPushButton#Primary:disabled {{ color:{mute}; background:{faint}; border-color:{border}; }}
     QPushButton#AccentSoft {{ color:{accent}; background:{selected}; }}
     QPushButton#AccentSoft:hover {{ border-color:{accent}; }}
     QPushButton#AccentSoft:disabled {{ color:{mute}; background:{faint}; }}
-    QPushButton#Nav {{ text-align:left; border:1px solid transparent; padding:8px 12px; background:transparent; }}
+    QPushButton#Quiet {{ color:{accent}; background:transparent; border-color:transparent; }}
+    QPushButton#Quiet:hover {{ background:{hover}; }}
+    QPushButton#Quiet:focus {{ border-color:{focus}; }}
+    QPushButton#Quiet:disabled {{ color:{mute}; background:transparent; }}
+    QPushButton#Nav {{ text-align:left; border:1px solid transparent; padding:7px 10px; background:transparent; }}
     QPushButton#Nav:hover {{ background:{hover}; }}
-    QPushButton#Nav:focus {{ border-color:{accent}; }}
+    QPushButton#Nav:focus {{ border-color:{focus}; }}
     QPushButton#Nav[active="true"] {{ color:{accent}; background:{selected}; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QListWidget, QTableWidget, QComboBox, QSpinBox {{
         background:{sheet}; border:1px solid {border}; border-radius:10px; padding:6px; selection-background-color:{accent}; selection-color:{on};
     }}
-    QPlainTextEdit#ChatTranscript {{ background:{warm}; border-radius:16px; padding:0; }}
+    QPlainTextEdit#ChatTranscript {{ background:{sheet}; border-radius:14px; padding:0; }}
+    QTextEdit#CardMeaning {{ background:transparent; border:0; padding:4px; font-size:17px; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color:{accent}; }}
     QComboBox {{ padding-right:24px; }}
     QComboBox QAbstractItemView {{ background:{sheet}; border:1px solid {border}; padding:4px;
@@ -221,13 +245,20 @@ def stylesheet(dark):
     QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color:{accent}; }}
     QCheckBox::indicator:checked {{ border-color:{accent}; background:{accent}; }}
     QCheckBox::indicator:disabled {{ border-color:{border}; background:{faint}; }}
+    QCheckBox::indicator:checked:disabled {{ border-color:{focus}; background:{focus}; }}
     QTableWidget {{ alternate-background-color:{faint}; gridline-color:{border}; }}
     QHeaderView::section {{ background:{faint}; color:{mute}; font-weight:650; padding:9px; border:0; border-bottom:1px solid {border}; }}
-    QTabWidget::pane {{ border:1px solid {border}; margin-top:-1px; background:{sheet}; border-radius:10px; }}
-    QTabBar::tab {{ background:{faint}; border:1px solid {border}; padding:8px 16px; border-top-left-radius:8px; border-top-right-radius:8px; }}
-    QTabBar::tab:selected {{ background:{sheet}; color:{accent}; font-weight:700; }}
+    QTabWidget::pane {{ border:0; border-top:1px solid {border}; background:{bg}; }}
+    QTabBar::tab {{ background:transparent; color:{mute}; border:0; border-bottom:2px solid transparent; padding:9px 15px; }}
+    QTabBar::tab:hover {{ background:{hover}; }}
+    QTabBar::tab:focus {{ border-bottom-color:{focus}; }}
+    QTabBar::tab:selected {{ border-bottom-color:{accent}; color:{accent}; font-weight:700; }}
     QListWidget::item {{ padding:7px 9px; border-radius:6px; }}
     QListWidget::item:selected {{ background:{accent}; color:{on}; }}
+    QListWidget#AssistantTasks {{ background:transparent; border:1px solid transparent; padding:0; }}
+    QListWidget#AssistantTasks:focus {{ border-color:{focus}; }}
+    QListWidget#AssistantTasks::item:hover {{ background:{hover}; }}
+    QListWidget#AssistantTasks::item:selected {{ background:{selected}; color:{ink}; }}
     QRadioButton {{ padding:9px 5px; }}
     QProgressBar {{ border:0; background:{border}; height:7px; border-radius:3px; color:{ink}; }}
     QProgressBar::chunk {{ background:{accent}; border-radius:3px; }}
@@ -237,7 +268,7 @@ def stylesheet(dark):
     QScrollBar:vertical {{ background:{sheet}; width:9px; margin:2px 0; }}
     QScrollBar::handle:vertical {{ background:{border}; min-height:22px; border-radius:4px; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
-    QSplitter::handle {{ background:{bg}; width:7px; }}
+    QSplitter::handle {{ background:{bg}; width:8px; }}
     """.format(**theme_colors(dark))
 
 

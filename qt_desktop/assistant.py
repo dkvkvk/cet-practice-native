@@ -5,12 +5,13 @@ from ctypes import wintypes
 import os
 from PySide6.QtCore import QObject, QThreadPool, Qt, Signal
 from PySide6.QtGui import QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QLineEdit, QMessageBox, QPlainTextEdit, QVBoxLayout)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QVBoxLayout,
+                               QWidget)
 
 from assistant_client import TASKS, ask_model, chat_endpoint
 from runtime import read_json, write_json
-from ui import ChoiceBox, box, button, choose, label, reader, toolbar, Job
+from ui import Job, box, button, choose, divider, label, reader, toolbar
 
 
 class DataBlob(ctypes.Structure):
@@ -146,11 +147,9 @@ class ModelSettings(QDialog):
         super().reject()
 
 
-class AssistantDialog(QDialog):
-    def __init__(self, profile, parent, draft="", task="general", snapshot_provider=None):
-        super().__init__(parent)
-        self.setWindowTitle("AI 学习助手")
-        self.resize(810, 680)
+class AssistantPanel(QWidget):
+    def __init__(self, profile, snapshot_provider=None):
+        super().__init__()
         self.snapshot_provider = snapshot_provider
         self.snapshot = None
         self.config = profile / "assistant-config.json"
@@ -158,60 +157,104 @@ class AssistantDialog(QDialog):
         self.messages = read_json(self.history, [])
         self.job = None
         self.last_reply = ""
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(12)
-        header, header_body = box("AssistantHeader", 16, 8)
-        header_body.addWidget(label("AI 学习助手", "Title"))
-        self.model = label("", "Muted")
-        self.settings = button("配置模型", self.configure)
-        self.reset = button("清空对话", self.clear)
-        header_body.addLayout(toolbar(self.model, None, self.settings, self.reset))
-        layout.addWidget(header)
-        self.task = ChoiceBox()
+        layout.setContentsMargins(30, 26, 30, 26)
+        layout.setSpacing(17)
+        layout.addWidget(label("AI 学习助手", "Title"))
+
+        columns = QHBoxLayout()
+        columns.setSpacing(15)
+        methods, methods_body = box("SidePanel", 13, 7)
+        methods.setFixedWidth(222)
+        methods_body.addWidget(label("辅导方式", "Heading"))
+        self.task = QListWidget()
+        self.task.setObjectName("AssistantTasks")
         self.task.setAccessibleName("学习任务")
         for key, (name, _) in TASKS.items():
-            self.task.addItem(name, key)
-        self.task.setCurrentIndex(max(0, self.task.findData(task)))
+            item = QListWidgetItem(name)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            self.task.addItem(item)
+        self.task.setCurrentRow(0)
+        self.task.setMinimumHeight(112)
+        methods_body.addWidget(self.task, 1)
+        methods_body.addWidget(divider())
+        self.model = label("", "Muted")
+        self.model.setAccessibleName("已选模型")
+        self.settings = button("配置模型", self.configure, "Quiet")
+        self.reset = button("清空对话", self.clear, "Quiet")
+        methods_body.addWidget(self.model)
+        methods_body.addLayout(toolbar(self.settings, self.reset, None))
+        columns.addWidget(methods)
+
+        conversation = QVBoxLayout()
+        conversation.setSpacing(10)
+        self.copy_reply = button("复制回复", self.copy_latest, "Quiet")
+        conversation.addLayout(toolbar(label("学习对话", "Heading"), None, self.copy_reply))
         self.context = QCheckBox("带上近期对话")
-        self.context.setChecked(not bool(draft))
-        layout.addLayout(toolbar(self.task, self.context, None))
+        self.context.setChecked(True)
         self.use_records = QCheckBox("允许使用本机学习汇总")
-        self.preview_records = button("查看数据", self.show_snapshot, "AccentSoft")
+        self.preview_records = button("预览汇总", self.show_snapshot, "Quiet")
         self.use_records.toggled.connect(self.load_snapshot)
-        self.task.currentIndexChanged.connect(self.update_coach_controls)
-        layout.addLayout(toolbar(self.use_records, self.preview_records, None))
+        self.task.currentRowChanged.connect(self.update_coach_controls)
         self.sources = label("", "Kicker")
         self.sources.hide()
-        layout.addWidget(self.sources)
+        conversation.addWidget(self.sources)
         self.chat = QPlainTextEdit(readOnly=True)
         self.chat.setObjectName("ChatTranscript")
         self.chat.setAccessibleName("学习对话")
-        self.chat.setPlaceholderText("发一条消息，开始本次学习。")
         self.chat.document().setDocumentMargin(15)
-        layout.addWidget(self.chat, 1)
+        conversation.addWidget(self.chat, 1)
+        conversation.addLayout(toolbar(self.context, None))
+        self.records_area, records = box("Flat", 0, 0)
+        records.addLayout(toolbar(self.use_records, self.preview_records, None))
+        conversation.addWidget(self.records_area)
         self.prompt = QPlainTextEdit()
-        self.prompt.setMaximumHeight(130)
+        self.prompt.setMaximumHeight(114)
+        self.prompt.setMinimumHeight(78)
         self.prompt.setAccessibleName("提问内容")
-        self.prompt.setPlaceholderText("输入词义、语法或真题问题。发送前可编辑准备好的题目文本。")
-        self.prompt.setPlainText(draft)
-        layout.addWidget(self.prompt)
-        self.status = label("输入和勾选的数据会发送给所选模型。Ctrl+Enter 发送。", "Muted")
+        self.prompt.setPlaceholderText("输入问题，或编辑从题目带入的内容。")
+        conversation.addWidget(self.prompt)
+        self.status = label("输入和勾选的数据会发送给所选模型。", "Muted")
         self.submit = button("发送", self.send, "Primary")
+        self.submit.setToolTip("发送 · Ctrl+Enter")
         self.stop = button("停止生成", self.cancel_reply)
-        self.copy_reply = button("复制回复", self.copy_latest)
-        layout.addWidget(self.status)
-        layout.addLayout(toolbar(self.copy_reply, None, self.stop, self.submit))
+        conversation.addLayout(toolbar(self.status, None, self.stop, self.submit))
+        columns.addLayout(conversation, 1)
+        layout.addLayout(columns, 1)
         shortcut = QShortcut(QKeySequence("Ctrl+Return"), self)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut.activated.connect(self.send)
         self.update_coach_controls()
         self.refresh()
         self.set_busy(False)
 
+    def prepare(self, draft, task):
+        if not draft:
+            return
+        if self.job is not None:
+            self.status.setText("当前回复还在生成，结束后可重新打开题目或词卡发起提问。")
+            return
+        previous = self.prompt.toPlainText().strip()
+        if previous and previous != draft.strip() and not choose(self, "用这次的内容替换未发送的问题？", "AI 学习助手"):
+            return
+        self.task.setCurrentRow(list(TASKS).index(task))
+        self.context.setChecked(False)
+        self.use_records.setChecked(False)
+        self.sources.hide()
+        self.prompt.setPlainText(draft)
+        self.prompt.setFocus()
+
+    def task_key(self):
+        item = self.task.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else "general"
+
     def refresh(self):
         settings = read_json(self.config, {})
-        self.model.setText(settings.get("model") or "尚未设置模型")
+        model = settings.get("model")
+        name = model or "尚未配置模型"
+        self.model.setText(self.model.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 187))
+        self.model.setToolTip(model or "")
+        self.chat.setPlaceholderText("输入一个问题开始学习。" if model else "先配置模型，再发送你的问题。")
         self.chat.clear()
         for item in self.messages:
             self.add_turn("我" if item["role"] == "user" else "助手", item["content"])
@@ -232,12 +275,11 @@ class AssistantDialog(QDialog):
         self.chat.ensureCursorVisible()
 
     def update_coach_controls(self):
-        in_coach = self.task.currentData() == "coach"
+        in_coach = self.task_key() == "coach"
         is_coach = in_coach and self.snapshot_provider is not None
         if in_coach:
             self.context.setChecked(False)
-        self.use_records.setVisible(is_coach)
-        self.preview_records.setVisible(is_coach)
+        self.records_area.setVisible(is_coach)
         if not is_coach:
             self.use_records.setChecked(False)
             self.sources.hide()
@@ -280,7 +322,11 @@ class AssistantDialog(QDialog):
 
     def clear(self):
         if self.messages and choose(self, "清空本机保存的助手对话？"):
-            write_json(self.history, [])
+            try:
+                write_json(self.history, [])
+            except OSError:
+                self.status.setText("本机对话清空失败。")
+                return
             self.messages.clear()
             self.sources.hide()
             self.refresh()
@@ -315,7 +361,7 @@ class AssistantDialog(QDialog):
             return
         entry = {"role": "user", "content": user_text}
         outbound = [*self.messages[-8:], entry] if self.context.isChecked() else [entry]
-        task = self.task.currentData()
+        task = self.task_key()
         snapshot = self.snapshot if task == "coach" and self.use_records.isChecked() else None
         progress = ReplySignals()
         self.refresh()
@@ -382,15 +428,14 @@ class AssistantDialog(QDialog):
         QThreadPool.globalInstance().start(job)
 
     def set_busy(self, busy):
-        for control in (self.submit, self.reset, self.settings, self.task, self.context, self.use_records):
+        for control in (self.submit, self.settings, self.task, self.context, self.use_records):
             control.setEnabled(not busy)
+        self.reset.setEnabled(bool(self.messages) and not busy)
         self.preview_records.setEnabled(not busy and bool(self.snapshot))
+        self.stop.setVisible(busy)
         self.stop.setEnabled(busy)
         self.copy_reply.setEnabled(bool(self.last_reply) and not busy)
         self.prompt.setReadOnly(busy)
         if not busy:
             self.job = None
 
-    def reject(self):
-        self.cancel_reply()
-        super().reject()

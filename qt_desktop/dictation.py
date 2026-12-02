@@ -25,7 +25,7 @@ class DictationDialog(QDialog):
         body = QVBoxLayout(self)
         body.setContentsMargins(22, 17, 22, 18)
         body.addWidget(label("精听与听写", "Title"))
-        player, tools = box()
+        player, tools = box("AudioShelf", 14, 8)
         tools.addWidget(audio)
         self.loop = QCheckBox("循环 A–B")
         self.range = label("", "Kicker")

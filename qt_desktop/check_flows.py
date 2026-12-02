@@ -158,7 +158,7 @@ def verify_study_plans(window, app, report, paper, questions):
     assert window.today.pending_audio["id"] == sid
     assert all(control.isEnabled() for control in window.today.actions)
     assert window.grab().save(str(report / "today-review.png"))
-    window.today.start_words()
+    window.today.primary.click()
     assert window.current == "words" and window.words.total == 10
     window.words.show_meaning()
     window.words.rate(True)

@@ -18,15 +18,15 @@ import httpx
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QDialog
 
-from assistant import AssistantDialog, ModelSettings, protect
+from assistant import ModelSettings, protect
 from check_flows import until
 from desktop_main import Window, create_application
 from esq import ESQPackage
 from lan import FORMAT, Pairing, Share, current_snapshot, exchange, merge_snapshot
 from practice import Practice
 from runtime import read_json, write_json
-from study_plans import coach_snapshot
 from tools_dialogs import LanDialog, UpdateDialog
 from updater import API_URL, RELEASES, check_update, fetch_installer, release_update
 
@@ -199,18 +199,24 @@ def verify_assistant(window, app, report):
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        dialog = AssistantDialog(window.content.profile, window, "Explain the sentence.", "hint")
+        dialog = window.assistant_panel()
         key = protect("test-model-key")
         assert "test-model-key" not in key and protect(key, decrypt=True) == "test-model-key"
         write_json(dialog.config, {"base": f"http://127.0.0.1:{server.server_port}/v1", "model": "fixture-english",
                                   "protected_key": key})
         dialog.refresh()
-        dialog.show()
-        assert dialog.task.currentData() == "hint" and not dialog.context.isChecked()
+        window.show_assistant("Explain the sentence.", task="hint")
+        assert window.current == "assistant" and dialog.isVisible()
+        assert dialog.task_key() == "hint" and not dialog.context.isChecked()
         dialog.send()
         until(app, lambda: "The sentence " in dialog.chat.toPlainText())
         assert dialog.job is not None and dialog.stop.isEnabled()
         assert "internal text" not in dialog.chat.toPlainText()
+        running = dialog.job
+        window.go("words")
+        assert not dialog.isVisible()
+        window.navigation["assistant"].click()
+        assert dialog.job is running and dialog.isVisible()
         server.continue_reply.set()
         until(app, lambda: dialog.job is None)
         assert read_json(dialog.history, [])[-1]["content"] == "The sentence describes a time."
@@ -232,10 +238,10 @@ def verify_assistant(window, app, report):
         assert read_json(dialog.history, [])[-1]["content"] == "The request completed without streaming."
         assert dialog.copy_reply.isEnabled()
         app.processEvents()
-        assert dialog.grab().save(str(report / "assistant.png"))
-        dialog.close()
-        coach = AssistantDialog(window.content.profile, window, "只给通用复习建议。", "coach", lambda: coach_snapshot(window))
-        coach.show()
+        assert window.grab().save(str(report / "assistant.png"))
+        window.show_assistant("只给通用复习建议。", task="coach")
+        coach = window.assistant
+        assert coach is dialog and coach.task_key() == "coach"
         assert not coach.use_records.isChecked() and not coach.preview_records.isEnabled()
         coach.send()
         until(app, lambda: coach.job is None)
@@ -248,10 +254,10 @@ def verify_assistant(window, app, report):
         until(app, lambda: coach.job is None)
         assert "近 7 天交卷 1 次" in coach.chat.toPlainText()
         assert "近期作答" in coach.sources.text() and "词卡进度" not in coach.sources.text()
-        assert coach.grab().save(str(report / "assistant-coach.png"))
+        assert window.grab().save(str(report / "assistant-coach.png"))
         window.set_theme(True, save=False)
         app.processEvents()
-        assert coach.grab().save(str(report / "assistant-coach-dark.png"))
+        assert window.grab().save(str(report / "assistant-coach-dark.png"))
         window.set_theme(False, save=False)
         coach.prompt.setPlainText("测试未授权工具。")
         coach.send()
@@ -262,7 +268,17 @@ def verify_assistant(window, app, report):
         coach.send()
         until(app, lambda: coach.job is None)
         assert "已结合本机汇总" in coach.chat.toPlainText() and "词卡进度" in coach.sources.text()
-        coach.close()
+        window.go("review")
+        visited = []
+        def visit_context(dialog_window):
+            assert dialog.parentWidget() is dialog_window and dialog.task_key() == "options"
+            assert dialog.prompt.toPlainText() == "请解释这道题。"
+            visited.append(True)
+            return QDialog.DialogCode.Rejected
+        owner = QDialog(window)
+        with patch.object(QDialog, "exec", visit_context):
+            window.show_assistant("请解释这道题。", owner, "options")
+        assert visited and window.current == "review" and dialog.parentWidget() is window.assistant_page
         settings = ModelSettings(dialog.config, window)
         settings.show()
         settings.probe()
@@ -319,12 +335,12 @@ def verify_lan(window, sid, report):
 
 
 def verify_updater(window, app, report):
-    filename = "CET-Practice-Setup-2.3.3-win-x64.exe"
+    filename = "CET-Practice-Setup-2.4.1-win-x64.exe"
     payload = b"MZFake updater test file, never executed"
-    url = f"{RELEASES}/download/v2.3.3/{filename}"
-    metadata = {"tag_name": "v2.3.3", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
+    url = f"{RELEASES}/download/v2.4.1/{filename}"
+    metadata = {"tag_name": "v2.4.1", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
         "digest": "sha256:" + hashlib.sha256(payload).hexdigest(), "browser_download_url": url}]}
-    assert release_update(metadata, current="2.4.0") is None
+    assert release_update(metadata, current="2.4.1") is None
 
     def response(request):
         if str(request.url) == API_URL:
@@ -340,7 +356,7 @@ def verify_updater(window, app, report):
         dialog.show()
         dialog.lookup()
         until(app, lambda: dialog.job is None)
-        assert dialog.download.isEnabled() and dialog.update.version == "2.3.3"
+        assert dialog.download.isEnabled() and dialog.update.version == "2.4.1"
         dialog.fetch()
         until(app, lambda: dialog.job is None)
         assert dialog.install.isEnabled() and dialog.path.read_bytes() == payload

@@ -56,11 +56,12 @@ class Audio(QWidget):
         self.output.setVolume(0.75)
         body = QVBoxLayout(self)
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(5)
+        body.setSpacing(6)
         self.toggle = button("播放", self.play, "Primary")
         self.time = label("00:00 / 00:00", "Muted")
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 0)
+        self.slider.setEnabled(False)
         self.slider.setAccessibleName("听力播放进度")
         self.slider.sliderMoved.connect(self.player.setPosition)
         self.slider.sliderReleased.connect(lambda: self.player.setPosition(self.slider.value()))
@@ -81,13 +82,9 @@ class Audio(QWidget):
         self.volume.setFixedWidth(70)
         self.volume.setAccessibleName("听力音量")
         self.volume.valueChanged.connect(lambda value: self.output.setVolume(value / 100))
-        row = QHBoxLayout()
-        for control in (self.toggle, self.time):
-            row.addWidget(control)
-        row.addWidget(self.slider, 2)
-        for control in (self.speed, self.passages, self.volume):
-            row.addWidget(control)
-        body.addLayout(row)
+        body.addLayout(toolbar(self.toggle, self.time, None, label("倍速", "Muted"), self.speed, self.passages,
+                               label("音量", "Muted"), self.volume))
+        body.addWidget(self.slider)
         self.feedback = label("", "Muted")
         body.addWidget(self.feedback)
         self.player.positionChanged.connect(self._position_changed)
@@ -186,6 +183,7 @@ class Audio(QWidget):
 
     def _duration_changed(self, duration):
         self.slider.setMaximum(duration)
+        self.slider.setEnabled(duration > 0)
         self._position_changed(self.player.position())
         if not duration:
             return
@@ -341,17 +339,33 @@ class Practice(QDialog):
         title = paper_title(self.paper)
         mode = "听力专项" if self.listening else {"full": "整卷练习", "passage": "篇目练习",
                                                     "mock": "限时模考"}.get(self.session["mode"], "复习练习")
-        header, header_body = box("Card", 13, 5)
-        self.title = label(f"{title}  ·  {mode}", "Heading")
+        header, header_body = box("Flat", 0, 5)
+        self.title = label(title, "FocusTitle")
         self.timer_control = button("", self.toggle_timer)
         self.timer_control.setToolTip("暂停或继续计时。答题和听力仍可操作。")
-        self.save_button = button("保存进度", self.manual_save)
-        self.submit_button = button("交卷", self.submit, "Primary")
-        header_body.addLayout(toolbar(self.title, None, self.timer_control, self.save_button, self.submit_button, button("返回", self.close)))
+        self.save_button = button("保存进度", self.manual_save, "Quiet")
+        self.submit_button = button("交卷", self.submit)
+        title_block = QVBoxLayout()
+        title_block.setSpacing(2)
+        title_block.addWidget(label(mode, "Kicker"))
+        title_block.addWidget(self.title)
+        header_row = toolbar(self.timer_control, self.save_button, self.submit_button, button("返回", self.close, "Quiet"))
+        header_row.insertLayout(0, title_block, 1)
+        header_body.addLayout(header_row)
         self.result = label("", "Kicker")
         self.mock_report = button("模考复盘", self.show_mock_report)
         header_body.addLayout(toolbar(self.result, None, self.mock_report))
         shell.addWidget(header)
+
+        self.audio = Audio(self.app.content)
+        previous = self.session.get("audio_paper_key")
+        if previous:
+            self.audio.position_by_paper[previous] = int(1000 * (self.session.get("audio_pos") or 0))
+        self.audio_shelf, audio_body = box("AudioShelf", 12, 5)
+        self.dictation = button("精听与听写", self.open_dictation, "Quiet")
+        audio_body.addLayout(toolbar(label("听力播放器", "Heading"), None, self.dictation))
+        audio_body.addWidget(self.audio)
+        shell.addWidget(self.audio_shelf)
 
         columns = QSplitter(Qt.Orientation.Horizontal)
         columns.setChildrenCollapsible(False)
@@ -399,9 +413,9 @@ class Practice(QDialog):
         self.stem = label("")
         self.stem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.verdict = label("", "Kicker")
-        self.detail_button = button("解析与笔记", self.details)
-        self.star = button("收藏此题", self.favorite)
-        self.ask = button("问 AI", self.ask_assistant)
+        self.detail_button = button("解析与笔记", self.details, "Quiet")
+        self.star = button("收藏此题", self.favorite, "Quiet")
+        self.ask = button("问 AI", self.ask_assistant, "Quiet")
         self.prev = button("← 上一题", lambda: self.step(-1))
         self.next = button("下一题 →", lambda: self.step(1), "Primary")
         answer_body.addLayout(toolbar(self.question_title, None, self.shuffle))
@@ -430,17 +444,8 @@ class Practice(QDialog):
         columns.setStretchFactor(1, 3)
         columns.setStretchFactor(2, 3)
 
-        self.audio = Audio(self.app.content)
-        previous = self.session.get("audio_paper_key")
-        if previous:
-            self.audio.position_by_paper[previous] = int(1000 * (self.session.get("audio_pos") or 0))
         self.status = label("进度每 5 秒自动保存。", "Muted")
-        footer, footer_body = box("Card", 10, 4)
-        footer_body.addWidget(self.audio)
-        self.dictation = button("精听与听写", self.open_dictation)
-        footer_body.addLayout(toolbar(self.dictation, None))
-        footer_body.addWidget(self.status)
-        shell.addWidget(footer)
+        shell.addWidget(self.status)
         for key, handler in (("Ctrl+S", self.manual_save), ("Alt+Left", lambda: self.step(-1)), ("Alt+Right", lambda: self.step(1))):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(handler)
@@ -599,7 +604,7 @@ class Practice(QDialog):
             self.audio.select(key, tracks[0] if tracks else self.audio_paths.get(key, ""))
         else:
             self.audio.player.pause()
-        self.audio.setVisible(q["section"] == "listening")
+        self.audio_shelf.setVisible(q["section"] == "listening")
         self.dictation.setVisible(q["section"] == "listening" and not testing)
         self.dictation.setEnabled(bool(self.audio.asset and self.app.content.audio_available(self.audio.asset)))
 

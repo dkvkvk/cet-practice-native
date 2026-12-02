@@ -8,15 +8,16 @@ import threading
 
 from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QGridLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
-    QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+    QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage
-from assistant import AssistantDialog
+from assistant import AssistantPanel
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
-from ui import ChoiceBox, HeroImage, Job, box, button, choose, label, opened_file, scroll_body, set_rows, stylesheet, table, toolbar
+from ui import (ChoiceBox, Job, box, button, choose, divider, label, opened_file, scroll_body, set_rows,
+                stylesheet, table, toolbar)
 from tools_dialogs import LanDialog, UpdateDialog
 from study_plans import MockSetup, StudyReport, TodayPage, coach_snapshot
 from updater import VERSION
@@ -48,28 +49,15 @@ class Papers(QWidget):
         shell.setContentsMargins(0, 0, 0, 0)
         scroller, body = scroll_body()
         shell.addWidget(scroller)
-        self.hero, hero_layout = box("Hero", 22, 8)
-        hero_line = QHBoxLayout()
-        hero_line.setSpacing(24)
-        intro = QVBoxLayout()
-        intro.setSpacing(7)
-        intro.addStretch(1)
-        self.heading = label("今天练哪一套？", "Title")
+        header, intro = box("Flat", 0, 5)
+        self.heading = label("试卷库", "Title")
         intro.addWidget(self.heading)
-        self.subtitle = label("四六级历年真题和考研英语。按试卷练习，听力按需缓存。", "Muted")
+        self.subtitle = label("打开一套真题练习，或按分区限时模考。", "Muted")
         intro.addWidget(self.subtitle)
-        intro.addSpacing(3)
-        intro.addLayout(toolbar(button("背单词", lambda: window.go("words")), None))
-        intro.addStretch(1)
-        hero_line.addLayout(intro, 3)
-        picture = HeroImage()
-        picture.setMaximumHeight(191)
-        hero_line.addWidget(picture, 2)
-        hero_layout.addLayout(hero_line)
-        body.addWidget(self.hero)
+        body.addWidget(header)
 
-        self.gate, gate_body = box("Card", 21, 8)
-        self.gate_title = label("下载真题资料", "Heading")
+        self.gate, gate_body = box("FocusPanel", 22, 11)
+        self.gate_title = label("下载真题资料", "FocusTitle")
         gate_body.addWidget(self.gate_title)
         download_mib = self.window.content.bank_download_bytes() / (1024 * 1024)
         self.gate_caption = label(f"首次做题从 GitHub 下载题库，约 {download_mib:.0f} MiB。", "Muted")
@@ -83,7 +71,7 @@ class Papers(QWidget):
         gate_body.addLayout(toolbar(self.download, self.local_archive, button("导入 ESQ", self.window.choose_esq), None))
         body.addWidget(self.gate)
 
-        self.library, sheet = box("Card", 17, 10)
+        self.library, sheet = box("Flat", 0, 12)
         self.library.setVisible(False)
         self.year = ChoiceBox()
         self.year.setAccessibleName("年份")
@@ -97,22 +85,42 @@ class Papers(QWidget):
         for text, key in (("全部进度", ""), ("未开始", "not_started"), ("进行中", "in_progress"), ("已交卷", "done")):
             self.progress_filter.addItem(text, key)
         self.search = QLineEdit(placeholderText="搜索年份、套数或试卷名称")
+        self.search.setAccessibleName("搜索试卷")
         self.hits = label("", "Muted")
-        sheet.addLayout(toolbar(label("试卷库", "Heading"), None, self.hits))
         sheet.addLayout(toolbar(self.year, self.variant, self.progress_filter, self.search))
+        self.passage = button("随机篇目", self.open_passage, "Quiet")
+        sheet.addLayout(toolbar(self.hits, None, self.passage))
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
         self.table = table(["试卷", "试题", "听力", "练习进度"])
+        self.table.setAccessibleName("试卷列表")
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.setMinimumHeight(268)
+        self.table.horizontalHeader().setStretchLastSection(False)
+        self.table.setMinimumSize(285, 330)
         self.table.cellDoubleClicked.connect(lambda *_: self.open_selected(False))
         self.table.itemSelectionChanged.connect(self.selection_changed)
-        sheet.addWidget(self.table, 1)
+        split.addWidget(self.table)
+        detail, actions = box("SidePanel", 18, 10)
+        detail.setMinimumWidth(204)
+        detail.setMaximumWidth(320)
+        self.selected_title = label("", "FocusTitle")
+        self.selected_meta = label("", "Muted")
+        actions.addWidget(self.selected_title)
+        actions.addWidget(self.selected_meta)
+        actions.addSpacing(5)
         self.start = button("开始练习", lambda: self.open_selected(False), "Primary")
-        self.restart = button("重新练习", lambda: self.open_selected(True))
+        self.restart = button("重新练习", lambda: self.open_selected(True), "Quiet")
         self.audio = button("听力专项", self.open_audio)
-        self.passage = button("随机篇目", self.open_passage)
         self.mock = button("限时模考", self.open_mock)
-        sheet.addLayout(toolbar(self.start, self.passage, self.mock, self.audio, self.restart, None))
+        for control in (self.start, self.mock, self.audio, self.restart):
+            actions.addWidget(control)
+        actions.addStretch(1)
+        split.addWidget(detail)
+        split.setSizes([610, 250])
+        split.setStretchFactor(0, 1)
+        sheet.addWidget(split, 1)
         body.addWidget(self.library, 1)
+        body.addStretch(0)
         self.year.currentIndexChanged.connect(lambda _: self.filter())
         self.variant.currentIndexChanged.connect(lambda _: self.filter())
         self.progress_filter.currentIndexChanged.connect(lambda _: self.filter())
@@ -122,9 +130,10 @@ class Papers(QWidget):
     @safe
     def reload(self, listening=False, reset=True):
         self.listening = listening
-        self.heading.setText("开始一组精听" if listening else "今天练哪一套？")
-        self.subtitle.setText("单独练听力，支持篇目跳转、倍速和交卷复盘。" if listening else
-                              "四六级历年真题和考研英语。按试卷练习，听力按需缓存。")
+        self.heading.setText("听力专项" if listening else "试卷库")
+        self.subtitle.setText("选择一套录音，按篇目练习或复盘。" if listening else "打开一套真题练习，或按分区限时模考。")
+        self.table.setColumnHidden(1, listening)
+        self.table.horizontalHeaderItem(3).setText("整卷进度" if listening else "练习进度")
         custom = self.window.exam == "esq"
         active = self.window.api.client is not None and (custom or self.window.api.public_ready)
         self.gate_title.setText("导入自定义题库" if custom else "下载真题资料")
@@ -155,7 +164,9 @@ class Papers(QWidget):
     def filter(self):
         if self.window.api.client is None:
             return
-        year, status = self.year.currentData(), self.progress_filter.currentData()
+        previous = self.item()
+        year = self.year.currentData()
+        status = self.progress_filter.currentData()
         kind = self.variant.currentData() if self.window.exam == "kaoyan" else ""
         query = self.search.text().strip().casefold()
         found = []
@@ -181,7 +192,9 @@ class Papers(QWidget):
                               {"in_progress": f"进行中 · 已答 {row.get('active_answered', 0)}",
                                "done": "已交卷"}.get(row.get("status"), "未开始")) for row in found])
         if self.rows:
-            self.table.selectRow(0)
+            selected = next((index for index, row in enumerate(self.rows)
+                             if previous and row["paper_key"] == previous["paper_key"]), 0)
+            self.table.selectRow(selected)
         self.selection_changed()
 
     def item(self):
@@ -190,6 +203,17 @@ class Papers(QWidget):
 
     def selection_changed(self):
         row = self.item()
+        self.selected_title.setText(paper_title(row) if row else "选择一套试卷")
+        if row and self.listening:
+            asset = row.get("audio_path")
+            description = "录音已缓存，可离线练习。" if self.window.content.audio_path(asset) else "开始练习后可单独下载这套录音。"
+        elif row:
+            state = {"in_progress": f"进行中，已答 {row.get('active_answered', 0)} 题",
+                     "done": "已交卷"}.get(row.get("status"), "未开始")
+            description = f"{row.get('objective_total') or '—'} 道可判分题 · {state}"
+        else:
+            description = "从列表里选择试卷，或调整上方筛选条件。"
+        self.selected_meta.setText(description)
         self.start.setEnabled(row is not None)
         self.restart.setEnabled(bool(row and (row.get("active_session_id") or row.get("last_submitted_session_id"))))
         self.audio.setEnabled(bool(row and self.window.content.audio_available(row.get("audio_path"))))
@@ -299,8 +323,9 @@ class Review(QWidget):
         self.window = window
         self.rows = []
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(26, 16, 26, 18)
-        layout.addWidget(label("复习空间", "Title"))
+        layout.setContentsMargins(30, 26, 30, 26)
+        layout.setSpacing(13)
+        layout.addWidget(label("错题与收藏", "Title"))
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
         self.boards = []
@@ -311,34 +336,40 @@ class Review(QWidget):
             ("练习历史", ["试卷", "模式", "交卷时间", "正确", "错误", "正确率"]),
         )
         self.section = ChoiceBox()
+        self.section.setAccessibleName("错题题型")
         self.pending = QCheckBox("只看未掌握")
         self.pending.setChecked(True)
         self.wrong_order = ChoiceBox()
+        self.wrong_order.setAccessibleName("错题排序")
         self.wrong_order.addItem("按最近出错", False)
         self.wrong_order.addItem("高频错题优先", True)
         self.summary = []
         for index, (title, columns) in enumerate(definitions):
-            page, body = box("Card", 14, 9)
+            page, body = box("Flat", 0, 11)
+            body.setContentsMargins(0, 14, 0, 0)
             data = table(columns)
+            data.setAccessibleName(title)
             data.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             data.horizontalHeader().setSectionResizeMode(2 if index < 2 else 0, QHeaderView.ResizeMode.Stretch)
             summary = label("", "Muted")
             self.summary.append(summary)
             search = QLineEdit(placeholderText="搜索题目、试卷或者文本")
-            actions = [search]
+            search.setAccessibleName(f"搜索{title}")
+            actions = []
             if index == 0:
                 body.addLayout(toolbar(search, self.section, self.wrong_order, self.pending))
                 actions = [button("重做当前筛选", lambda: self.redo(True), "Primary"),
                            button("重做选中", lambda: self.redo(False))]
+            else:
+                body.addWidget(search)
             if index == 1:
                 actions += [button("重做选中", lambda: self.redo(False), "Primary"), button("取消选中收藏", self.remove_favorite)]
             if index == 2:
                 actions += [button("加入单词本", self.mark_words), button("导出标记", self.export_marks), button("删除选中", self.delete_marks)]
             if index in {0, 1, 3}:
                 actions.append(button("打开详情", self.open_row))
-            body.addLayout(toolbar(*actions))
             body.addWidget(data, 1)
-            body.addWidget(summary)
+            body.addLayout(toolbar(summary, None, *actions))
             self.tabs.addTab(page, title)
             self.boards.append((data, search))
             search.textChanged.connect(lambda _: self.filter())
@@ -483,7 +514,8 @@ class Report(QWidget):
         super().__init__()
         self.window = window
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(26, 16, 26, 18)
+        layout.setContentsMargins(30, 26, 30, 26)
+        layout.setSpacing(12)
         layout.addWidget(label("题库报告", "Title"))
         self.summary = label("", "Kicker")
         self.evidence = label("", "Muted")
@@ -530,9 +562,10 @@ class Preferences(QWidget):
         wrapper.setContentsMargins(0, 0, 0, 0)
         wrapper.addWidget(scroll)
         body.addWidget(label("设置与备份", "Title"))
-        settings, content = box()
+        settings, content = box("Flat", 0, 11)
         content.addWidget(label("桌面与资料", "Heading"))
         theme = ChoiceBox()
+        theme.setAccessibleName("界面外观")
         theme.addItem("浅色", False)
         theme.addItem("深色", True)
         theme.setCurrentIndex(int(bool(window.prefs.get("dark"))))
@@ -550,12 +583,14 @@ class Preferences(QWidget):
         self.sources = label("", "Muted")
         content.addWidget(self.sources)
         body.addWidget(settings)
-        backups, content = box()
+        body.addWidget(divider())
+        backups, content = box("Flat", 0, 11)
         content.addWidget(label("学习记录", "Heading"))
         content.addWidget(label("导出练习进度、错题、收藏、笔记、标记和词卡。可导入原版备份。", "Muted"))
         content.addLayout(toolbar(button("导出备份", self.export_backup, "Primary"), button("导入并合并", self.import_backup), None))
         body.addWidget(backups)
-        tools, content = box()
+        body.addWidget(divider())
+        tools, content = box("Flat", 0, 11)
         content.addWidget(label("导入、同步与更新", "Heading"))
         content.addLayout(toolbar(button("导入 ESQ 题库", window.choose_esq),
                                   button("局域网同步", window.show_lan), button("检查更新", window.show_updates), None))
@@ -640,43 +675,47 @@ class Window(QMainWindow):
         shell = QHBoxLayout(main)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
-        sidebar, sidebar_body = box("Sidebar", 16, 6)
-        sidebar.setFixedWidth(186)
-        sidebar_body.addWidget(label("英语研习室", "Brand"))
-        sidebar_body.addWidget(label("CET Practice", "Muted"))
+        sidebar, sidebar_body = box("Sidebar", 14, 4)
+        sidebar.setFixedWidth(206)
+        mark = label("英", "BrandMark")
+        mark.setFixedSize(34, 34)
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand = QVBoxLayout()
+        brand.setSpacing(0)
+        brand.addWidget(label("英语研习室", "Brand"))
+        brand.addWidget(label("CET Practice", "Muted"))
+        masthead = toolbar(mark)
+        masthead.addLayout(brand, 1)
+        sidebar_body.addLayout(masthead)
         sidebar_body.addSpacing(13)
-        self.navigation = {}
-        for key, title in (("today", "今日复习"), ("words", "背单词"), ("listening", "听力专项"), ("papers", "试卷库"),
-                           ("review", "复习空间"), ("study", "薄弱项报告"), ("report", "题库报告"), ("settings", "设置与备份")):
-            if key in ("review", "settings"):
-                sidebar_body.addSpacing(10)
-            nav = button(title, lambda name=key: self.go(name), "Nav")
-            self.navigation[key] = nav
-            sidebar_body.addWidget(nav)
-        sidebar_body.addStretch(1)
-        sidebar_body.addWidget(button("AI 学习助手", self.show_assistant, "AccentSoft"))
-        self.status = label("词卡可离线使用", "Muted")
-        sidebar_body.addWidget(self.status)
-        shell.addWidget(sidebar)
-
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        top = QWidget()
-        top_layout = toolbar(label("学习工作台", "Heading"), None, label("考试类别", "Muted"))
-        top_layout.setContentsMargins(26, 15, 26, 2)
+        sidebar_body.addWidget(label("考试范围", "NavGroup"))
         self.selector = ChoiceBox()
         self.selector.setAccessibleName("考试类别")
         for key, text in EXAMS.items():
             self.selector.addItem(text, key)
         self.selector.setCurrentIndex(self.selector.findData(self.exam))
         self.selector.currentIndexChanged.connect(self.change_exam)
-        top_layout.addWidget(self.selector)
-        top.setLayout(top_layout)
-        layout.addWidget(top)
+        sidebar_body.addWidget(self.selector)
+        sidebar_body.addSpacing(8)
+        self.navigation = {}
+        for group, entries in (
+            ("学习", (("today", "今日复习"), ("words", "背单词"), ("listening", "听力专项"), ("papers", "试卷库"))),
+            ("复盘", (("review", "错题与收藏"), ("study", "薄弱项报告"), ("report", "题库报告"))),
+            ("工具", (("assistant", "AI 学习助手"), ("settings", "设置与备份"))),
+        ):
+            sidebar_body.addWidget(label(group, "NavGroup"))
+            for key, title in entries:
+                nav = button(title, lambda name=key: self.go(name), "Nav")
+                self.navigation[key] = nav
+                sidebar_body.addWidget(nav)
+            sidebar_body.addSpacing(7)
+        sidebar_body.addStretch(1)
+        sidebar_body.addWidget(divider())
+        sidebar_body.addSpacing(5)
+        self.status = label("词卡可离线使用", "Muted")
+        sidebar_body.addWidget(self.status)
+        shell.addWidget(sidebar)
         self.stack = QStackedWidget()
-        layout.addWidget(self.stack, 1)
         self.papers = Papers(self)
         self.words = VocabularyPage(self.book, self.open_context, self.show_assistant)
         self.review = Review(self)
@@ -684,9 +723,12 @@ class Window(QMainWindow):
         self.preferences = Preferences(self)
         self.today = TodayPage(self)
         self.study = StudyReport(self)
-        for page in [self.today, self.papers, self.words, self.review, self.study, self.report, self.preferences]:
+        self.assistant = None
+        self.assistant_page, _ = box("Flat", 0, 0)
+        for page in [self.today, self.papers, self.words, self.review, self.study, self.report, self.assistant_page,
+                     self.preferences]:
             self.stack.addWidget(page)
-        shell.addWidget(central, 1)
+        shell.addWidget(self.stack, 1)
         self.setCentralWidget(main)
         self.set_theme(self.prefs.get("dark", False), save=False)
         self.go("today")
@@ -703,10 +745,33 @@ class Window(QMainWindow):
     def save_prefs(self):
         write_json(self.settings, self.prefs)
 
+    def assistant_panel(self):
+        if self.assistant is None:
+            self.assistant = AssistantPanel(self.content.profile, lambda: coach_snapshot(self))
+            self.assistant_page.layout().addWidget(self.assistant)
+        return self.assistant
+
     def show_assistant(self, draft="", parent=None, task="general"):
-        dialog = AssistantDialog(self.content.profile, parent or self, draft, task, lambda: coach_snapshot(self))
-        dialog.exec()
-        if dialog.job is None:
+        panel = self.assistant_panel()
+        if not isinstance(parent, QDialog):
+            self.go("assistant")
+            panel.prepare(draft, task)
+            return
+        if panel.job is not None:
+            QMessageBox.information(parent, "AI 学习助手", "已有一条回复正在生成，稍后可再打开这道题提问。")
+            return
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("AI 学习助手")
+        dialog.resize(920, 690)
+        dialog_layout = QVBoxLayout(dialog)
+        dialog_layout.setContentsMargins(0, 0, 0, 0)
+        dialog_layout.addWidget(panel)
+        try:
+            panel.prepare(draft, task)
+            dialog.exec()
+        finally:
+            panel.cancel_reply()
+            self.assistant_page.layout().addWidget(panel)
             dialog.deleteLater()
 
     def show_lan(self):
@@ -776,7 +841,10 @@ class Window(QMainWindow):
             control.style().unpolish(control)
             control.style().polish(control)
         page = {"today": self.today, "papers": self.papers, "listening": self.papers, "words": self.words,
-                "review": self.review, "study": self.study, "report": self.report, "settings": self.preferences}[section]
+                "review": self.review, "study": self.study, "report": self.report, "settings": self.preferences,
+                "assistant": self.assistant_page}[section]
+        if section == "assistant":
+            self.assistant_panel()
         self.stack.setCurrentWidget(page)
         if section in {"papers", "listening"}:
             self.papers.reload(section == "listening", reset=False)
@@ -784,7 +852,7 @@ class Window(QMainWindow):
             page.reload()
         elif section in {"today", "study"}:
             self.study_action(page.refresh)
-        else:
+        elif section != "assistant":
             page.refresh()
 
     @safe
@@ -907,6 +975,8 @@ class Window(QMainWindow):
             self.job.stop.set()
         if self.esq_job:
             self.esq_job.stop.set()
+        if self.assistant is not None:
+            self.assistant.cancel_reply()
         self.api.close()
         event.accept()
 

@@ -60,7 +60,7 @@ def verify_ai_transport():
 def verify(application, output):
     from desktop_main import Window
     from runtime import ASSETS, write_json
-    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtCore import QEvent, QPoint, QRect, Qt
     from PySide6.QtGui import QKeyEvent, QRawFont
 
     output = Path(output)
@@ -74,9 +74,11 @@ def verify(application, output):
         window.resize(1280, 808)
         window.show()
         application.processEvents()
+        def visible_inside(control):
+            return control.isVisible() and window.rect().contains(QRect(control.mapTo(window, QPoint()), control.size()))
         assert not window.content.bank_ready() and window.api.client is None
         assert len(window.book.items) >= 60 and window.papers.download.isEnabled()
-        assert window.current == "today" and window.today.actions[0].isEnabled()
+        assert window.current == "today" and window.today.priority == 0 and visible_inside(window.today.primary)
         for key, exam in ((Qt.Key.Key_Up, "cet4"), (Qt.Key.Key_Down, "cet6")):
             application.sendEvent(window.selector, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
             assert window.selector.currentData() == window.exam == exam
@@ -88,10 +90,17 @@ def verify(application, output):
         assert window.grab().save(str(output / "installed-home.png"))
         window.go("words")
         application.processEvents()
-        assert window.words.reveal.isEnabled()
+        assert window.words.reveal.isEnabled() and visible_inside(window.words.reveal)
         window.words.show_meaning()
         assert window.words.known.isEnabled()
         assert window.grab().save(str(output / "installed-vocabulary.png"))
+        window.resize(1000, 650)
+        window.show_assistant("我今天只有十分钟，怎样安排？", task="coach")
+        application.processEvents()
+        panel = window.assistant
+        assert panel.task_key() == "coach" and not panel.use_records.isChecked()
+        assert visible_inside(panel.submit) and visible_inside(panel.preview_records)
+        assert window.grab().save(str(output / "installed-assistant.png"))
         window.close()
         application.processEvents()
     fixture = os.environ.get("CET_QT_VERIFY_PROFILE")
@@ -110,6 +119,10 @@ def verify(application, output):
             raise AssertionError("Packaged runtime or Qt audio was not ready")
         try:
             wait_for(lambda: native.api.client is not None and len(native.papers.source) == 76)
+            native.go("listening")
+            application.processEvents()
+            assert native.papers.start.isEnabled() and native.papers.selected_meta.text()
+            assert native.grab().save(str(output / "installed-listening-library.png"))
             row = next(row for row in native.papers.source if native.content.audio_path(row.get("audio_path")))
             player = Audio(native.content)
             try:
@@ -126,5 +139,6 @@ def verify(application, output):
     write_json(output / "installed-check.json", {"native": "PySide6 Qt Widgets", "offline_words": True,
         "exam_bank_inside_installer": False, "audio_inside_installer": False, "headphone_illustration": True,
         "installed_backend_and_player": bool(fixture), "chinese_font": application.font().family(),
-        "installed_ai_stream": True, "installed_study_agent": True, "installed_choice_keyboard": True})
+        "installed_ai_stream": True, "installed_study_agent": True, "installed_choice_keyboard": True,
+        "installed_study_workspace": True, "compact_assistant_page": True})
     return 0
