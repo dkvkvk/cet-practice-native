@@ -125,6 +125,7 @@ class StudyReport(QWidget):
         self.period.currentIndexChanged.connect(lambda _: window.study_action(self.refresh))
         summary, body = box()
         self.summary = label("", "Heading")
+        self.summary.setWordWrap(False)
         body.addLayout(toolbar(self.summary, None, self.period))
         self.hint = label("", "Muted")
         body.addWidget(self.hint)
