@@ -866,7 +866,10 @@
             <input id="cloud-token" type="password" class="input-control" value="${escapeHtml(c.token)}" placeholder="ghp_... 或 github_pat_...（需勾选 gist 或 repo 权限）" />
             <div class="row space-between" style="margin-top:6px;">
               <span class="muted">只需在 GitHub 生成一次令牌，自动预设好权限。</span>
-              <a id="token-help-link" class="repo-link" href="https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync" target="_blank" rel="noopener">一键创建 Gist Token (gist) ↗</a>
+              <div class="row" style="gap:12px;">
+                <a id="token-help-link" class="repo-link" href="https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync" target="_blank" rel="noopener">一键创建 Gist Token (gist) ↗</a>
+                <a class="repo-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener">管理已有 Token ↗</a>
+              </div>
             </div>
           </div>
 
@@ -874,7 +877,13 @@
           <input id="cloud-gist-id" class="input-control" value="${escapeHtml(c.gistId)}" placeholder="可留空，首次同步自动定位/创建私密 Gist" />
 
           <label id="repo-row-label" for="cloud-repo">私有仓库</label>
-          <input id="cloud-repo" class="input-control" value="${escapeHtml(c.repo)}" placeholder="owner/repo（例如 alice/verba-folio-data）" />
+          <div id="repo-input-wrap">
+            <input id="cloud-repo" class="input-control" value="${escapeHtml(c.repo)}" placeholder="owner/repo（例如 alice/verba-folio-data）" />
+            <div class="row space-between" style="margin-top:6px;">
+              <span class="muted">需先在 GitHub 建好 Private 仓库。</span>
+              <a class="repo-link" href="https://github.com/new" target="_blank" rel="noopener">前往新建私有仓库 ↗</a>
+            </div>
+          </div>
 
           <label id="branch-row-label" for="cloud-branch">分支</label>
           <input id="cloud-branch" class="input-control" value="${escapeHtml(c.branch || "main")}" placeholder="main" />
@@ -919,7 +928,7 @@
       document.getElementById("gist-row-label").classList.toggle("hidden", isRepo);
       document.getElementById("cloud-gist-id").classList.toggle("hidden", isRepo);
       document.getElementById("repo-row-label").classList.toggle("hidden", !isRepo);
-      document.getElementById("cloud-repo").classList.toggle("hidden", !isRepo);
+      document.getElementById("repo-input-wrap").classList.toggle("hidden", !isRepo);
       document.getElementById("branch-row-label").classList.toggle("hidden", !isRepo);
       document.getElementById("cloud-branch").classList.toggle("hidden", !isRepo);
       const tokenLink = document.getElementById("token-help-link");
@@ -1184,10 +1193,19 @@
     loadStarterVocab().then(() => {
       if (state.page === "today" || state.page === "vocab") renderPage();
     });
+    const params = new URLSearchParams(window.location.search);
+    const requestedPage = params.get("page") || window.location.hash.replace(/^#/, "");
+    const validPages = new Set(["today", "vocab", "workbench", "mistakes", "analytics", "assistant", "sync", "settings"]);
+    if (requestedPage && validPages.has(requestedPage)) {
+      state.page = requestedPage;
+    }
     navigate(state.page);
     if (window.VerbaGuide) {
-      if (!hadStoredState) {
+      if (!hadStoredState && !requestedPage) {
         openWelcomeGuide();
+      } else if (!hadStoredState && requestedPage) {
+        state.onboardingVersion = window.VerbaGuide.GUIDE_VERSION;
+        saveState();
       } else if (Number(state.onboardingVersion || 0) < window.VerbaGuide.GUIDE_VERSION) {
         state.onboardingVersion = window.VerbaGuide.GUIDE_VERSION;
         saveState();

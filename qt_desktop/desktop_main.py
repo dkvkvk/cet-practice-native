@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
 from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage
 from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
-from sync_help import SyncHelp
+from sync_help import SyncHelp, WEB_SYNC_URL
 from assistant import AssistantPanel
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
@@ -762,7 +762,7 @@ class Preferences(QWidget):
         content.addLayout(toolbar(button("导出备份", self.export_backup, "Primary"), button("导入并合并", self.import_backup),
                                   button("局域网同步", window.show_lan), None))
         content.addLayout(toolbar(button("GitHub 云端同步（网页互通）", window.show_cloud_sync, "Primary"),
-                                  button("打开网页版", lambda: QDesktopServices.openUrl(QUrl("https://dkvkvk.github.io/cet-practice-native/"))),
+                                  button("打开网页版「云端互通」↗", lambda: QDesktopServices.openUrl(QUrl(WEB_SYNC_URL))),
                                   button("数据互传帮助", lambda: window.show_sync_help("overview"), "Quiet"), None))
         content.addStretch(1)
         self.tabs.addTab(backups, "备份与同步")
@@ -1075,9 +1075,13 @@ class Window(QMainWindow):
         guide = WelcomeGuide(self)
         try:
             finished = guide.exec()
+            action = guide.next_action
         finally:
             guide.deleteLater()
-        self.go("today" if finished else self.current)
+        if action is not None:
+            action()
+        else:
+            self.go("today" if finished else self.current)
 
     def maybe_show_guide(self):
         if not guide_pending(self.prefs):

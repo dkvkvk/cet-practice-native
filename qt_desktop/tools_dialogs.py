@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFormLayout, QLineEdit, QPr
 from assistant import protect
 from cloud_sync import DEFAULT_REPO_PATH, PAGES_URL, apply_remote_payload, build_sync_payload, pull_remote, push_remote, verify_token
 from lan import Pairing, Share, addresses, current_snapshot, exchange, merge_snapshot
-from sync_help import SyncHelp, open_token_page
+from sync_help import NEW_REPO_URL, SyncHelp, TOKENS_MANAGE_URL, WEB_SYNC_URL, open_token_page, open_url
 from ui import ChoiceBox, Job, box, button, choose, label, toolbar
 from updater import RELEASES, VERSION, check_update, fetch_installer
 
@@ -65,7 +65,7 @@ class LanDialog(BackgroundDialog):
         layout.addWidget(label("两台电脑连接同一网络。交换练习记录、错题、收藏、标记和词卡。涉及 ESQ 记录时，请先在两台电脑导入相同题库。", "Muted"))
         guide_box, guide_body = box("AudioShelf", 12, 4)
         guide_body.addLayout(toolbar(label("使用步骤", "RowTitle"), None,
-                                     button("局域网同步帮助", lambda: SyncHelp(self, "lan").exec(), "Quiet")))
+                                     button("局域网同步帮助", lambda: SyncHelp(self, "lan", window=self.window).exec(), "Quiet")))
         guide_body.addWidget(label(
             "1. 两台电脑连接同一 Wi-Fi / 路由器  →  2. 电脑 A 点「开启配对」并「复制配对码」\n"
             "3. 电脑 B 粘贴配对码并点「交换记录」  →  4. 两边各自点「合并收到的记录」完成",
@@ -252,7 +252,7 @@ class CloudSyncDialog(BackgroundDialog):
     def __init__(self, window):
         super().__init__(window)
         self.setWindowTitle("GitHub 云端同步 · 网页互通")
-        self.resize(720, 625)
+        self.resize(740, 670)
         saved = dict(window.prefs.get("cloud_sync") or {})
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -262,11 +262,13 @@ class CloudSyncDialog(BackgroundDialog):
 
         guide_box, guide_body = box("AudioShelf", 13, 5)
         self.create_token_btn = button("创建 Gist Token ↗", lambda: open_token_page(self.mode_choice.currentData() or "gist"), "Quiet")
+        self.new_repo_btn = button("新建私有仓库 ↗", lambda: open_url(NEW_REPO_URL), "Quiet")
         guide_body.addLayout(toolbar(
             label("首次使用教程（3 步开通）", "RowTitle"),
             None,
+            self.new_repo_btn,
             self.create_token_btn,
-            button("完整互传教程", lambda: SyncHelp(self, "cloud").exec(), "Quiet"),
+            button("完整互传教程", lambda: SyncHelp(self, "cloud", window=self.window).exec(), "Quiet"),
         ))
         self.guide_hint = label("", "Muted")
         guide_body.addWidget(self.guide_hint)
@@ -286,6 +288,13 @@ class CloudSyncDialog(BackgroundDialog):
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.token_input.setPlaceholderText("ghp_... 或 github_pat_...（仅使用 Windows DPAPI 本机加密保存）")
         form.addRow(label("GitHub Token"), self.token_input)
+        self.token_link_btn = button("获取 Token（自动勾选权限）↗",
+                                     lambda: open_token_page(self.mode_choice.currentData() or "gist"), "Quiet")
+        form.addRow(label(""), toolbar(
+            self.token_link_btn,
+            button("管理 / 删除已有 Token ↗", lambda: open_url(TOKENS_MANAGE_URL), "Quiet"),
+            None,
+        ))
 
         self.gist_input = QLineEdit(saved.get("gist_id", ""))
         self.gist_input.setPlaceholderText("可留空；首次同步自动创建私密 verba-folio-sync.json")
@@ -316,7 +325,7 @@ class CloudSyncDialog(BackgroundDialog):
         self.sync_btn = button("双向同步（推荐）", self.two_way_sync, "Primary")
         self.pull_btn = button("仅拉取并合并", self.pull_only)
         self.push_btn = button("仅上传本机", self.push_only)
-        self.web_btn = button("打开网页版", lambda: QDesktopServices.openUrl(QUrl(PAGES_URL)))
+        self.web_btn = button("打开网页版「云端互通」↗", lambda: open_url(WEB_SYNC_URL))
         layout.addLayout(toolbar(self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn, self.web_btn, None))
         layout.addStretch(1)
 
@@ -331,19 +340,22 @@ class CloudSyncDialog(BackgroundDialog):
         self.repo_input.setVisible(is_repo)
         self.branch_label.setVisible(is_repo)
         self.branch_input.setVisible(is_repo)
+        self.new_repo_btn.setVisible(is_repo)
         if is_repo:
             self.create_token_btn.setText("创建仓库 Token (repo) ↗")
+            self.token_link_btn.setText("获取仓库 Token (repo) ↗")
             self.guide_hint.setText(
-                "1. 先在 GitHub 新建一个 Private 仓库，再点右上角「创建仓库 Token」生成勾选 repo 权限的令牌。\n"
+                "1. 先在 GitHub 新建一个 Private 仓库（可点右上角「新建私有仓库」），再点「创建仓库 Token」生成带 repo 权限的令牌。\n"
                 "2. 粘贴 Token，填写 owner/repo 和分支（默认 main），点「验证并保存」。\n"
-                "3. 点「双向同步（推荐）」即可与网页版「云端互通」或另一台电脑合并数据。"
+                "3. 点「双向同步（推荐）」，再点右下角「打开网页版」填入同一 Token 与仓库即可互通。"
             )
         else:
             self.create_token_btn.setText("创建 Gist Token (gist) ↗")
+            self.token_link_btn.setText("获取 Gist Token (gist) ↗")
             self.guide_hint.setText(
-                "1. 点右上角「创建 Gist Token」打开 GitHub，拉到页面底部点 Generate token，复制 ghp_ 开头的令牌（只显示一次）。\n"
+                "1. 点「创建 Gist Token」打开 GitHub，拉到页面底部点 Generate token，复制 ghp_ 开头的令牌（只显示一次）。\n"
                 "2. 粘贴到下方 GitHub Token，Gist ID 留空，点「验证并保存」。\n"
-                "3. 点「双向同步（推荐）」自动创建私密 verba-folio-sync.json；之后在网页版「云端互通」填入同一 Token 即可。"
+                "3. 点「双向同步（推荐）」自动创建私密 verba-folio-sync.json；点右下角「打开网页版」填入同一 Token 即可互通。"
             )
 
     def _config(self):

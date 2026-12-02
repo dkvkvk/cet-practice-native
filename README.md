@@ -2,7 +2,7 @@
 
 面向 Windows x64 的原生英语备考软件。支持四级、六级和考研真题，包含听力专项、错题复盘和离线词卡。题库和听力按需下载，下载后可离线练习。
 
-**[下载 Windows x64 安装版](https://github.com/dkvkvk/cet-practice-native/releases/latest)**
+**[下载 Windows x64 安装版](https://github.com/dkvkvk/cet-practice-native/releases/latest)** · **[打开在线网页版](https://dkvkvk.github.io/cet-practice-native/)**
 
 ## 安装与首次使用
 
@@ -37,7 +37,7 @@
 | AI 学习助手 | 在主界面侧栏打开，顶部选择辅导方式或配置模型，下方写问题并查看对话。题目和词卡可以带入可编辑的上下文，支持流式显示、停止和复制回复。 |
 | AI 复习教练 | 从「今日复习」或「薄弱项报告」打开。勾选后可预览错题与到期词卡汇总，教练按需要读取数据并生成复习安排。 |
 | 局域网同步 | 两台 Windows 电脑使用同一网络。在「书斋设置 → 备份与同步 → 局域网同步」生成配对码，另一端粘贴后交换记录，两端各自确认合并。弹窗内附操作步骤与「局域网同步帮助」。涉及 ESQ 练习时，两台电脑先导入同一份题库。 |
-| 云端互通与网页版 | 桌面版在「书斋设置 → 备份与同步 → GitHub 云端同步」，网页版在「云端互通」页面使用 GitHub Token（私密 Gist 或私有仓库）双向同步，也可不登录直接导出/导入 JSON。两处均内置 3 步教程与「数据互传帮助」，网页版首次访问也会弹出使用指引。 |
+| 云端互通与网页版 | 桌面版在「书斋设置 → 备份与同步 → GitHub 云端同步」，网页版在「[云端互通](https://dkvkvk.github.io/cet-practice-native/?page=sync)」页面操作。可用 [创建 Gist Token (推荐)](https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync) 或 [创建私有仓库 Token](https://github.com/settings/tokens/new?scopes=repo&description=Verba%20Folio%20Sync) 生成令牌（[管理已有 Token](https://github.com/settings/tokens) / [新建私有仓库](https://github.com/new)），也可不登录直接导出/导入 JSON。两处均内置一键跳转链接、3 步教程与「数据互传帮助」。 |
 | 软件更新 | 在「设置与备份」点「检查更新」，下载后程序校验文件大小和 SHA-256。确认后打开 Windows 安装程序进行覆盖安装。 |
 
 ## 弱网与离线素材
