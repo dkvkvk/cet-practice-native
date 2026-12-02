@@ -409,8 +409,8 @@ class Practice(QDialog):
         columns.setHandleWidth(8)
         shell.addWidget(columns, 1)
         nav, nav_body = box("Panel", 12, 8)
-        nav.setMinimumWidth(175)
-        nav.setMaximumWidth(229)
+        nav.setMinimumWidth(196)
+        nav.setMaximumWidth(244)
         self.section_filter = ChoiceBox()
         self.section_filter.addItem("全部题型", "")
         for section in dict.fromkeys(q["section"] for q in self.questions):
@@ -421,7 +421,7 @@ class Practice(QDialog):
         self.navigation.setMovement(QListView.Movement.Static)
         self.navigation.setResizeMode(QListView.ResizeMode.Adjust)
         self.navigation.setWrapping(True)
-        self.navigation.setGridSize(QSize(44, 37))
+        self.navigation.setGridSize(QSize(52, 38))
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.navigation.setAccessibleName("答题卡")
         self.section_filter.currentIndexChanged.connect(lambda _: self.refresh_nav())
@@ -530,7 +530,7 @@ class Practice(QDialog):
         self.navigation.clear()
         for index in self.visible:
             item = QListWidgetItem(self.nav_text(index))
-            item.setSizeHint(QSize(40, 33))
+            item.setSizeHint(QSize(48, 34))
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             item.setToolTip(section_title(self.questions[index]))
             self.navigation.addItem(item)

@@ -32,6 +32,7 @@ class DictationDialog(QDialog):
         tools.addWidget(audio)
         self.loop = QCheckBox("循环 A–B")
         self.range = label("", "MonoLabel")
+        self.range.setWordWrap(False)
         self.set_a = button("设 A 点", lambda: self.set_marker(True))
         self.set_b = button("设 B 点", lambda: self.set_marker(False))
         tools.addLayout(toolbar(self.set_a, self.set_b, button("清除区间", self.clear_markers), self.loop, None, self.range))
@@ -59,6 +60,7 @@ class DictationDialog(QDialog):
         self.save_word.setEnabled(False)
         self.transcript.selectionChanged.connect(lambda: self.save_word.setEnabled(self.transcript.textCursor().hasSelection()))
         self.status = label("", "Muted")
+        self.status.setWordWrap(False)
         body.addLayout(toolbar(self.save_word, self.status, None, button("保存草稿", lambda: self.save(True)),
                                button("返回练习", self.reject)))
 

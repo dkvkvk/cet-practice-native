@@ -205,7 +205,11 @@ class StudyReport(QWidget):
                           f" · 重复错题 {self.weak['repeat_wrong']} 道"
                           if self.weak else "交卷后按题型汇总。至少完成 3 道同题型的可判分题，才纳入薄弱项排序。")
         while self.chart.count():
-            self.chart.takeAt(0).widget().deleteLater()
+            widget = self.chart.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
         for index, row in enumerate(rows):
             rate = row["correct"] / total(row) if total(row) else None
             self.chart.addWidget(label(self.section(row["section"])), index, 0)

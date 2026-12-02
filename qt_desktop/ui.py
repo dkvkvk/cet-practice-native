@@ -783,7 +783,7 @@ def join_pdf_lines(text):
             result += line
         else:
             result += " " + line
-    return _CJK_INNER_SPACE_RE.sub(r"\1", result)
+    return re.sub(r"[ \t]{2,}", " ", _CJK_INNER_SPACE_RE.sub(r"\1", result))
 
 
 def reflow_prose(text):
