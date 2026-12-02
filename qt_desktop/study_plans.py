@@ -125,8 +125,8 @@ class TodayPage(QWidget):
         self.wrong = ranked_errors(self.window)
         self.pending_audio = self.window.api.request("stats/unfinished-listening", params={"exam": self.window.exam})["session"] if self.window.api.client else None
         self.caption.setText(f"{today.month} 月 {today.day} 日 · 今天已复习 {reviewed} 张词卡")
-        self.descriptions[0].setText(f"{due} 张到期 · 本轮安排 {min(due, self.budget.currentData())} 张")
-        self.descriptions[1].setText(f"{len(self.wrong)} 道待巩固 · 本轮安排 {min(len(self.wrong), self.error_limit())} 道，优先重复错题"
+        self.descriptions[0].setText(f"{due} 张到期")
+        self.descriptions[1].setText(f"{len(self.wrong)} 道待巩固"
                                      if self.window.api.client else "准备题库后，可按当前考试安排错题复盘。")
         available_audio = bool(self.pending_audio and self.window.content.audio_available(self.pending_audio["audio_path"]))
         self.descriptions[2].setText(f"{paper_title(self.pending_audio)} · 已听至 {duration(self.pending_audio['audio_pos'])}"
@@ -141,7 +141,9 @@ class TodayPage(QWidget):
             self.primary.setText("查看试卷")
         else:
             self.plan_title.setText(("复习到期词卡", "重做常错题", "继续上次听力")[self.priority])
-            self.plan_note.setText(self.descriptions[self.priority].text())
+            self.plan_note.setText((f"按到期顺序复习 {min(due, self.budget.currentData())} 张词卡。",
+                                    f"本轮 {min(len(self.wrong), self.error_limit())} 道，优先重复出错的题。",
+                                    self.descriptions[2].text())[self.priority])
             self.primary.setText(("开始背单词", "开始错题复盘", "继续听力")[self.priority])
         if self.window.exam == "esq" and self.window.api.client:
             resources = "已导入自定义题库。打开试卷库选择练习。"

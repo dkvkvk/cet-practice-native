@@ -166,9 +166,11 @@ class VocabularyPage(QWidget):
             self.mode.addItem(name, key)
         self.mode.setAccessibleName("词卡复习范围")
         self.progress = label("", "Muted")
+        self.progress.setWordWrap(False)
         review_body.addLayout(toolbar(self.progress, None, self.mode, button("开始一轮", self.start, "Quiet")))
         self.review_progress = QProgressBar()
         self.review_progress.setTextVisible(False)
+        self.review_progress.setFixedHeight(6)
         self.review_progress.setAccessibleName("本轮词卡进度")
         review_body.addWidget(self.review_progress)
 
@@ -212,7 +214,7 @@ class VocabularyPage(QWidget):
         context_body.addWidget(self.next_context)
         context_body.addStretch(1)
         context_body.addWidget(self.ask)
-        columns.addWidget(context_panel, 2)
+        columns.addWidget(context_panel, 2, Qt.AlignmentFlag.AlignTop)
         review_body.addLayout(columns, 1)
         tabs.addTab(review, "词卡复习")
 

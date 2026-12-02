@@ -369,6 +369,7 @@ class Practice(QDialog):
 
         columns = QSplitter(Qt.Orientation.Horizontal)
         columns.setChildrenCollapsible(False)
+        columns.setHandleWidth(8)
         shell.addWidget(columns, 1)
         nav, nav_body = box("Panel", 12, 8)
         nav.setMinimumWidth(147)
@@ -420,9 +421,11 @@ class Practice(QDialog):
         self.next = button("下一题 →", lambda: self.step(1), "Primary")
         answer_body.addLayout(toolbar(self.question_title, None, self.shuffle))
         choice_scroll = QScrollArea()
+        choice_scroll.setObjectName("AnswerOptions")
         choice_scroll.setWidgetResizable(True)
         choice_scroll.setFrameShape(choice_scroll.Shape.NoFrame)
         choice_content = QWidget()
+        choice_content.setObjectName("AnswerContent")
         choice_layout = QVBoxLayout(choice_content)
         choice_layout.setContentsMargins(0, 0, 2, 2)
         choice_layout.setSpacing(7)
@@ -572,6 +575,7 @@ class Practice(QDialog):
         self.unanswered_control.setEnabled(not self.reviewing and bool(self.unanswered()))
         for caption, key, value in options:
             wrapper = QWidget()
+            wrapper.setObjectName("AnswerChoice")
             row = QHBoxLayout(wrapper)
             row.setContentsMargins(1, 2, 1, 2)
             radio = QRadioButton(str(caption))

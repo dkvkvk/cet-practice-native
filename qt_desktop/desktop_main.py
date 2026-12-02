@@ -92,6 +92,7 @@ class Papers(QWidget):
         sheet.addLayout(toolbar(self.hits, None, self.passage))
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setChildrenCollapsible(False)
+        split.setHandleWidth(9)
         self.table = table(["试卷", "试题", "听力", "练习进度"])
         self.table.setAccessibleName("试卷列表")
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -203,7 +204,8 @@ class Papers(QWidget):
 
     def selection_changed(self):
         row = self.item()
-        self.selected_title.setText(paper_title(row) if row else "选择一套试卷")
+        title = paper_title(row) if row else "选择一套试卷"
+        self.selected_title.setText(title.replace(" · ", "\n", 1) if row and self.listening else title)
         if row and self.listening:
             asset = row.get("audio_path")
             description = "录音已缓存，可离线练习。" if self.window.content.audio_path(asset) else "开始练习后可单独下载这套录音。"

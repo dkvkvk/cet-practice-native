@@ -62,6 +62,7 @@ def table(headers):
     widget.setAlternatingRowColors(True)
     widget.verticalHeader().hide()
     widget.verticalHeader().setDefaultSectionSize(41)
+    widget.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     widget.horizontalHeader().setStretchLastSection(True)
     widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -183,11 +184,11 @@ def theme_colors(dark):
     return (dict(bg="#1b221e", sheet="#242e28", faint="#2c3831", border="#405147",
                  ink="#edf3ee", mute="#bac9bf", accent="#a9d7bc", on="#192921", nav="#222b26",
                  hero="#2b4035", selected="#365446", hover="#32443a", warm="#33352d",
-                 press="#8ec3a5", focus="#6d9e81")
+                 press="#8ec3a5", focus="#6d9e81", row_alt="#27322b", disabled="#82948a")
             if dark else dict(bg="#f8f7f2", sheet="#fffefa", faint="#eff0e9", border="#dde3d9",
                               ink="#27362e", mute="#506459", accent="#2b624c", on="#ffffff", nav="#eef0e8",
                               hero="#e6efe5", selected="#dceadd", hover="#e8eee6", warm="#f6f0e4",
-                              press="#214938", focus="#5b856f"))
+                              press="#214938", focus="#5b856f", row_alt="#f5f6f0", disabled="#758579"))
 
 
 def stylesheet(dark):
@@ -226,7 +227,7 @@ def stylesheet(dark):
     QPushButton#Quiet {{ color:{accent}; background:transparent; border-color:transparent; }}
     QPushButton#Quiet:hover {{ background:{hover}; }}
     QPushButton#Quiet:focus {{ border-color:{focus}; }}
-    QPushButton#Quiet:disabled {{ color:{mute}; background:transparent; }}
+    QPushButton#Quiet:disabled {{ color:{disabled}; background:transparent; }}
     QPushButton#Nav {{ text-align:left; border:1px solid transparent; padding:7px 10px; background:transparent; }}
     QPushButton#Nav:hover {{ background:{hover}; }}
     QPushButton#Nav:focus {{ border-color:{focus}; }}
@@ -236,17 +237,20 @@ def stylesheet(dark):
     }}
     QPlainTextEdit#ChatTranscript {{ background:{sheet}; border-radius:14px; padding:0; }}
     QTextEdit#CardMeaning {{ background:transparent; border:0; padding:4px; font-size:17px; }}
+    QScrollArea#AnswerOptions, QWidget#AnswerContent, QWidget#AnswerChoice, QRadioButton {{ background:{sheet}; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color:{accent}; }}
     QComboBox {{ padding-right:24px; }}
     QComboBox QAbstractItemView {{ background:{sheet}; border:1px solid {border}; padding:4px;
          selection-background-color:{selected}; selection-color:{ink}; outline:0; }}
     QCheckBox {{ background:transparent; spacing:7px; }}
+    QCheckBox:disabled {{ color:{disabled}; }}
     QCheckBox::indicator {{ width:13px; height:13px; border:1px solid {mute}; border-radius:4px; background:{sheet}; }}
     QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color:{accent}; }}
     QCheckBox::indicator:checked {{ border-color:{accent}; background:{accent}; }}
     QCheckBox::indicator:disabled {{ border-color:{border}; background:{faint}; }}
     QCheckBox::indicator:checked:disabled {{ border-color:{focus}; background:{focus}; }}
-    QTableWidget {{ alternate-background-color:{faint}; gridline-color:{border}; }}
+    QTableWidget {{ alternate-background-color:{row_alt}; gridline-color:{border}; }}
+    QTableWidget::item:selected {{ background:{selected}; color:{ink}; }}
     QHeaderView::section {{ background:{faint}; color:{mute}; font-weight:650; padding:9px; border:0; border-bottom:1px solid {border}; }}
     QTabWidget::pane {{ border:0; border-top:1px solid {border}; background:{bg}; }}
     QTabBar::tab {{ background:transparent; color:{mute}; border:0; border-bottom:2px solid transparent; padding:9px 15px; }}
@@ -262,6 +266,7 @@ def stylesheet(dark):
     QRadioButton {{ padding:9px 5px; }}
     QProgressBar {{ border:0; background:{border}; height:7px; border-radius:3px; color:{ink}; }}
     QProgressBar::chunk {{ background:{accent}; border-radius:3px; }}
+    QSlider {{ background:transparent; }}
     QSlider::groove:horizontal {{ border:0; height:5px; background:{border}; border-radius:2px; }}
     QSlider::sub-page:horizontal {{ background:{accent}; border-radius:2px; }}
     QSlider::handle:horizontal {{ margin:-5px 0; width:15px; background:{accent}; border-radius:7px; }}
