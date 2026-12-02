@@ -121,7 +121,10 @@ class ModelServer(BaseHTTPRequestHandler):
         assert self.headers["Authorization"] == "Bearer test-model-key"
         last = body["messages"][-1]
         prompt = last.get("content", "")
-        if "按优先级" in body["messages"][0]["content"] or "add_word_to_book" in {
+        system_text = " ".join(
+            m.get("content") or "" for m in body.get("messages", []) if m.get("role") in ("system", "developer")
+        )
+        if "按优先级" in system_text or "add_word_to_book" in {
             t["function"]["name"] for t in body.get("tools", [])
         }:
             if prompt not in ("Explain the sentence.", "Please recheck."):
@@ -153,7 +156,7 @@ class ModelServer(BaseHTTPRequestHandler):
                 self.event({"delta": {}, "finish_reason": "stop"})
             self.wfile.write(b"data: [DONE]\r\n\r\n")
             self.wfile.flush()
-        except (ConnectionResetError, BrokenPipeError):
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
 
     def event(self, choice):
@@ -309,8 +312,9 @@ def verify_assistant(window, app, report):
         coach.prompt.setPlainText("我今天只有十分钟，可以怎么安排？")
         coach.send()
         until(app, lambda: coach.job is None)
-        assert "近 7 天交卷 1 次" in coach.chat.toPlainText()
-        assert "近期作答" in coach.sources.text() and "词卡进度" not in coach.sources.text()
+        diag = lambda: f"status={coach.status.text()!r}, sources={coach.sources.text()!r}, chat={coach.chat.toPlainText()!r}"
+        assert "近 7 天交卷 1 次" in coach.chat.toPlainText(), diag()
+        assert "近期作答" in coach.sources.text() and "词卡进度" not in coach.sources.text(), diag()
         assert window.grab().save(str(report / "assistant-coach.png"))
         window.set_theme(True, save=False)
         app.processEvents()
@@ -319,20 +323,20 @@ def verify_assistant(window, app, report):
         coach.prompt.setPlainText("测试未授权工具。")
         coach.send()
         until(app, lambda: coach.job is None)
-        assert "无法读取" in coach.status.text() and not coach.sources.isVisible()
+        assert "无法读取" in coach.status.text() and not coach.sources.isVisible(), diag()
         coach.use_records.setChecked(False)
         coach.allow_write.setChecked(True)
         coach.prompt.setPlainText("帮我把 persevere 加入单词本")
         coach.send()
         until(app, lambda: coach.job is None)
-        assert "persevere" in window.book.items and "加入单词本" in coach.sources.text()
+        assert "persevere" in window.book.items and "加入单词本" in coach.sources.text(), diag()
         coach.allow_write.setChecked(False)
         coach.use_records.setChecked(True)
         coach.prompt.setPlainText("兼容不支持工具的服务。")
         write_json(coach.config, {**config, "stream": False})
         coach.send()
         until(app, lambda: coach.job is None)
-        assert "已结合本机汇总" in coach.chat.toPlainText() and "词卡进度" in coach.sources.text()
+        assert "已结合本机汇总" in coach.chat.toPlainText() and "词卡进度" in coach.sources.text(), diag()
         window.go("review")
         visited = []
         def visit_context(dialog_window):

@@ -18,6 +18,7 @@ from pydantic_ai.messages import (
     PartStartEvent,
     TextPart,
     TextPartDelta,
+    ToolCallPart,
     UserPromptPart,
 )
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -83,83 +84,89 @@ def _record_tool(deps: StudyDeps, name: str) -> str:
     return label
 
 
-def _attach_tools(agent: Agent[StudyDeps, str], has_read: bool, allow_write: bool) -> set[str]:
-    allowed: set[str] = set()
+def get_word_stats(ctx: RunContext[StudyDeps]) -> dict[str, Any]:
+    """读取本机词卡统计（总数、到期数、已掌握与学习中数量）。"""
+    return ctx.deps.snapshot.get("word_stats") or {"词卡总数": 0, "当前到期": 0}
 
+
+def get_due_words(ctx: RunContext[StudyDeps], limit: int = 10) -> list[dict[str, Any]]:
+    """读取当前到期需要复习的单词列表及原题例句。"""
+    cap = min(max(1, limit), 20)
+    return list((ctx.deps.snapshot.get("due_words") or [])[:cap])
+
+
+def get_study_stats(ctx: RunContext[StudyDeps], days: int = 7) -> dict[str, Any]:
+    """读取近 7 天或近 30 天各题型的可判分题数、正确数、重复错题与待复盘错题数。"""
+    key = "review_stats_30d" if days >= 15 else "review_stats"
+    stats = ctx.deps.snapshot.get(key) or ctx.deps.snapshot.get("review_stats")
+    return stats or {"说明": "尚未准备真题题库或暂无交卷记录。"}
+
+
+def get_wrong_questions(ctx: RunContext[StudyDeps], section: str = "", limit: int = 10) -> list[dict[str, Any]]:
+    """读取待复盘错题列表（按错误次数排序），可按题型英文代码或中文名称筛选。"""
+    rows = ctx.deps.snapshot.get("wrong_questions") or []
+    if section:
+        needle = section.strip().casefold()
+        rows = [
+            r for r in rows
+            if needle in r.get("section", "").casefold() or needle in r.get("section_name", "").casefold()
+        ]
+    return list(rows[: min(max(1, limit), 25)])
+
+
+def search_vocabulary(ctx: RunContext[StudyDeps], query: str) -> list[dict[str, Any]]:
+    """按英文词头或中文释义检索本机单词本，确认某个词是否已收录。"""
+    needle = query.strip().casefold()
+    if not needle:
+        return []
+    vocab = ctx.deps.snapshot.get("vocabulary") or []
+    return [
+        item for item in vocab
+        if needle in item.get("term", "").casefold() or needle in item.get("meaning", "").casefold()
+    ][:20]
+
+
+def add_word_to_book(ctx: RunContext[StudyDeps], term: str, meaning: str, sentence: str = "") -> dict[str, Any]:
+    """将值得重点复习的英文单词或短语加入用户的本机单词本。"""
+    clean_term = term.strip()
+    if not 0 < len(clean_term) <= 160 or not re.search(r"[A-Za-z]", clean_term):
+        return {"status": "rejected", "reason": "无效的英文单词或短语。"}
+    clean_meaning = meaning.strip()[:1000]
+    entry: dict[str, Any] = {"term": clean_term, "meaning": clean_meaning}
+    clean_sentence = sentence.strip()[:600]
+    if clean_sentence:
+        entry["contexts"] = [
+            {
+                "uid": "ai-assistant",
+                "paper_key": "ai-assistant",
+                "section": "vocabulary",
+                "title": "AI 学习助手例句",
+                "sentence": clean_sentence,
+            }
+        ]
+    ctx.deps.pending_words.append(entry)
+    vocab = ctx.deps.snapshot.setdefault("vocabulary", [])
+    if all(item.get("term", "").casefold() != clean_term.casefold() for item in vocab):
+        vocab.append({"term": clean_term, "meaning": clean_meaning, "stage": 0})
+    return {"status": "added", "term": clean_term, "meaning": clean_meaning}
+
+
+READ_TOOLS: tuple[Callable[..., Any], ...] = (
+    get_word_stats,
+    get_due_words,
+    get_study_stats,
+    get_wrong_questions,
+    search_vocabulary,
+)
+
+
+def _select_tools(has_read: bool, allow_write: bool) -> tuple[list[Callable[..., Any]], set[str]]:
+    selected: list[Callable[..., Any]] = []
     if has_read:
-        allowed.update({"get_word_stats", "get_due_words", "get_study_stats", "get_wrong_questions", "search_vocabulary"})
-
-        @agent.tool
-        def get_word_stats(ctx: RunContext[StudyDeps]) -> dict[str, Any]:
-            """读取本机词卡统计（总数、到期数、已掌握与学习中数量）。"""
-            return ctx.deps.snapshot.get("word_stats") or {"词卡总数": 0, "当前到期": 0}
-
-        @agent.tool
-        def get_due_words(ctx: RunContext[StudyDeps], limit: int = 10) -> list[dict[str, Any]]:
-            """读取当前到期需要复习的单词列表及原题例句。"""
-            cap = min(max(1, limit), 20)
-            return list((ctx.deps.snapshot.get("due_words") or [])[:cap])
-
-        @agent.tool
-        def get_study_stats(ctx: RunContext[StudyDeps], days: int = 7) -> dict[str, Any]:
-            """读取近 7 天或近 30 天各题型的可判分题数、正确数、重复错题与待复盘错题数。"""
-            key = "review_stats_30d" if days >= 15 else "review_stats"
-            stats = ctx.deps.snapshot.get(key) or ctx.deps.snapshot.get("review_stats")
-            return stats or {"说明": "尚未准备真题题库或暂无交卷记录。"}
-
-        @agent.tool
-        def get_wrong_questions(ctx: RunContext[StudyDeps], section: str = "", limit: int = 10) -> list[dict[str, Any]]:
-            """读取待复盘错题列表（按错误次数排序），可按题型英文代码或中文名称筛选。"""
-            rows = ctx.deps.snapshot.get("wrong_questions") or []
-            if section:
-                needle = section.strip().casefold()
-                rows = [
-                    r for r in rows
-                    if needle in r.get("section", "").casefold() or needle in r.get("section_name", "").casefold()
-                ]
-            return list(rows[: min(max(1, limit), 25)])
-
-        @agent.tool
-        def search_vocabulary(ctx: RunContext[StudyDeps], query: str) -> list[dict[str, Any]]:
-            """按英文词头或中文释义检索本机单词本，确认某个词是否已收录。"""
-            needle = query.strip().casefold()
-            if not needle:
-                return []
-            vocab = ctx.deps.snapshot.get("vocabulary") or []
-            return [
-                item for item in vocab
-                if needle in item.get("term", "").casefold() or needle in item.get("meaning", "").casefold()
-            ][:20]
-
+        selected.extend(READ_TOOLS)
     if allow_write:
-        allowed.add("add_word_to_book")
-
-        @agent.tool
-        def add_word_to_book(ctx: RunContext[StudyDeps], term: str, meaning: str, sentence: str = "") -> dict[str, Any]:
-            """将值得重点复习的英文单词或短语加入用户的本机单词本。"""
-            clean_term = term.strip()
-            if not 0 < len(clean_term) <= 160 or not re.search(r"[A-Za-z]", clean_term):
-                return {"status": "rejected", "reason": "无效的英文单词或短语。"}
-            clean_meaning = meaning.strip()[:1000]
-            entry: dict[str, Any] = {"term": clean_term, "meaning": clean_meaning}
-            clean_sentence = sentence.strip()[:600]
-            if clean_sentence:
-                entry["contexts"] = [
-                    {
-                        "uid": "ai-assistant",
-                        "paper_key": "ai-assistant",
-                        "section": "vocabulary",
-                        "title": "AI 学习助手例句",
-                        "sentence": clean_sentence,
-                    }
-                ]
-            ctx.deps.pending_words.append(entry)
-            vocab = ctx.deps.snapshot.setdefault("vocabulary", [])
-            if all(item.get("term", "").casefold() != clean_term.casefold() for item in vocab):
-                vocab.append({"term": clean_term, "meaning": clean_meaning, "stage": 0})
-            return {"status": "added", "term": clean_term, "meaning": clean_meaning}
-
-    return allowed
+        selected.append(add_word_to_book)
+    return selected, {fn.__name__ for fn in selected}
 
 
 def _format_tool_detail(raw_args: Any) -> str:
@@ -227,6 +234,9 @@ async def _execute_agent(
                             push_text(event.delta.content_delta)
 
             elif Agent.is_call_tools_node(node):
+                for part in getattr(getattr(node, "model_response", None), "parts", ()):
+                    if isinstance(part, ToolCallPart) and part.tool_name not in allowed_tools:
+                        raise RuntimeError("模型请求了无法读取的学习数据，请重试。")
                 async with node.stream(agent_run.ctx) as handle_stream:
                     async for event in handle_stream:
                         if stop.is_set():
@@ -313,8 +323,15 @@ async def run_study_agent(
         )
         provider = OpenAIProvider(openai_client=client)
         model = OpenAIChatModel(model_name, provider=provider)
-        agent = Agent(model=model, deps_type=StudyDeps, instructions=system_prompt, output_type=str, retries=0)
-        allowed = _attach_tools(agent, has_read=has_read, allow_write=allow_write)
+        selected_tools, allowed = _select_tools(has_read=has_read, allow_write=allow_write)
+        agent = Agent(
+            model=model,
+            deps_type=StudyDeps,
+            instructions=system_prompt,
+            tools=selected_tools,
+            output_type=str,
+            retries=0,
+        )
 
         try:
             text = await _execute_agent(agent, allowed, prompt, history, deps, stream, emit, stop)
