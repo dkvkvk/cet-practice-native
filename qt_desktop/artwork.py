@@ -13,6 +13,9 @@ with Image.open(ASSETS / "study-hero.png") as full:
     source = full.convert("RGB")
     icon = ImageOps.fit(source, (256, 256), centering=(0.49, 0.56), method=Image.Resampling.LANCZOS)
     icon.save(ASSETS / "app.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    setup = ImageOps.fit(source, (492, 942), centering=(0.53, 0.51), method=Image.Resampling.LANCZOS)
+    setup.save(ASSETS / "setup-hero.png", optimize=True)
+    icon.resize((96, 96), Image.Resampling.LANCZOS).save(ASSETS / "setup-icon.png", optimize=True)
     source.thumbnail((880, 590), Image.Resampling.LANCZOS)
     source.save(ASSETS / "study-hero-display.jpg", quality=85, optimize=True)
 

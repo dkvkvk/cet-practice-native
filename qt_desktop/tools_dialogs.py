@@ -5,10 +5,10 @@ import subprocess
 
 from PySide6.QtCore import QThreadPool, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLineEdit, QProgressBar, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QProgressBar, QVBoxLayout
 
 from lan import Pairing, Share, addresses, current_snapshot, exchange, merge_snapshot
-from ui import Job, box, button, choose, label, toolbar
+from ui import ChoiceBox, Job, box, button, choose, label, toolbar
 from updater import RELEASES, VERSION, check_update, fetch_installer
 
 
@@ -60,7 +60,7 @@ class LanDialog(BackgroundDialog):
         layout.addWidget(label("两台电脑连接同一网络。交换练习记录、错题、收藏、标记和词卡。涉及 ESQ 记录时，请先在两台电脑导入相同题库。", "Muted"))
         host_panel, host = box()
         host.addWidget(label("生成配对码", "Heading"))
-        self.interface = QComboBox()
+        self.interface = ChoiceBox()
         self.interface.setAccessibleName("用于配对的本机地址")
         self.interface.addItems(addresses())
         self.start = button("开启配对", self.host, "Primary")

@@ -5,12 +5,12 @@ from ctypes import wintypes
 import os
 from PySide6.QtCore import QObject, QThreadPool, Qt, Signal
 from PySide6.QtGui import QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
                                QLineEdit, QMessageBox, QPlainTextEdit, QVBoxLayout)
 
 from assistant_client import TASKS, ask_model, chat_endpoint
 from runtime import read_json, write_json
-from ui import box, button, choose, label, reader, toolbar, Job
+from ui import ChoiceBox, box, button, choose, label, reader, toolbar, Job
 
 
 class DataBlob(ctypes.Structure):
@@ -169,7 +169,7 @@ class AssistantDialog(QDialog):
         self.reset = button("清空对话", self.clear)
         header_body.addLayout(toolbar(self.model, None, self.settings, self.reset))
         layout.addWidget(header)
-        self.task = QComboBox()
+        self.task = ChoiceBox()
         self.task.setAccessibleName("学习任务")
         for key, (name, _) in TASKS.items():
             self.task.addItem(name, key)

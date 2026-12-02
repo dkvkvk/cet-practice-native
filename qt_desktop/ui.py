@@ -2,9 +2,9 @@ from pathlib import Path
 import re
 import threading
 
-from PySide6.QtCore import QObject, QRunnable, Signal, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtCore import QObject, QRectF, QRunnable, Signal, Qt
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
 from runtime import ASSETS, Cancelled
@@ -97,6 +97,33 @@ def choose(parent, text, title="英语研习室"):
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
 
+class ChoiceBox(QComboBox):
+    """Paint a single field while keeping Qt's selection, popup and keyboard behavior."""
+
+    def paintEvent(self, _event):
+        colors = theme_colors(QApplication.instance().property("cetDarkTheme"))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        border = "accent" if self.hasFocus() and self.isEnabled() else "border"
+        painter.setPen(QColor(colors[border]))
+        painter.setBrush(QColor(colors["sheet" if self.isEnabled() else "faint"]))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 10, 10)
+
+        painter.setFont(self.font())
+        painter.setPen(QColor(colors["ink" if self.isEnabled() else "mute"]))
+        text_rect = self.rect().adjusted(10, 0, -25, 0)
+        text = self.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight, text_rect.width())
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+        x, y = self.width() - 14, self.height() / 2
+        chevron = QPainterPath()
+        chevron.moveTo(x - 4, y - 2)
+        chevron.lineTo(x, y + 2)
+        chevron.lineTo(x + 4, y - 2)
+        painter.setPen(QPen(QColor(colors["mute"]), 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                            Qt.PenJoinStyle.RoundJoin))
+        painter.drawPath(chevron)
+
+
 class HeroImage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -109,7 +136,6 @@ class HeroImage(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         path = QPainterPath()
-        from PySide6.QtCore import QRectF
         path.addRoundedRect(QRectF(self.rect()), 18, 18)
         p.setClipPath(path)
         if not self.pixmap.isNull():
@@ -144,13 +170,16 @@ class Job(QRunnable):
             self.signals.succeeded.emit(result)
 
 
+def theme_colors(dark):
+    return (dict(bg="#1b2420", sheet="#252f2a", faint="#2c3932", border="#415449",
+                 ink="#eff4ef", mute="#bac7be", accent="#a0d6bb", on="#172a21", nav="#212d27",
+                 hero="#293c32", selected="#365744", hover="#35463d", warm="#3b3930")
+            if dark else dict(bg="#f6f5ef", sheet="#fffefb", faint="#eef2eb", border="#dce4d9",
+                              ink="#23352c", mute="#51665a", accent="#326450", on="#ffffff", nav="#edf0e8",
+                              hero="#e8efe4", selected="#dceade", hover="#e8efe7", warm="#f3eee2"))
+
+
 def stylesheet(dark):
-    pal = (dict(bg="#1b2420", sheet="#252f2a", faint="#2c3932", border="#415449",
-                ink="#eff4ef", mute="#bac7be", accent="#a0d6bb", on="#172a21", nav="#212d27",
-                hero="#293c32", selected="#365744", hover="#35463d", warm="#3b3930")
-           if dark else dict(bg="#f6f5ef", sheet="#fffefb", faint="#eef2eb", border="#dce4d9",
-                             ink="#23352c", mute="#51665a", accent="#326450", on="#ffffff", nav="#edf0e8",
-                             hero="#e8efe4", selected="#dceade", hover="#e8efe7", warm="#f3eee2"))
     return """
     QWidget {{ background:{bg}; color:{ink}; font-size:14px; }}
     QMainWindow, QDialog, QScrollArea {{ background:{bg}; }}
@@ -185,10 +214,11 @@ def stylesheet(dark):
     QPlainTextEdit#ChatTranscript {{ background:{warm}; border-radius:16px; padding:0; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color:{accent}; }}
     QComboBox {{ padding-right:24px; }}
-    QComboBox::drop-down {{ subcontrol-origin:padding; subcontrol-position:top right; width:22px; border:0; background:transparent; }}
+    QComboBox QAbstractItemView {{ background:{sheet}; border:1px solid {border}; padding:4px;
+         selection-background-color:{selected}; selection-color:{ink}; outline:0; }}
     QCheckBox {{ background:transparent; spacing:7px; }}
     QCheckBox::indicator {{ width:13px; height:13px; border:1px solid {mute}; border-radius:4px; background:{sheet}; }}
-    QCheckBox::indicator:hover, QCheckBox:focus::indicator {{ border-color:{accent}; }}
+    QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color:{accent}; }}
     QCheckBox::indicator:checked {{ border-color:{accent}; background:{accent}; }}
     QCheckBox::indicator:disabled {{ border-color:{border}; background:{faint}; }}
     QTableWidget {{ alternate-background-color:{faint}; gridline-color:{border}; }}
@@ -208,7 +238,7 @@ def stylesheet(dark):
     QScrollBar::handle:vertical {{ background:{border}; min-height:22px; border-radius:4px; }}
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
     QSplitter::handle {{ background:{bg}; width:7px; }}
-    """.format(**pal)
+    """.format(**theme_colors(dark))
 
 
 def block_text(value):

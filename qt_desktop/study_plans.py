@@ -2,10 +2,10 @@
 from datetime import date, datetime
 import time
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QMessageBox, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QFormLayout, QMessageBox, QSpinBox, QVBoxLayout, QWidget)
 
 from runtime import EXAMS, exam_of, paper_title, section_title
-from ui import HeroImage, box, button, label, scroll_body, set_rows, table, toolbar
+from ui import ChoiceBox, HeroImage, box, button, label, scroll_body, set_rows, table, toolbar
 
 
 def duration(seconds):
@@ -49,7 +49,7 @@ class TodayPage(QWidget):
         scroll, body = scroll_body()
         outer.addWidget(scroll)
         banner, top = box("Hero", 22)
-        self.budget = QComboBox()
+        self.budget = ChoiceBox()
         for minutes in (10, 20):
             self.budget.addItem(f"约 {minutes} 分钟", minutes)
         self.budget.currentIndexChanged.connect(lambda _: self.refresh())
@@ -139,7 +139,7 @@ class StudyReport(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(26, 16, 26, 18)
         layout.addWidget(label("薄弱项报告", "Title"))
-        self.period = QComboBox()
+        self.period = ChoiceBox()
         self.period.addItem("近 7 天", 7)
         self.period.addItem("近 30 天", 30)
         self.period.currentIndexChanged.connect(lambda _: window.study_action(self.refresh))

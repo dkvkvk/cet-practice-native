@@ -25,6 +25,8 @@ PrivilegesRequired=lowest
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+WizardImageFile=assets\setup-hero.png
+WizardSmallImageFile=assets\setup-icon.png
 DisableWelcomePage=no
 CloseApplications=yes
 

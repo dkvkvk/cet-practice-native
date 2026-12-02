@@ -9,14 +9,14 @@ from uuid import uuid4
 from PySide6.QtCore import QThreadPool, QTimer, QUrl, Qt
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFileDialog, QHBoxLayout,
     QInputDialog, QLabel, QListWidget, QMessageBox, QRadioButton, QScrollArea, QSlider, QSplitter,
     QTextEdit, QVBoxLayout, QWidget)
 
 from runtime import ASSETS, exam_of, paper_title, read_json, section_title
 from dictation import DictationDialog
 from mock_exam import MockClock, MockReport
-from ui import Job, block_text, box, button, choose, label, material_for, material_text, question_options, reader, toolbar
+from ui import ChoiceBox, Job, block_text, box, button, choose, label, material_for, material_text, question_options, reader, toolbar
 from vocabulary import selected_sentence
 
 
@@ -65,13 +65,13 @@ class Audio(QWidget):
         self.slider.sliderMoved.connect(self.player.setPosition)
         self.slider.sliderReleased.connect(lambda: self.player.setPosition(self.slider.value()))
         self.slider.actionTriggered.connect(lambda _: self.player.setPosition(self.slider.sliderPosition()))
-        self.speed = QComboBox()
+        self.speed = ChoiceBox()
         for rate in (0.75, 1.0, 1.25, 1.5, 2.0):
             self.speed.addItem(f"{rate:.2f}×", rate)
         self.speed.setCurrentIndex(1)
         self.speed.setAccessibleName("听力播放速度")
         self.speed.currentIndexChanged.connect(lambda _: self.player.setPlaybackRate(self.speed.currentData()))
-        self.passages = QComboBox()
+        self.passages = ChoiceBox()
         self.passages.setMinimumWidth(148)
         self.passages.setAccessibleName("听力篇目")
         self.passages.activated.connect(self.jump_passage)
@@ -358,7 +358,7 @@ class Practice(QDialog):
         shell.addWidget(columns, 1)
         nav, nav_body = box("Panel", 12, 8)
         nav.setMinimumWidth(147)
-        self.section_filter = QComboBox()
+        self.section_filter = ChoiceBox()
         self.section_filter.addItem("全部题型", "")
         for section in dict.fromkeys(q["section"] for q in self.questions):
             self.section_filter.addItem(section_title(next(q for q in self.questions if q["section"] == section)), section)
@@ -964,7 +964,7 @@ class Practice(QDialog):
 
     def keyPressEvent(self, event):
         if (event.key() == Qt.Key.Key_Space and self.audio.isVisible()
-                and not isinstance(self.focusWidget(), (QTextEdit, QRadioButton, QComboBox))):
+                and not isinstance(self.focusWidget(), (QTextEdit, QRadioButton, ChoiceBox))):
             self.audio.play()
             event.accept()
         else:

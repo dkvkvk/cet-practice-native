@@ -60,7 +60,8 @@ def verify_ai_transport():
 def verify(application, output):
     from desktop_main import Window
     from runtime import ASSETS, write_json
-    from PySide6.QtGui import QRawFont
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent, QRawFont
 
     output = Path(output)
     application.setQuitOnLastWindowClosed(False)
@@ -76,6 +77,9 @@ def verify(application, output):
         assert not window.content.bank_ready() and window.api.client is None
         assert len(window.book.items) >= 60 and window.papers.download.isEnabled()
         assert window.current == "today" and window.today.actions[0].isEnabled()
+        for key, exam in ((Qt.Key.Key_Up, "cet4"), (Qt.Key.Key_Down, "cet6")):
+            application.sendEvent(window.selector, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+            assert window.selector.currentData() == window.exam == exam
         assert 20 * 1024**2 <= window.content.bank_download_bytes() <= 26 * 1024**2
         assert all(item["id"] > 0 for item in window.content.manifest["archives"].values())
         assert all(window.content.upstream[group].keys() == window.content.manifest[group].keys()
@@ -122,5 +126,5 @@ def verify(application, output):
     write_json(output / "installed-check.json", {"native": "PySide6 Qt Widgets", "offline_words": True,
         "exam_bank_inside_installer": False, "audio_inside_installer": False, "headphone_illustration": True,
         "installed_backend_and_player": bool(fixture), "chinese_font": application.font().family(),
-        "installed_ai_stream": True, "installed_study_agent": True})
+        "installed_ai_stream": True, "installed_study_agent": True, "installed_choice_keyboard": True})
     return 0

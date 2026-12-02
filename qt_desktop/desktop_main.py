@@ -8,7 +8,7 @@ import threading
 
 from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
     QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
@@ -16,7 +16,7 @@ from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage
 from assistant import AssistantDialog
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
-from ui import HeroImage, Job, box, button, choose, label, opened_file, scroll_body, set_rows, stylesheet, table, toolbar
+from ui import ChoiceBox, HeroImage, Job, box, button, choose, label, opened_file, scroll_body, set_rows, stylesheet, table, toolbar
 from tools_dialogs import LanDialog, UpdateDialog
 from study_plans import MockSetup, StudyReport, TodayPage, coach_snapshot
 from updater import VERSION
@@ -85,14 +85,14 @@ class Papers(QWidget):
 
         self.library, sheet = box("Card", 17, 10)
         self.library.setVisible(False)
-        self.year = QComboBox()
+        self.year = ChoiceBox()
         self.year.setAccessibleName("年份")
-        self.variant = QComboBox()
+        self.variant = ChoiceBox()
         self.variant.setAccessibleName("考研卷别")
         self.variant.addItem("全部卷别", "")
         for name, key in (("英语一", "1"), ("英语二", "2"), ("早年统考", "historical")):
             self.variant.addItem(name, key)
-        self.progress_filter = QComboBox()
+        self.progress_filter = ChoiceBox()
         self.progress_filter.setAccessibleName("做题进度")
         for text, key in (("全部进度", ""), ("未开始", "not_started"), ("进行中", "in_progress"), ("已交卷", "done")):
             self.progress_filter.addItem(text, key)
@@ -310,10 +310,10 @@ class Review(QWidget):
             ("我的标记", ["选中文字", "试卷", "题型", "标记时间"]),
             ("练习历史", ["试卷", "模式", "交卷时间", "正确", "错误", "正确率"]),
         )
-        self.section = QComboBox()
+        self.section = ChoiceBox()
         self.pending = QCheckBox("只看未掌握")
         self.pending.setChecked(True)
-        self.wrong_order = QComboBox()
+        self.wrong_order = ChoiceBox()
         self.wrong_order.addItem("按最近出错", False)
         self.wrong_order.addItem("高频错题优先", True)
         self.summary = []
@@ -532,7 +532,7 @@ class Preferences(QWidget):
         body.addWidget(label("设置与备份", "Title"))
         settings, content = box()
         content.addWidget(label("桌面与资料", "Heading"))
-        theme = QComboBox()
+        theme = ChoiceBox()
         theme.addItem("浅色", False)
         theme.addItem("深色", True)
         theme.setCurrentIndex(int(bool(window.prefs.get("dark"))))
@@ -666,7 +666,7 @@ class Window(QMainWindow):
         top = QWidget()
         top_layout = toolbar(label("学习工作台", "Heading"), None, label("考试类别", "Muted"))
         top_layout.setContentsMargins(26, 15, 26, 2)
-        self.selector = QComboBox()
+        self.selector = ChoiceBox()
         self.selector.setAccessibleName("考试类别")
         for key, text in EXAMS.items():
             self.selector.addItem(text, key)
@@ -748,7 +748,9 @@ class Window(QMainWindow):
                 player.close_media()
 
     def set_theme(self, dark, save=True):
-        QApplication.instance().setStyleSheet(stylesheet(dark))
+        application = QApplication.instance()
+        application.setProperty("cetDarkTheme", bool(dark))
+        application.setStyleSheet(stylesheet(dark))
         if save:
             self.prefs["dark"] = bool(dark)
             self.save_prefs()

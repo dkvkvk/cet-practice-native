@@ -8,10 +8,10 @@ import time
 
 from PySide6.QtCore import QLocale
 from PySide6.QtTextToSpeech import QTextToSpeech
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHeaderView, QLineEdit, QMessageBox, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFileDialog, QHeaderView, QLineEdit, QMessageBox, QTabWidget, QVBoxLayout, QWidget)
 
 from runtime import ASSETS, read_json, write_json
-from ui import box, button, choose, label, reader, set_rows, table, toolbar
+from ui import ChoiceBox, box, button, choose, label, reader, set_rows, table, toolbar
 
 
 def word_contexts(*groups):
@@ -158,7 +158,7 @@ class VocabularyPage(QWidget):
         panel.addWidget(tabs, 1)
 
         review, review_body = box()
-        self.mode = QComboBox()
+        self.mode = ChoiceBox()
         for key, name in (("due", "到期复习"), ("all", "全部词卡"), ("new", "未掌握")):
             self.mode.addItem(name, key)
         self.progress = label("", "Muted")

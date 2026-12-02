@@ -101,6 +101,11 @@ jobs:
             $compiler = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
           }
           if (-not $compiler) { throw 'Inno Setup ISCC was not found.' }
+          $messages = Get-Content -LiteralPath qt_desktop/ChineseLite.isl -Raw -Encoding UTF8
+          foreach ($key in @('WelcomeLabel1','WelcomeLabel2','SelectDirLabel3','InstallingLabel','FinishedLabelNoIcons','FinishedLabel')) {
+            $line = [regex]::Match($messages, "(?m)^$key=(.+)$").Groups[1].Value
+            if ($line -notmatch '\[name(?:/ver)?\]' -or $line -match '%\d') { throw "Invalid product placeholder in $key." }
+          }
           foreach ($filename in @('qt_desktop/installer.iss','qt_desktop/ChineseLite.isl')) {
             $source = Get-Content -LiteralPath $filename -Raw -Encoding UTF8
             Set-Content -LiteralPath $filename -Value $source -Encoding utf8BOM
