@@ -1,5 +1,5 @@
-"""Export the generated still life to display- and resource-sized images for CI."""
-from hashlib import sha1
+"""Export artwork and subset/instantiate Scheme A SIL OFL 1.1 open-source typography for CI."""
+from hashlib import sha1, sha256
 from io import BytesIO
 from urllib.request import Request, urlopen
 
@@ -21,47 +21,149 @@ mark.arc((66, 63, 193, 192), 42, 318, fill="white", width=25)
 icon.save(ASSETS / "app.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 icon.resize((96, 96), Image.Resampling.LANCZOS).save(ASSETS / "setup-icon.png", optimize=True)
 
+GOOGLE_FONTS_REF = "38f49ace70adb7c6cfa5953562eba3fd59a01cb7"
 
-def source_asset(filename, expected):
-    ref = "2894aab31764f10f29c421bdfd2340d3b382d384"
-    url = f"https://raw.githubusercontent.com/google/fonts/{ref}/ofl/notosanssc/{filename}"
-    with urlopen(Request(url, headers={"User-Agent": "CETPracticeDesktop-CI"}), timeout=60) as stream:
-        data = stream.read()
-    if sha1(f"blob {len(data)}\0".encode() + data).hexdigest() != expected:
-        raise RuntimeError("Pinned font file failed integrity verification")
+
+def _fetch_url(url):
+    with urlopen(Request(url, headers={"User-Agent": "CETPracticeDesktop-CI"}), timeout=120) as stream:
+        return stream.read()
+
+
+def google_font_asset(rel_path, expected_sha1):
+    url = f"https://raw.githubusercontent.com/google/fonts/{GOOGLE_FONTS_REF}/{rel_path}"
+    data = _fetch_url(url)
+    digest = sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+    if digest != expected_sha1:
+        raise RuntimeError(f"Pinned Google Font failed SHA-1 check: {rel_path} ({digest})")
     return data
 
 
-ttf_bytes = source_asset("NotoSansSC%5Bwght%5D.ttf", "fb0637bafbcd804fe32152370a1225990745b4bc")
-# Include common Chinese characters, Latin, punctuation and all desktop UI strings.
-common = "".join(bytes((a, b)).decode("gb2312", errors="ignore")
-                 for a in range(0xA1, 0xF8) for b in range(0xA1, 0xFF))
+def release_asset(url, expected_sha256):
+    data = _fetch_url(url)
+    digest = sha256(data).hexdigest()
+    if digest != expected_sha256:
+        raise RuntimeError(f"Pinned release asset failed SHA-256 check: {url} ({digest})")
+    return data
+
+
+# Cover GB2312 CJK, Latin/Extended, General Punctuation, CJK Symbols, Fullwidth Forms, and all desktop/wordbook text.
+common = "".join(bytes((a, b)).decode("gb2312", errors="ignore") for a in range(0xA1, 0xF8) for b in range(0xA1, 0xFF))
 texts = "".join(path.read_text(encoding="utf-8-sig") for path in ASSETS.parent.glob("*.py"))
 texts += (ASSETS / "words.tsv").read_text(encoding="utf-8-sig")
-unicodes = set(range(32, 256)) | {ord(ch) for ch in common + texts}
+CJK_UNICODES = (
+    set(range(0x0020, 0x0250))
+    | set(range(0x2000, 0x2070))
+    | set(range(0x3000, 0x3040))
+    | set(range(0xFF00, 0xFFF0))
+    | {ord(ch) for ch in common + texts}
+)
 
-for weight, style_name, ps_suffix, out_name in (
-    (400, "Regular", "Regular", "CETStudySans.ttf"),
-    (650, "Bold", "Bold", "CETStudySans-Bold.ttf"),
-):
-    font = TTFont(BytesIO(ttf_bytes))
-    options = subset.Options()
-    options.name_IDs = ["*"]
-    minimize = subset.Subsetter(options=options)
-    minimize.populate(unicodes=unicodes)
-    minimize.subset(font)
-    font = instantiateVariableFont(font, {"wght": weight}, inplace=True)
+
+def _finalize_ttf(font, family, style, ps_name, out_name, *, bold=False, italic=False):
     names = font["name"]
     custom = {
-        1: "CET Study Sans", 2: style_name, 3: f"CET Study Sans {style_name} 2.0",
-        4: f"CET Study Sans {style_name}", 6: f"CETStudySans-{ps_suffix}",
-        16: "CET Study Sans", 17: style_name, 21: "CET Study Sans", 22: style_name,
+        1: family,
+        2: style,
+        3: f"{family} {style} 2.5",
+        4: f"{family} {style}",
+        6: ps_name,
+        16: family,
+        17: style,
+        21: family,
+        22: style,
     }
     for record in names.names:
         if record.nameID in custom:
             record.string = custom[record.nameID]
     for code, text in custom.items():
         names.setName(text, code, 3, 1, 0x409)
+    if "OS/2" in font:
+        os2 = font["OS/2"]
+        os2.usWeightClass = 700 if bold else 400
+        sel = os2.fsSelection & ~(0x01 | 0x20 | 0x40)
+        if bold:
+            sel |= 0x20
+        if italic:
+            sel |= 0x01
+        if not (bold or italic):
+            sel |= 0x40
+        os2.fsSelection = sel
+    if "head" in font:
+        mac = 0
+        if bold:
+            mac |= 0x01
+        if italic:
+            mac |= 0x02
+        font["head"].macStyle = mac
     font.save(ASSETS / out_name)
 
-(ASSETS / "OFL-NotoSansSC.txt").write_bytes(source_asset("OFL.txt", "1c9f43281b8f216c5461fe9ac729afbade7724e4"))
+
+def _build_subset(ttf_bytes, family, style, ps_name, out_name, *, axes=None, bold=False, italic=False):
+    font = TTFont(BytesIO(ttf_bytes))
+    options = subset.Options()
+    options.name_IDs = ["*"]
+    sub = subset.Subsetter(options=options)
+    sub.populate(unicodes=CJK_UNICODES)
+    sub.subset(font)
+    if axes:
+        font = instantiateVariableFont(font, axes, inplace=True)
+    _finalize_ttf(font, family, style, ps_name, out_name, bold=bold, italic=italic)
+
+
+def _build_static_var(ttf_bytes, family, style, ps_name, out_name, *, axes, bold=False, italic=False):
+    font = TTFont(BytesIO(ttf_bytes))
+    font = instantiateVariableFont(font, axes, inplace=True)
+    _finalize_ttf(font, family, style, ps_name, out_name, bold=bold, italic=italic)
+
+
+# 1. CJK Sans: Noto Sans SC -> CET Study Sans
+noto_sans_sc = google_font_asset("ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf", "fb0637bafbcd804fe32152370a1225990745b4bc")
+_build_subset(noto_sans_sc, "CET Study Sans", "Regular", "CETStudySans-Regular", "CETStudySans.ttf", axes={"wght": 400})
+_build_subset(noto_sans_sc, "CET Study Sans", "Bold", "CETStudySans-Bold", "CETStudySans-Bold.ttf", axes={"wght": 650}, bold=True)
+(ASSETS / "OFL-NotoSansSC.txt").write_bytes(google_font_asset("ofl/notosanssc/OFL.txt", "1c9f43281b8f216c5461fe9ac729afbade7724e4"))
+
+# 2. CJK Display Serif: Noto Serif SC -> CET Study Serif
+noto_serif_sc = google_font_asset("ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf", "eab063faf229160a52d3760f5555150e4eb9e5bf")
+_build_subset(noto_serif_sc, "CET Study Serif", "Regular", "CETStudySerif-Regular", "CETStudySerif.ttf", axes={"wght": 400})
+_build_subset(noto_serif_sc, "CET Study Serif", "Bold", "CETStudySerif-Bold", "CETStudySerif-Bold.ttf", axes={"wght": 700}, bold=True)
+(ASSETS / "OFL-NotoSerifSC.txt").write_bytes(google_font_asset("ofl/notoserifsc/OFL.txt", "94d1bf7b52481343e2983fb7751e8b7abe1ea07b"))
+
+# 3. CJK Reading Kai: LXGW WenKai Lite v1.530 -> CET Study Kai
+wenkai_reg = release_asset(
+    "https://github.com/lxgw/LxgwWenKai-Lite/releases/download/v1.530/LXGWWenKaiLite-Regular.ttf",
+    "f799a538a3355877e597a0ae04050e897932c9ae7689eb9227c2953c5dd549ea",
+)
+wenkai_med = release_asset(
+    "https://github.com/lxgw/LxgwWenKai-Lite/releases/download/v1.530/LXGWWenKaiLite-Medium.ttf",
+    "9282063131640c9558a102560cf6d6f8ecc4bb441e74f2bcff032ce4786238d0",
+)
+_build_subset(wenkai_reg, "CET Study Kai", "Regular", "CETStudyKai-Regular", "CETStudyKai.ttf")
+_build_subset(wenkai_med, "CET Study Kai", "Bold", "CETStudyKai-Bold", "CETStudyKai-Bold.ttf", bold=True)
+wenkai_ofl = _fetch_url("https://raw.githubusercontent.com/lxgw/LxgwWenKai-Lite/main/OFL.txt")
+if sha1(f"blob {len(wenkai_ofl)}\0".encode() + wenkai_ofl).hexdigest() != "44deedc1d7863c357e533e0b9cb1a2b47ad7b850":
+    raise RuntimeError("Pinned LXGW WenKai OFL license failed SHA-1 check")
+(ASSETS / "OFL-LXGWWenKai.txt").write_bytes(wenkai_ofl)
+
+# 4. Latin UI Sans: IBM Plex Sans
+plex_sans = google_font_asset("ofl/ibmplexsans/IBMPlexSans%5Bwdth%2Cwght%5D.ttf", "30f837e8b02e8ecddce6cbebc425b1f422392515")
+plex_sans_it = google_font_asset("ofl/ibmplexsans/IBMPlexSans-Italic%5Bwdth%2Cwght%5D.ttf", "35722e5e79e3616407f479ece5c60c39c1efd68f")
+_build_static_var(plex_sans, "IBM Plex Sans", "Regular", "IBMPlexSans-Regular", "IBMPlexSans-Regular.ttf", axes={"wdth": 100, "wght": 400})
+_build_static_var(plex_sans, "IBM Plex Sans", "Bold", "IBMPlexSans-Bold", "IBMPlexSans-Bold.ttf", axes={"wdth": 100, "wght": 650}, bold=True)
+_build_static_var(plex_sans_it, "IBM Plex Sans", "Italic", "IBMPlexSans-Italic", "IBMPlexSans-Italic.ttf", axes={"wdth": 100, "wght": 400}, italic=True)
+(ASSETS / "OFL-IBMPlex.txt").write_bytes(google_font_asset("ofl/ibmplexsans/OFL.txt", "c35c4c618fab33da8695177b3a6cefe0810b7b28"))
+
+# 5. Latin Editorial Serif: Newsreader
+newsreader = google_font_asset("ofl/newsreader/Newsreader%5Bopsz%2Cwght%5D.ttf", "ad4a9a8c44ec328c80b61c773f1ba02f6b5ed292")
+newsreader_it = google_font_asset("ofl/newsreader/Newsreader-Italic%5Bopsz%2Cwght%5D.ttf", "d25879656a601d44c49836f9e773d100190c62e1")
+_build_static_var(newsreader, "Newsreader", "Regular", "Newsreader-Regular", "Newsreader-Regular.ttf", axes={"opsz": 18, "wght": 400})
+_build_static_var(newsreader, "Newsreader", "Bold", "Newsreader-Bold", "Newsreader-Bold.ttf", axes={"opsz": 32, "wght": 700}, bold=True)
+_build_static_var(newsreader_it, "Newsreader", "Italic", "Newsreader-Italic", "Newsreader-Italic.ttf", axes={"opsz": 16, "wght": 400}, italic=True)
+(ASSETS / "OFL-Newsreader.txt").write_bytes(google_font_asset("ofl/newsreader/OFL.txt", "d2d4f407109e9c74b8ab502fc79b912408ab8e41"))
+
+# 6. Monospace: IBM Plex Mono (static TTFs)
+(ASSETS / "IBMPlexMono-Regular.ttf").write_bytes(
+    google_font_asset("ofl/ibmplexmono/IBMPlexMono-Regular.ttf", "0c9770d5183ba60dc4350d3e011b782a320761ae")
+)
+(ASSETS / "IBMPlexMono-Bold.ttf").write_bytes(
+    google_font_asset("ofl/ibmplexmono/IBMPlexMono-Bold.ttf", "17b406d221e7f27179344707bd543fb8470728ac")
+)

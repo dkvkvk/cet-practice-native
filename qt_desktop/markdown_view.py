@@ -36,7 +36,7 @@ def _format_inline(text: str, colors: dict) -> str:
         code = match.group(1)
         style = (
             f"background-color:{colors['code_bg']}; color:{colors['ink']}; "
-            f"font-family:'Cascadia Mono','Consolas',monospace; font-size:13px; "
+            f"font-family:'IBM Plex Mono','CET Study Sans','Consolas',monospace; font-size:13px; "
             f"padding:1px 5px; border-radius:4px;"
         )
         return stash(f"<code style=\"{style}\">{code}</code>")
@@ -93,7 +93,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
                 f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"10\" "
                 f"style=\"margin:6px 0 8px 0; background-color:{colors['code_bg']}; "
                 f"border:1px solid {colors['border']}; border-radius:8px;\">"
-                f"<tr><td style=\"font-family:'Cascadia Mono','Consolas',monospace; font-size:13px; "
+                f"<tr><td style=\"font-family:'IBM Plex Mono','CET Study Sans','Consolas',monospace; font-size:13px; "
                 f"line-height:1.5; color:{colors['ink']};\">{lang_badge}{code_html}</td></tr></table>"
             )
             continue
@@ -114,7 +114,8 @@ def render_markdown_html(text: str, colors: dict) -> str:
             top = "12px" if out else "4px"
             content = _format_inline(heading.group(2).strip(), colors)
             out.append(
-                f"<div style=\"font-size:{sizes[level]}; font-weight:700; color:{colors['ink']}; "
+                f"<div style=\"font-family:'Newsreader','CET Study Serif','CET Study Sans',serif; "
+                f"font-size:{sizes[level]}; font-weight:700; color:{colors['ink']}; "
                 f"margin:{top} 0 5px 0; line-height:1.4;\">{content}</div>"
             )
             i += 1
@@ -332,7 +333,7 @@ def render_chat_document(
         )
 
     return (
-        "<html><body style=\"margin:0; padding:0; font-family:'Microsoft YaHei UI','Segoe UI',sans-serif; "
+        "<html><body style=\"margin:0; padding:0; font-family:'IBM Plex Sans','CET Study Sans','Microsoft YaHei UI',sans-serif; "
         f"font-size:14px; color:{colors['ink']};\">"
         f"{''.join(blocks)}</body></html>"
     )

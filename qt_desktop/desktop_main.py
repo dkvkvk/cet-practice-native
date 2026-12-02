@@ -1156,16 +1156,16 @@ def create_application():
     app.setApplicationName("CET Practice")
     app.setApplicationVersion(VERSION)
     app.setStyle(AppStyle())
-    for filename in ("CETStudySans.ttf", "CETStudySans-Bold.ttf"):
-        font_file = ASSETS / filename
-        if font_file.is_file():
-            QFontDatabase.addApplicationFont(str(font_file))
-    family = "Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif"
-    probe = QRawFont.fromFont(QFont(family, 10))
-    if not (probe.isValid() and probe.supportsCharacter(ord("研"))):
-        if "CET Study Sans" in QFontDatabase.families():
-            family = "CET Study Sans"
+    for font_file in sorted(ASSETS.glob("*.ttf")):
+        QFontDatabase.addApplicationFont(str(font_file))
+    families = set(QFontDatabase.families())
+    family = "CET Study Sans" if "CET Study Sans" in families else ("Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif")
     app_font = QFont(family, 10)
+    app_font.setFamilies(["CET Study Sans", "IBM Plex Sans", "Microsoft YaHei UI", "Sans Serif"])
+    probe = QRawFont.fromFont(app_font)
+    if not (probe.isValid() and probe.supportsCharacter(ord("研"))):
+        fallback = "Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif"
+        app_font = QFont(fallback, 10)
     app_font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
     app_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     app.setFont(app_font)

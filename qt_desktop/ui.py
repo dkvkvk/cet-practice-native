@@ -578,9 +578,15 @@ def theme_colors(dark):
     )
 
 
+FONT_UI = '"IBM Plex Sans","CET Study Sans","Microsoft YaHei UI",sans-serif'
+FONT_DISPLAY = '"Newsreader","CET Study Serif","CET Study Sans","Microsoft YaHei UI",serif'
+FONT_READING = '"Newsreader","CET Study Kai","CET Study Serif","Microsoft YaHei UI",serif'
+FONT_MONO = '"IBM Plex Mono","CET Study Sans","Consolas",monospace'
+
+
 def stylesheet(dark):
     return """
-    QWidget {{ background:{bg}; color:{ink}; font-size:14px; }}
+    QWidget {{ background:{bg}; color:{ink}; font-family:{font_ui}; font-size:14px; }}
     QMainWindow, QDialog, QScrollArea {{ background:{bg}; }}
     QFrame#Sidebar {{ background:{nav}; border:0; border-right:1px solid {border}; }}
     QFrame#Flat {{ background:transparent; border:0; }}
@@ -598,26 +604,25 @@ def stylesheet(dark):
     }}
     QFrame#Divider {{ background:{border}; border:0; }}
     QLabel {{ background:transparent; }}
-    QLabel#Brand {{ font-size:19px; font-weight:700; color:{ink}; }}
-    QLabel#BrandSub {{ font-size:12px; color:{mute}; }}
-    QLabel#Title {{ font-size:28px; font-weight:700; color:{ink}; }}
-    QLabel#FocusTitle {{ font-size:21px; font-weight:700; color:{ink}; }}
-    QLabel#Heading {{ font-size:17px; font-weight:700; color:{ink}; }}
+    QLabel#Brand {{ font-family:{font_display}; font-size:20px; font-weight:700; color:{ink}; }}
+    QLabel#BrandSub {{ font-family:{font_mono}; font-size:11.5px; color:{mute}; }}
+    QLabel#Title {{ font-family:{font_display}; font-size:28px; font-weight:700; color:{ink}; }}
+    QLabel#FocusTitle {{ font-family:{font_display}; font-size:21px; font-weight:700; color:{ink}; }}
+    QLabel#Heading {{ font-family:{font_display}; font-size:17px; font-weight:700; color:{ink}; }}
     QLabel#RowTitle {{ font-size:15px; font-weight:700; color:{ink}; }}
-    QLabel#Display {{ font-size:36px; font-weight:700; color:{ink}; }}
-    QLabel#VocabularyWord {{ font-family:"Georgia","Cambria","Segoe UI","Microsoft YaHei UI"; font-size:46px; font-weight:700; color:{ink}; }}
-    QLabel#Metric {{ font-size:26px; font-weight:700; color:{ink}; }}
-    QLabel#QuestionStem {{ font-size:16px; font-weight:700; color:{ink}; }}
+    QLabel#Display {{ font-family:{font_display}; font-size:36px; font-weight:700; color:{ink}; }}
+    QLabel#VocabularyWord {{ font-family:{font_display}; font-size:48px; font-weight:700; color:{ink}; }}
+    QLabel#Metric {{ font-family:{font_mono}; font-size:26px; font-weight:700; color:{ink}; }}
+    QLabel#QuestionStem {{ font-family:{font_reading}; font-size:16px; font-weight:700; color:{ink}; }}
     QLabel#NavGroup {{ color:{mute}; font-size:11px; font-weight:700; padding-left:10px; }}
     QLabel#Muted {{ color:{mute}; font-size:13px; }}
     QLabel#Kicker {{ color:{accent}; font-size:13px; font-weight:700; }}
     QLabel#ContextQuote {{
-        background:{faint}; border:1px solid {border}; border-radius:8px;
-        padding:10px 14px; color:{ink_soft}; font-size:13.5px;
+        font-family:{font_reading}; background:{faint}; border:1px solid {border}; border-radius:8px;
+        padding:10px 14px; color:{ink_soft}; font-size:14px;
     }}
     QLabel#MonoLabel {{
-        font-family:"Cascadia Mono","Consolas","Microsoft YaHei UI",monospace;
-        font-size:13px; color:{mute};
+        font-family:{font_mono}; font-size:13px; color:{mute};
     }}
 
     QPushButton {{
@@ -701,7 +706,7 @@ def stylesheet(dark):
         border:0; background:transparent; padding:4px;
     }}
     QTextEdit#CardMeaning {{
-        background:transparent; border:0; padding:4px; font-size:17px; color:{ink_soft};
+        font-family:{font_reading}; background:transparent; border:0; padding:4px; font-size:17px; color:{ink_soft};
     }}
     QFrame#ChoicePopupContainer {{ background:transparent; }}
     QListView#ChoicePopupList {{
@@ -716,7 +721,7 @@ def stylesheet(dark):
         background:{selected}; border-color:{accent};
     }}
     QRadioButton#OptionLetter {{
-        background:transparent; padding:3px 6px; font-weight:700; color:{accent};
+        font-family:{font_mono}; background:transparent; padding:3px 6px; font-weight:700; color:{accent};
     }}
     QRadioButton#OptionLetter::indicator {{ image:none; width:0; height:0; border:0; }}
     QRadioButton#OptionLetter:focus {{ color:{accent}; }}
@@ -745,7 +750,7 @@ def stylesheet(dark):
 
     QListWidget::item {{ padding:7px 9px; border-radius:6px; }}
     QListWidget::item:selected {{ background:{selected}; color:{accent}; }}
-    QListWidget#AnswerGrid {{ border:0; padding:1px; background:{sheet}; }}
+    QListWidget#AnswerGrid {{ font-family:{font_mono}; border:0; padding:1px; background:{sheet}; }}
     QListWidget#AnswerGrid::item {{
         padding:2px; margin:2px; border:1px solid {border}; border-radius:6px; color:{ink};
     }}
@@ -766,7 +771,13 @@ def stylesheet(dark):
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:transparent; height:0; }}
     QSplitter::handle {{ background:{bg}; width:8px; }}
-    """.format(**theme_colors(dark))
+    """.format(
+        **theme_colors(dark),
+        font_ui=FONT_UI,
+        font_display=FONT_DISPLAY,
+        font_reading=FONT_READING,
+        font_mono=FONT_MONO,
+    )
 
 
 def clean_cjk_spaces(text):
@@ -961,30 +972,33 @@ def set_reading_document(editor, text, dark=None):
     doc.setDocumentMargin(20)
     cursor = QTextCursor(doc)
 
-    base_font = QFont("Segoe UI", 11)
-    base_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
-    base_font.setPixelSize(15)
+    base_font = QFont("Newsreader", 11)
+    base_font.setFamilies(["Newsreader", "CET Study Kai", "CET Study Serif", "Microsoft YaHei UI"])
+    base_font.setPixelSize(16)
 
     body_char = QTextCharFormat()
     body_char.setFont(base_font)
     body_char.setForeground(QColor(colors["ink"]))
 
     meta_char = QTextCharFormat()
-    meta_font = QFont(base_font)
+    meta_font = QFont("IBM Plex Sans", 10)
+    meta_font.setFamilies(["IBM Plex Sans", "CET Study Sans", "Microsoft YaHei UI"])
     meta_font.setPixelSize(13)
     meta_char.setFont(meta_font)
     meta_char.setForeground(QColor(colors["mute"]))
 
     dir_char = QTextCharFormat()
-    dir_font = QFont(base_font)
-    dir_font.setPixelSize(13)
+    dir_font = QFont("Newsreader", 10)
+    dir_font.setFamilies(["Newsreader", "CET Study Kai", "Microsoft YaHei UI"])
+    dir_font.setPixelSize(13.5)
     dir_font.setItalic(True)
     dir_char.setFont(dir_font)
     dir_char.setForeground(QColor(colors["mute"]))
 
     heading_char = QTextCharFormat()
-    heading_font = QFont(base_font)
-    heading_font.setPixelSize(15)
+    heading_font = QFont("Newsreader", 11)
+    heading_font.setFamilies(["Newsreader", "CET Study Serif", "CET Study Sans", "Microsoft YaHei UI"])
+    heading_font.setPixelSize(15.5)
     heading_font.setWeight(QFont.Weight.Bold)
     heading_char.setFont(heading_font)
     heading_char.setForeground(QColor(colors["accent"]))
