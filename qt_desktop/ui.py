@@ -184,7 +184,13 @@ def stylesheet(dark):
     }}
     QPlainTextEdit#ChatTranscript {{ background:{warm}; border-radius:16px; padding:0; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color:{accent}; }}
+    QComboBox {{ padding-right:24px; }}
+    QComboBox::drop-down {{ subcontrol-origin:padding; subcontrol-position:top right; width:22px; border:0; background:transparent; }}
     QCheckBox {{ background:transparent; spacing:7px; }}
+    QCheckBox::indicator {{ width:13px; height:13px; border:1px solid {mute}; border-radius:4px; background:{sheet}; }}
+    QCheckBox::indicator:hover, QCheckBox:focus::indicator {{ border-color:{accent}; }}
+    QCheckBox::indicator:checked {{ border-color:{accent}; background:{accent}; }}
+    QCheckBox::indicator:disabled {{ border-color:{border}; background:{faint}; }}
     QTableWidget {{ alternate-background-color:{faint}; gridline-color:{border}; }}
     QHeaderView::section {{ background:{faint}; color:{mute}; font-weight:650; padding:9px; border:0; border-bottom:1px solid {border}; }}
     QTabWidget::pane {{ border:1px solid {border}; margin-top:-1px; background:{sheet}; border-radius:10px; }}
