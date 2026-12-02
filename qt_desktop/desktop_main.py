@@ -13,8 +13,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
     QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from practice import Practice, QuestionDetail
+from esq import ESQPackage
+from assistant import AssistantDialog
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import HeroImage, Job, box, button, choose, label, opened_file, scroll_body, set_rows, stylesheet, table, toolbar
+from tools_dialogs import LanDialog, UpdateDialog
+from updater import VERSION
 from vocabulary import VocabularyPage, WordBook
 
 
@@ -64,7 +68,8 @@ class Papers(QWidget):
         body.addWidget(self.hero)
 
         self.gate, gate_body = box("Card", 21, 8)
-        gate_body.addWidget(label("下载真题资料", "Heading"))
+        self.gate_title = label("下载真题资料", "Heading")
+        gate_body.addWidget(self.gate_title)
         download_mib = self.window.content.bank_download_bytes() / (1024 * 1024)
         self.gate_caption = label(f"首次做题从 GitHub 下载题库，约 {download_mib:.0f} MiB。", "Muted")
         gate_body.addWidget(self.gate_caption)
@@ -74,7 +79,7 @@ class Papers(QWidget):
         gate_body.addWidget(self.progress)
         self.download = button("下载题库", self.window.prepare, "Primary")
         self.local_archive = button("选择本地素材包", self.window.choose_archive)
-        gate_body.addLayout(toolbar(self.download, self.local_archive, None))
+        gate_body.addLayout(toolbar(self.download, self.local_archive, button("导入 ESQ", self.window.choose_esq), None))
         body.addWidget(self.gate)
 
         self.library, sheet = box("Card", 17, 10)
@@ -118,7 +123,16 @@ class Papers(QWidget):
         self.heading.setText("开始一组精听" if listening else "今天练哪一套？")
         self.subtitle.setText("单独练听力，支持篇目跳转、倍速和交卷复盘。" if listening else
                               "四六级历年真题和考研英语。按试卷练习，听力按需缓存。")
-        active = self.window.api.client is not None
+        custom = self.window.exam == "esq"
+        active = self.window.api.client is not None and (custom or self.window.api.public_ready)
+        self.gate_title.setText("导入自定义题库" if custom else "下载真题资料")
+        self.download.setVisible(not custom)
+        self.local_archive.setVisible(not custom)
+        if custom and not active:
+            self.gate_caption.setText("选择 ESQ 1.0 或 1.1 题库后，可直接开始练习。")
+        elif not active and not self.window.job:
+            mib = self.window.content.bank_download_bytes() / (1024 * 1024)
+            self.gate_caption.setText(f"首次做题从 GitHub 下载题库，约 {mib:.0f} MiB。")
         self.gate.setVisible(not active)
         self.library.setVisible(active)
         if not active:
@@ -154,7 +168,7 @@ class Papers(QWidget):
                 continue
             if kind and not key.endswith("-" + kind):
                 continue
-            if query and query not in (key + title).casefold():
+            if query and query not in (key + title + (item.get("custom_bank") or "")).casefold():
                 continue
             found.append(item)
         self.rows = found
@@ -512,10 +526,15 @@ class Preferences(QWidget):
         content.addWidget(label("导出练习进度、错题、收藏、笔记、标记和词卡。可导入原版备份。", "Muted"))
         content.addLayout(toolbar(button("导出备份", self.export_backup, "Primary"), button("导入并合并", self.import_backup), None))
         body.addWidget(backups)
+        tools, content = box()
+        content.addWidget(label("导入、同步与更新", "Heading"))
+        content.addLayout(toolbar(button("导入 ESQ 题库", window.choose_esq),
+                                  button("局域网同步", window.show_lan), button("检查更新", window.show_updates), None))
+        body.addWidget(tools)
         body.addStretch(1)
 
     def refresh(self):
-        files = list((self.window.content.cache / "audio").rglob("*.m4a"))
+        files = self.cached_audio()
         total = sum(file.stat().st_size for file in files)
         self.cache.setText(f"已缓存 {len(files)} 套听力 · {total / 1048576:.1f} MiB")
         configured = read_json(self.window.content.archive_paths, {})
@@ -532,11 +551,15 @@ class Preferences(QWidget):
 
     @safe
     def clear_audio(self):
-        files = list((self.window.content.cache / "audio").rglob("*.m4a"))
+        files = self.cached_audio()
         if files and choose(self, f"清除已缓存的 {len(files)} 套听力？以后可重新下载。"):
             for file in files:
                 file.unlink()
             self.refresh()
+
+    def cached_audio(self):
+        folder = self.window.content.cache / "audio"
+        return [path for path in folder.rglob("*.m4a") if path.relative_to(folder).parts[0] != "esq-assets"]
 
     @safe
     def export_backup(self):
@@ -579,6 +602,7 @@ class Window(QMainWindow):
         if self.exam not in EXAMS:
             self.exam = "cet6"
         self.job = None
+        self.esq_job = None
         self.current = "papers"
         self.setWindowTitle("英语研习室 · CET Practice")
         self.setMinimumSize(1000, 650)
@@ -598,6 +622,7 @@ class Window(QMainWindow):
             nav = button(title, lambda name=key: self.go(name), "Nav")
             self.navigation[key] = nav
             sidebar_body.addWidget(nav)
+        sidebar_body.addWidget(button("AI 学习助手", self.show_assistant, "Nav"))
         sidebar_body.addStretch(1)
         self.status = label("词卡可离线使用", "Muted")
         sidebar_body.addWidget(self.status)
@@ -634,9 +659,26 @@ class Window(QMainWindow):
         self.go("papers")
         if self.content.bank_ready():
             QTimer.singleShot(50, self.prepare)
+        elif self.content.database.is_file():
+            QTimer.singleShot(50, self.open_custom_database)
+
+    @safe
+    def open_custom_database(self):
+        self.api.start(allow_empty=True)
+        self.go(self.current)
 
     def save_prefs(self):
         write_json(self.settings, self.prefs)
+
+    def show_assistant(self, draft="", parent=None):
+        AssistantDialog(self.content.profile, parent or self, draft).exec()
+
+    def show_lan(self):
+        LanDialog(self).exec()
+        self.go(self.current)
+
+    def show_updates(self):
+        UpdateDialog(self).exec()
 
     def set_theme(self, dark, save=True):
         QApplication.instance().setStyleSheet(stylesheet(dark))
@@ -684,18 +726,65 @@ class Window(QMainWindow):
             return
         selected = self.content.use_local_archive(Path(filename))
         self.preferences.refresh()
-        if "bank" in selected and not self.api.client:
+        if "bank" in selected and not self.api.public_ready:
             self.go("papers")
             self.prepare()
         else:
             QMessageBox.information(self, "本地素材包", "已设置，使用时会优先读取这个 ZIP。请将文件留在原位置。")
 
+    @safe
+    def choose_esq(self):
+        if self.job or self.esq_job:
+            QMessageBox.information(self, "导入 ESQ", "请等待当前题库任务结束。")
+            return
+        filename, _ = QFileDialog.getOpenFileName(self, "选择 ESQ 题库", "", "ESQ 题库 (*.esq)")
+        if not filename:
+            return
+        self.status.setText("正在校验 ESQ…")
+        self.run_esq_job(lambda progress, stop: ESQPackage.read(filename), self.preview_esq)
+
+    def run_esq_job(self, work, done):
+        self.esq_job = Job(work)
+        def completed(result):
+            self.esq_job = None
+            done(result)
+        def failed(message):
+            self.esq_job = None
+            self.status.setText("ESQ 导入未完成")
+            QMessageBox.warning(self, "导入 ESQ", message)
+        self.esq_job.signals.succeeded.connect(completed, Qt.ConnectionType.QueuedConnection)
+        self.esq_job.signals.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(self.esq_job)
+
+    def preview_esq(self, package):
+        prompt = QMessageBox(QMessageBox.Icon.Question, "预览 ESQ 题库", "", parent=self)
+        prompt.setTextFormat(Qt.TextFormat.PlainText)
+        prompt.setText(f"{package.title} · {package.version}\n{len(package.papers)} 套试卷，{package.question_count} 道题\n"
+                       "相同试卷会保留已有版本和学习记录。")
+        confirm = prompt.addButton("导入题库", QMessageBox.ButtonRole.AcceptRole)
+        prompt.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        prompt.exec()
+        if prompt.clickedButton() != confirm:
+            self.status.setText("已取消 ESQ 导入")
+            return
+        self.status.setText("正在保存 ESQ 题库…")
+        self.run_esq_job(lambda progress, stop: self.api.import_esq(package, stop), self.finish_esq)
+
+    def finish_esq(self, result):
+        added, skipped = result
+        self.selector.setCurrentIndex(self.selector.findData("esq"))
+        self.go("papers")
+        self.status.setText(f"已导入 {added} 套 · 保留 {skipped} 套已有试卷")
+
     def prepare(self):
+        if self.esq_job:
+            QMessageBox.information(self, "下载题库", "请等待 ESQ 导入结束。")
+            return
         if self.job:
             self.job.stop.set()
             self.papers.gate_caption.setText("正在取消…")
             return
-        if self.api.client:
+        if self.api.public_ready:
             return
         ready = self.content.bank_ready()
         self.papers.progress.setVisible(True)
@@ -745,6 +834,8 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         if self.job:
             self.job.stop.set()
+        if self.esq_job:
+            self.esq_job.stop.set()
         self.api.close()
         event.accept()
 
@@ -752,6 +843,7 @@ class Window(QMainWindow):
 def create_application():
     app = QApplication(sys.argv)
     app.setApplicationName("CET Practice")
+    app.setApplicationVersion(VERSION)
     app.setStyle("Fusion")
     font = ASSETS / "CETStudySans.ttf"
     font_id = QFontDatabase.addApplicationFont(str(font)) if font.is_file() else -1

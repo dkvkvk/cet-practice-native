@@ -73,7 +73,7 @@ SECTION_ORDER_SQL = ("CASE section WHEN 'listening' THEN 1 WHEN 'cloze' THEN 2 "
                      "WHEN 'matching' THEN 3 WHEN 'reading1' THEN 4 WHEN 'reading2' THEN 5 "
                      "WHEN 'writing' THEN 6 WHEN 'translation' THEN 7 END")
 OBJECTIVE_SECTIONS = {"listening", "cloze", "matching", "reading1", "reading2"}
-ExamType = Literal["cet4", "cet6", "kaoyan"]
+ExamType = Literal["cet4", "cet6", "kaoyan", "esq"]
 # Papers whose row is gone (orphan marks) fall back to the key pattern; kaoyan.exam_of_key mirrors it.
 EXAM_FALLBACK_SQL = "CASE WHEN {key} LIKE 'cet4-%' THEN 'cet4' WHEN {key} LIKE '%-kaoyan-%' THEN 'kaoyan' ELSE 'cet6' END"
 
@@ -574,6 +574,8 @@ def _scope_uids(conn, sess: sqlite3.Row) -> list[str]:
 
 def _paper_brief(p) -> dict:
     brief = {"paper_key": p["paper_key"], "exam_type": p["exam_type"], "year": p["year"], "month": p["month"], "set_no": p["set_no"]}
+    if p["exam_type"] == "esq":
+        brief.update(custom_title=p["custom_title"], custom_bank=p["custom_bank"])
     return {**brief, **kaoyan.paper_fields(p)} if p["exam_type"] == "kaoyan" else brief
 
 
@@ -863,7 +865,7 @@ def history(limit: int = Query(100, ge=1, le=1000)):
     try:
         rows = conn.execute(
             "SELECT s.id, s.mode, s.started_at, s.submitted_at, s.result_json, "
-            "p.paper_key, p.year, p.month, p.set_no, p.exam_type "
+            "p.paper_key, p.year, p.month, p.set_no, p.exam_type, p.custom_title, p.custom_bank "
             "FROM sessions s JOIN papers p ON p.id=s.paper_id "
             "WHERE s.submitted_at IS NOT NULL ORDER BY s.submitted_at DESC, s.id DESC LIMIT ?",
             (limit,),
@@ -871,7 +873,7 @@ def history(limit: int = Query(100, ge=1, le=1000)):
         out = []
         for r in rows:
             d = dict(r)
-            exam = d.pop("exam_type")
+            exam = d["exam_type"]
             res = json.loads(d.pop("result_json") or "{}")
             d["correct"] = res.get("correct")
             d["wrong"] = res.get("wrong")
@@ -1004,13 +1006,15 @@ def _review_papers(conn, rows) -> tuple[dict, dict]:
     """Paper rows and kaoyan layouts behind wrong-book / favorite rows, read once per request."""
     ids, ph = _ids(r["paper_id"] for r in rows)
     papers = {p["id"]: p for p in conn.execute(
-        f"SELECT id, paper_key, exam_type, year, month, set_no FROM papers WHERE id IN ({ph})", ids)} if ids else {}
+        f"SELECT id, paper_key, exam_type, year, month, set_no, custom_title, custom_bank FROM papers WHERE id IN ({ph})", ids)} if ids else {}
     return papers, _kaoyan_layouts(conn, [pid for pid, p in papers.items() if p["exam_type"] == "kaoyan"])
 
 
 def _review_row(r, row: dict, papers: dict, layouts: dict) -> dict:
     """Kaoyan rows gain paper and layout fields plus a readable preview; CET rows stay exactly as they were."""
     paper = papers.get(r["paper_id"])
+    if paper is not None and paper["exam_type"] == "esq":
+        row.update(_paper_brief(paper))
     if paper is None or paper["exam_type"] != "kaoyan":
         return row
     layout = layouts.get(r["paper_id"])
@@ -1240,7 +1244,7 @@ def all_marks(exam: ExamType | None = None):
     try:
         # Orphan marks have no paper row, so the exam falls back to the paper_key pattern.
         exam_sql = f"COALESCE(p.exam_type, {EXAM_FALLBACK_SQL.format(key='t.paper_key')})"
-        sql = (f"SELECT t.*, {exam_sql} AS exam_type, p.year, p.month, p.set_no, p.id IS NULL AS paper_missing "
+        sql = (f"SELECT t.*, {exam_sql} AS exam_type, p.year, p.month, p.set_no, p.custom_title, p.id IS NULL AS paper_missing "
                "FROM text_marks t LEFT JOIN papers p ON p.paper_key=t.paper_key")
         args: list[Any] = []
         if exam:
@@ -1540,7 +1544,7 @@ def _session_backup_identity(session):
 
 
 @app.post("/api/backup/import")
-def backup_import(body: BackupImport, merge: bool = Query(True)):
+def backup_import(body: BackupImport, merge: bool = Query(True), sync: bool = False):
     """原子恢复学习记录；保留较新的题目校正，避免丢失无法还原的校正台账。"""
     conn = db.connect()
     try:
@@ -1553,13 +1557,26 @@ def backup_import(body: BackupImport, merge: bool = Query(True)):
         used_ids = set(existing)
         next_id = max([*used_ids, *(s["id"] for s in d["sessions"]), 0]) + 1
         session_ids = {}
-        imports = []
+        imports, updates = [], []
+        fields = ("updated_at", "submitted_at", "answers_json", "current_uid", "elapsed_sec", "audio_pos",
+                  "revealed_uids", "result_json", "audio_paper_key", "state_revision", "shuffle_choices", "timer_paused")
+
+        def rank(session):
+            return (bool(session.get("submitted_at")), _time_number(session.get("submitted_at") or session.get("updated_at")),
+                    session["state_revision"])
+
         for session in d["sessions"]:
             old_id = session["id"]
             session_key = session.get("session_key")
             duplicate = by_key.get(session_key) if session_key else legacy_identities.get(_session_backup_identity(session))
             if duplicate is not None:
                 session_ids[old_id] = duplicate
+                if sync and session_key:
+                    local = existing[duplicate]
+                    if (local["mode"] == session["mode"] and local["paper_id"] == session["paper_id"]
+                            and set(_scope_uids(conn, local)) == session["_scope"]
+                            and rank(session) > rank(local)):
+                        updates.append((duplicate, session))
                 continue
             new_id = old_id
             if new_id in used_ids:
@@ -1606,6 +1623,11 @@ def backup_import(body: BackupImport, merge: bool = Query(True)):
                  s["revealed_uids"], s.get("result_json"), s["scope_json"],
                  s.get("audio_paper_key"), s["state_revision"], s["session_key"], s["shuffle_choices"], s["timer_paused"]),
             )
+            counts["sessions"] += 1
+        for sid, session in updates:
+            assignments = ",".join(field + "=?" for field in fields)
+            conn.execute(f"UPDATE sessions SET {assignments},state_client_id=NULL,state_client_revision=0 WHERE id=?",
+                         (*[session.get(field) for field in fields], sid))
             counts["sessions"] += 1
         for row in d["wrong_book"]:
             current = conn.execute("SELECT * FROM wrong_book WHERE uid=?", (row["uid"],)).fetchone()

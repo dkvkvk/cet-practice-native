@@ -94,8 +94,9 @@ class Audio(QWidget):
         self.toggle.setToolTip(hint)
 
     def select(self, key, asset):
-        if key == self.key:
+        if key == self.key and asset == self.asset:
             return
+        track_changed = key == self.key and asset != self.asset
         if self.key:
             if not self.player.source().isEmpty():
                 self.position_by_paper[self.key] = self.player.position()
@@ -104,7 +105,7 @@ class Audio(QWidget):
         self.player.setSource(QUrl())
         self.key, self.asset = key, asset
         self.needs_play = False
-        self.initial_seek = self.position_by_paper.get(key, 0)
+        self.initial_seek = 0 if track_changed else self.position_by_paper.get(key, 0)
         self.passages.clear()
         self.passages.addItem("跳到篇目", -1)
         self.passages.setEnabled(False)
@@ -406,7 +407,7 @@ class Practice(QDialog):
         choice_scroll.setWidget(choice_content)
         answer_body.addWidget(choice_scroll, 1)
         answer_body.addLayout(toolbar(self.detail_button, self.star, None, button("清除答案", self.clear_answer)))
-        answer_body.addLayout(toolbar(self.prev, None, self.next))
+        answer_body.addLayout(toolbar(self.prev, None, button("问 AI", self.ask_assistant), None, self.next))
         columns.addWidget(answer)
         columns.setSizes([165, 525, 485])
         columns.setStretchFactor(1, 3)
@@ -562,7 +563,8 @@ class Practice(QDialog):
             if key not in self.audio_paths:
                 detail = self.api.request(f"papers/{key}")
                 self.audio_paths[key] = detail["paper"].get("audio_path") or ""
-            self.audio.select(key, self.audio_paths.get(key, ""))
+            tracks = (self.material_data.get("content") or {}).get("audio_tracks") or []
+            self.audio.select(key, tracks[0] if tracks else self.audio_paths.get(key, ""))
         else:
             self.audio.player.pause()
         self.audio.setVisible(q["section"] == "listening")
@@ -573,6 +575,15 @@ class Practice(QDialog):
         self.material.setPlainText(material_text(self.material_data, q["section"], self.reviewing and self.translation.isChecked()))
         self.apply_marks()
         self.image.setVisible(self.image_key() is not None)
+
+    def ask_assistant(self):
+        selected = self.selection().strip()
+        if selected:
+            draft = f"请解释这段英文在当前题目中的意思。\n\n{selected[:20000]}"
+        else:
+            options = "\n".join(f"{caption}. {text}" for caption, _, text in self.display_options(self.current))
+            draft = f"请带我分析这道英语题，说明定位与选项辨析。\n\n{self.stem.text()}\n{options}\n\n{self.material.toPlainText()[:12000]}"
+        self.app.show_assistant(draft[:24000], self)
 
     def set_answer(self, uid, value):
         if self.reviewing or self.current["uid"] != uid:
@@ -770,21 +781,33 @@ class Practice(QDialog):
         found = self.app.book.merge([{"term": text}])
         self.status.setText("已加入单词本。" if found else "已在单词本，或选中文本不是英文词语。")
 
-    def image_key(self):
+    def image_keys(self):
         images = (self.material_data.get("content") or {}).get("images") or []
         for image in images:
             path = image if isinstance(image, str) else image.get("src", image.get("path", ""))
             key = str(path).lstrip("/")
             if key.startswith("kaoyan-assets/") and key in self.app.content.manifest["bank"]:
-                return key
-        return None
+                yield key
+            elif self.app.content.esq_asset(key):
+                yield key
+
+    def image_key(self):
+        return next(self.image_keys(), None)
 
     def show_image(self):
-        key = self.image_key()
+        images = list(self.image_keys())
+        key = images[0] if images else None
         if not key or self.image_job:
             return
+        if len(images) > 1:
+            options = {f"题图 {i + 1}": item for i, item in enumerate(images)}
+            selection, confirmed = QInputDialog.getItem(self, "查看题图", "选择要查看的题图", list(options), 0, False)
+            if not confirmed:
+                return
+            key = options[selection]
         self.status.setText("正在加载原卷题图…")
-        job = self.image_job = Job(lambda status, stop: self.app.content.fetch("bank", key, status, stop))
+        job = self.image_job = Job(lambda status, stop: self.app.content.esq_asset(key) or
+                                   self.app.content.fetch("bank", key, status, stop))
         def show(path):
             self.image_job = None
             if not self.isVisible():

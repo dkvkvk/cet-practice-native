@@ -1,6 +1,8 @@
 # Third-party notices
 
-This release bundles a Python runtime, selected Python server libraries, and a compiled React interface. The following list includes runtime and build-tool distributions from the clean build environment. Development tools are not all bundled into the executable. Their original license texts are preserved in third_party_licenses/.
+The Windows native installer bundles a Python runtime, selected Python libraries and Qt Widgets. The upstream portable build uses the compiled React interface. The following list includes runtime and build-tool distributions. Original license texts are preserved in `third_party_licenses/`.
+
+The Windows native installer uses `cryptography` under Apache-2.0 or BSD-3-Clause for local TLS pairing. Its license files are included in `third_party_licenses/cryptography/`.
 
 | Distribution | Version | License |
 |---|---|---|

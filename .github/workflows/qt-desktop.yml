@@ -54,6 +54,8 @@ jobs:
         run: |
           python qt_desktop/check_flows.py "$env:RUNNER_TEMP/qa" "$env:RUNNER_TEMP/qa-profile"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python qt_desktop/check_extensions.py "$env:RUNNER_TEMP/qa"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $probe = Join-Path $env:RUNNER_TEMP 'source-startup'
           python qt_desktop/desktop_main.py --verify-install $probe
           if ($LASTEXITCODE) { Get-Content (Join-Path $probe 'install-error.txt'); exit 1 }
@@ -78,6 +80,8 @@ jobs:
           $app = Join-Path $bundle 'CETPractice'
           Copy-Item -LiteralPath qt_desktop/README.md,LICENSE-NOTICE.md,THIRD_PARTY_NOTICES.md -Destination $app
           Copy-Item -LiteralPath third_party_licenses -Recurse -Destination $app
+          $cryptoLicenses = python -c "import importlib.metadata as m; print(m.distribution('cryptography')._path / 'licenses')"
+          Copy-Item -LiteralPath $cryptoLicenses -Recurse -Destination (Join-Path $app 'third_party_licenses/cryptography')
           $qtHome = python -c "import pathlib, PySide6; print(pathlib.Path(PySide6.__file__).parent)"
           $qtLicense = Join-Path $qtHome 'LICENSES'
           if (Test-Path -LiteralPath $qtLicense) { Copy-Item -LiteralPath $qtLicense -Recurse -Destination (Join-Path $app 'Qt-LICENSES') }
@@ -103,7 +107,7 @@ jobs:
           $destination = Join-Path $env:RUNNER_TEMP 'installer'
           & $compiler "/DBundleDir=$env:CET_QT_BUNDLE" "/DInstallerOut=$destination" qt_desktop/installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath (Join-Path $destination 'CET-Practice-Setup-2.1.0-win-x64.exe'))) {
+          if (-not (Test-Path -LiteralPath (Join-Path $destination 'CET-Practice-Setup-2.2.0-win-x64.exe'))) {
             throw 'The installer was not produced.'
           }
           "CET_QT_SETUP=$destination" >> $env:GITHUB_ENV
@@ -111,7 +115,7 @@ jobs:
       - name: Install and start the packaged Windows application
         shell: pwsh
         run: |
-          $installer = Join-Path $env:CET_QT_SETUP 'CET-Practice-Setup-2.1.0-win-x64.exe'
+          $installer = Join-Path $env:CET_QT_SETUP 'CET-Practice-Setup-2.2.0-win-x64.exe'
           $check = Join-Path $env:RUNNER_TEMP 'installed-app'
           $setup = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART',('/DIR="' + $check + '"')) -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Inno Setup returned $($setup.ExitCode)." }

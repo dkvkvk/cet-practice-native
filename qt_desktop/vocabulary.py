@@ -26,8 +26,11 @@ class WordBook:
         self.items = {}
         self.merge(raw, save=False)
 
-    def merge(self, rows, save=True):
+    def merge(self, rows, save=True, synchronize=False):
         fresh = dict(self.items)
+        def rank(word):
+            return (word.get("updated_at", 0), word["due"], word["stage"], bool(word["meaning"]), word["meaning"])
+
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -35,14 +38,17 @@ class WordBook:
             if not 0 < len(term) <= 160 or not re.search(r"[A-Za-z]", term):
                 continue
             key = term.casefold()
-            if key in fresh:
+            if key in fresh and not synchronize:
                 continue
             due = row.get("due", 0)
             if "DueUtc" in row:
                 due = max(0, float(row["DueUtc"]) / 10000000 - 62135596800)
-            fresh[key] = {"term": term, "meaning": str(row.get("meaning", row.get("Meaning", ""))).strip()[:3000],
-                          "stage": min(4, max(0, int(row.get("stage", row.get("Stage", 0))))),
-                          "due": min(4102444800, max(0, float(due)))}
+            entry = {"term": term, "meaning": str(row.get("meaning", row.get("Meaning", ""))).strip()[:3000],
+                     "stage": min(4, max(0, int(row.get("stage", row.get("Stage", 0))))),
+                     "due": min(4102444800, max(0, float(due))),
+                     "updated_at": min(4102444800, max(0, float(row.get("updated_at", 0))))}
+            if key not in fresh or rank(entry) > rank(fresh[key]):
+                fresh[key] = entry
         added = len(fresh) - len(self.items)
         if save:
             self._commit(fresh)
@@ -63,7 +69,7 @@ class WordBook:
         if previous and previous != key and key in fresh:
             raise ValueError("单词本已存在这个词，请先选择它再修改。")
         old = fresh.pop(previous, None) if previous else fresh.get(key)
-        fresh[key] = dict(old or {"stage": 0, "due": 0}, term=term, meaning=meaning.strip()[:3000])
+        fresh[key] = dict(old or {"stage": 0, "due": 0}, term=term, meaning=meaning.strip()[:3000], updated_at=time.time())
         self._commit(fresh)
         return key
 
@@ -72,7 +78,7 @@ class WordBook:
         old = fresh[key]
         step = old["stage"]
         due = time.time() + (self.intervals[step] * 86400 if known else 600)
-        fresh[key] = dict(old, stage=min(step + 1, 4) if known else 0, due=due)
+        fresh[key] = dict(old, stage=min(step + 1, 4) if known else 0, due=due, updated_at=time.time())
         self._commit(fresh)
 
     def remove(self, key):

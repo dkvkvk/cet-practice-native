@@ -276,6 +276,8 @@ def material_text(material, section, references=False):
                ("范文译文", content.get("model_essay_cn")),
                ("句子精讲", content.get("sentence_insights")))
         blocks.extend(title + "\n" + block_text(value) for title, value in ref if value)
+        if section == "listening" and content.get("transcript"):
+            blocks.append("听力原文\n" + block_text(content["transcript"]))
     return re.sub(r"__\((\d+)\)__", r"〔\1〕", "\n\n".join(filter(None, blocks))) or "本题暂无附加材料。"
 
 

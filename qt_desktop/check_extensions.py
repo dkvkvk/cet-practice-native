@@ -1,0 +1,247 @@
+"""Exercise imported exams, model chat, encrypted LAN exchange and the updater in Windows CI."""
+from dataclasses import replace
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import BytesIO
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+from unittest.mock import patch
+import wave
+from zipfile import ZipFile
+
+import httpx
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+
+from assistant import AssistantDialog, protect
+from check_flows import until
+from desktop_main import Window, create_application
+from esq import ESQPackage
+from lan import FORMAT, Pairing, Share, current_snapshot, exchange, merge_snapshot
+from practice import Practice
+from runtime import read_json, write_json
+from tools_dialogs import LanDialog, UpdateDialog
+from updater import API_URL, RELEASES, check_update, fetch_installer, release_update
+
+
+def wav_data():
+    stream = BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\0" * 48000)
+    return stream.getvalue()
+
+
+def fixture(path, image_data, schema, with_audio):
+    paper = "cet-demo." + schema
+    media = {"sample.png": ("image/png", image_data)}
+    blocks = [{"type": "paragraph", "text": "Students practice their listening and reading after class."},
+              {"type": "image", "assetId": "sample.png", "alt": "A diagram"}]
+    if with_audio:
+        media["sample.wav"] = ("audio/wav", wav_data())
+        blocks.append({"type": "audio", "assetId": "sample.wav", "transcript": "They practice after class."})
+    unit = {"unitKey": paper + ".unit1", "type": "listening" if with_audio else "reading", "title": "Study group",
+            "passage": {"blocks": blocks}, "questions": [
+                {"questionKey": paper + ".question1", "number": 1, "type": "single_choice",
+                 "stem": "When do the students practice?",
+                 "options": [{"key": "A", "content": "Before class."}, {"key": "B", "content": "After class."}]},
+            ]}
+    with ZipFile(path, "w") as archive:
+        records = {
+            "manifest.json": {"format": "esq", "schemaVersion": schema, "title": "Study group", "packageId": paper,
+                "contentVersion": "1.0.0", "papers": [{"paperKey": paper, "year": 2026, "path": "papers/2026.json",
+                                                        "answerPath": "answers/2026.json"}]},
+            "papers/2026.json": {"paperKey": paper, "year": 2026, "title": "Practice " + schema,
+                                "examType": "cet4" if with_audio else "kaoyan", "units": [unit]},
+            "answers/2026.json": {"paperKey": paper, "answers": {paper + ".question1":
+                {"correctOption": "B", "explanation": "The text says they practice after class."}}},
+            "assets/index.json": {"assets": [{"assetId": name, "path": "assets/" + name, "size": len(value),
+                "sha256": hashlib.sha256(value).hexdigest(), "mediaType": media_type}
+                for name, (media_type, value) in media.items()]},
+        }
+        for filename, value in records.items():
+            archive.writestr(filename, json.dumps(value))
+        for name, (_, value) in media.items():
+            archive.writestr("assets/" + name, value)
+
+
+def verify_esq(window, app, temporary, report):
+    start = threading.Event()
+    path = temporary / "art.png"
+    image = QImage(24, 24, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.white)
+    assert image.save(str(path))
+    assert not window.content.bank_ready()
+    for schema, audio in (("1.0", False), ("1.1", True)):
+        package_file = temporary / f"study-{schema}.esq"
+        fixture(package_file, path.read_bytes(), schema, audio)
+        package = ESQPackage.read(package_file)
+        assert package.question_count == 1
+        assert window.api.import_esq(package, start) == (1, 0)
+        assert window.api.import_esq(package, start) == (0, 1)
+    window.finish_esq((2, 0))
+    assert window.exam == "esq" and len(window.papers.rows) == 2
+    assert not window.api.public_ready and not window.content.bank_ready()
+    assert not window.api.request("papers", params={"exam": "cet4"})["papers"]
+    row = next(row for row in window.papers.rows if row["audio_path"])
+    sid = window.api.request("sessions", "POST", params={"paper_key": row["paper_key"]})["session_id"]
+    practice = Practice(window, sid)
+    practice.show()
+    app.processEvents()
+    assert practice.image_key() and window.content.esq_asset(practice.image_key()).is_file()
+    assert "They practice after class." not in practice.material.toPlainText()
+    practice.audio.output.setMuted(True)
+    practice.audio.play()
+    until(app, lambda: practice.audio.player.duration() > 0)
+    practice.group.buttons()[1].click()
+    practice.submit_now()
+    assert practice.session["result"]["correct"] == 1
+    assert "They practice after class." in practice.material.toPlainText()
+    assert practice.grab().save(str(report / "esq-practice.png"))
+    practice.close()
+    QTest.qWait(300)
+    return sid
+
+
+class ModelServer(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert self.path == "/v1/chat/completions"
+        assert body["model"] == "fixture-english"
+        assert body["messages"][-1]["content"] == "Explain the sentence."
+        assert self.headers["Authorization"] == "Bearer test-model-key"
+        response = json.dumps({"choices": [{"message": {"content": "The sentence describes a time."}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
+
+def verify_assistant(window, app, report):
+    server = HTTPServer(("127.0.0.1", 0), ModelServer)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        dialog = AssistantDialog(window.content.profile, window, "Explain the sentence.")
+        key = protect("test-model-key")
+        assert "test-model-key" not in key and protect(key, decrypt=True) == "test-model-key"
+        write_json(dialog.config, {"base": f"http://127.0.0.1:{server.server_port}/v1", "model": "fixture-english",
+                                  "protected_key": key})
+        dialog.refresh()
+        dialog.show()
+        dialog.send()
+        until(app, lambda: dialog.job is None)
+        assert read_json(dialog.history, [])[-1]["content"] == "The sentence describes a time."
+        assert dialog.grab().save(str(report / "assistant.png"))
+        dialog.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def verify_lan(window, sid, report):
+    original = current_snapshot(window)
+    remote = {"format": FORMAT, "study": current_snapshot(window)["study"],
+              "vocabulary": [{"term": "evening practice", "meaning": "晚上练习", "stage": 2, "due": 0, "updated_at": time.time()}]}
+    entry = next(s for s in remote["study"]["sessions"] if s["id"] == sid)
+    entry["shuffle_choices"] = 1
+    entry["state_revision"] += 1
+    host = Share("127.0.0.1", original)
+    try:
+        code = Pairing.read(host.pairing.code())
+        try:
+            exchange(replace(code, fingerprint="0" * 64), remote)
+        except RuntimeError as error:
+            assert "证书" in str(error)
+        else:
+            raise AssertionError("A mismatched peer certificate was accepted")
+        returned = exchange(code, remote)
+        assert returned == original
+        for _ in range(50):
+            received = host.received()
+            if received:
+                break
+            time.sleep(.02)
+        assert received and received["vocabulary"] == remote["vocabulary"]
+        dialog = LanDialog(window)
+        dialog.show()
+        dialog.received(received)
+        assert dialog.apply.isEnabled()
+        dialog.apply_records()
+        assert "1 次练习" in dialog.status.text()
+        assert window.book.items["evening practice"]["stage"] == 2
+        assert window.api.request(f"sessions/{sid}")["session"]["shuffle_choices"]
+        assert merge_snapshot(window, received) == (0, 0)
+        assert dialog.grab().save(str(report / "lan.png"))
+        dialog.close()
+    finally:
+        host.close()
+        host.thread.join(1)
+
+
+def verify_updater(window, app, report):
+    filename = "CET-Practice-Setup-2.2.1-win-x64.exe"
+    payload = b"MZFake updater test file, never executed"
+    url = f"{RELEASES}/download/v2.2.1/{filename}"
+    metadata = {"tag_name": "v2.2.1", "assets": [{"name": filename, "size": len(payload), "state": "uploaded",
+        "digest": "sha256:" + hashlib.sha256(payload).hexdigest(), "browser_download_url": url}]}
+    assert release_update(metadata, current="2.3.0") is None
+
+    def response(request):
+        if str(request.url) == API_URL:
+            return httpx.Response(200, json=metadata)
+        if str(request.url) == url:
+            return httpx.Response(302, headers={"Location": "https://release-assets.githubusercontent.com/demo"})
+        return httpx.Response(200, content=payload)
+
+    transport = httpx.MockTransport(response)
+    dialog = UpdateDialog(window)
+    with patch("tools_dialogs.check_update", lambda stop: check_update(stop, transport)), patch(
+            "tools_dialogs.fetch_installer", lambda entry, dest, progress, stop: fetch_installer(entry, dest, progress, stop, transport)):
+        dialog.show()
+        dialog.lookup()
+        until(app, lambda: dialog.job is None)
+        assert dialog.download.isEnabled() and dialog.update.version == "2.2.1"
+        dialog.fetch()
+        until(app, lambda: dialog.job is None)
+        assert dialog.install.isEnabled() and dialog.path.read_bytes() == payload
+        assert dialog.grab().save(str(report / "updater.png"))
+    with tempfile.TemporaryDirectory() as rejected:
+        try:
+            fetch_installer(replace(dialog.update, digest="0" * 64), Path(rejected), lambda _: None, threading.Event(), transport)
+        except RuntimeError as error:
+            assert "SHA-256" in str(error) and not list(Path(rejected).iterdir())
+        else:
+            raise AssertionError("Updater accepted an invalid checksum")
+    dialog.close()
+
+
+def main():
+    report = Path(sys.argv[1])
+    report.mkdir(parents=True, exist_ok=True)
+    app = create_application()
+    with tempfile.TemporaryDirectory(prefix="cet-extensions-") as path:
+        temporary = Path(path)
+        window = Window(temporary / "profile")
+        window.show()
+        app.processEvents()
+        sid = verify_esq(window, app, temporary, report)
+        verify_assistant(window, app, report)
+        verify_lan(window, sid, report)
+        verify_updater(window, app, report)
+        window.close()
+        QTest.qWait(450)
+    write_json(report / "extensions-check.json", {"esq_1_0": True, "esq_1_1": True, "ai_chat": True,
+        "dpapi": True, "pinned_lan_exchange": True, "record_merge": True, "verified_installer_download": True})
+
+
+if __name__ == "__main__":
+    main()

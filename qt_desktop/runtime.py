@@ -16,6 +16,7 @@ import urllib.request
 from uuid import uuid4
 import zlib
 from zipfile import BadZipFile, ZipFile
+from esq import LOCAL_ASSET
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -25,7 +26,7 @@ UPSTREAM_ARCHIVES = {
     "bank": {"name": "CET-Practice-v1.5.0-Windows-x64-NoAudio.zip", "bytes": 46603132},
     "audio": {"name": "CET-Practice-v1.5.0-Windows-x64-WithAudio.zip", "bytes": 825900729},
 }
-EXAMS = {"cet4": "大学英语四级", "cet6": "大学英语六级", "kaoyan": "考研英语"}
+EXAMS = {"cet4": "大学英语四级", "cet6": "大学英语六级", "kaoyan": "考研英语", "esq": "我的 ESQ 题库"}
 SECTION_NAMES = {
     "listening": "听力", "cloze": "选词填空", "matching": "段落匹配",
     "reading1": "阅读理解", "reading2": "仔细阅读", "writing": "写作", "translation": "翻译",
@@ -57,10 +58,13 @@ def write_json(path, value):
 
 def exam_of(row):
     key = row.get("paper_key", "")
-    return row.get("exam_type") or ("kaoyan" if "-kaoyan-" in key else "cet4" if key.startswith("cet4-") else "cet6")
+    return row.get("exam_type") or ("esq" if key.startswith("esq-") else
+                                    "kaoyan" if "-kaoyan-" in key else "cet4" if key.startswith("cet4-") else "cet6")
 
 
 def paper_title(row):
+    if row.get("custom_title"):
+        return row["custom_title"]
     key = row.get("paper_key", "")
     if "-kaoyan-" in key:
         year, kind = key.split("-kaoyan-")
@@ -118,12 +122,22 @@ class Content:
                     and self.database.is_file() and report.is_file())
 
     def audio_available(self, key):
-        return bool(key and key.replace("\\", "/") in self.manifest["audio"])
+        return bool(key and (key.replace("\\", "/") in self.manifest["audio"] or
+                             (key.lower().endswith((".mp3", ".m4a", ".ogg", ".wav")) and self.esq_asset(key))))
+
+    def esq_asset(self, key):
+        if key and LOCAL_ASSET.fullmatch(key):
+            path = self.cache / "audio" / key
+            if path.is_file():
+                return path
+        return None
 
     def audio_path(self, key):
         if not self.audio_available(key):
             return None
         key = key.replace("\\", "/")
+        if LOCAL_ASSET.fullmatch(key):
+            return self.esq_asset(key)
         target = self._target("audio", key)
         if target.is_file() and target.stat().st_size == self.manifest["audio"][key]["bytes"]:
             return target
@@ -319,26 +333,38 @@ class StudyAPI:
     def __init__(self, content):
         self.content = content
         self.client = None
+        self.public_ready = False
 
-    def start(self):
-        if self.client is not None:
-            return
-        if not self.content.bank_ready():
+    def start(self, allow_empty=False):
+        public_ready = self.content.bank_ready()
+        if not public_ready and not allow_empty:
             raise RuntimeError("请先下载题库。")
+        if self.client is not None and (self.public_ready or not public_ready):
+            return
         os.environ.update({
             "CET6_PROJECT_DIR": str(self.content.profile),
             "CET6_DB_PATH": str(self.content.database),
-            "CET6_SEED_DB": str(self.content.cache / "seed" / "cet6.db"),
             "CET6_FRONTEND_DIST": str(self.content.profile / ".unused-ui"),
             "CET_RESOURCE_ROOT": str(self.content.cache / "audio"),
             "CET_AUDIO_EDITION": "WithAudio",
         })
-        if not getattr(sys, "frozen", False):
+        if public_ready:
+            os.environ["CET6_SEED_DB"] = str(self.content.cache / "seed" / "cet6.db")
+        else:
+            os.environ.pop("CET6_SEED_DB", None)
+        if not getattr(sys, "frozen", False) and self.client is None:
             sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
         from app import main
         from fastapi.testclient import TestClient
         main.startup()
-        self.client = TestClient(main.app)
+        if self.client is None:
+            self.client = TestClient(main.app)
+        self.public_ready = public_ready
+
+    def import_esq(self, package, stop):
+        self.start(allow_empty=True)
+        from app import db
+        return package.install(db, self.content.cache / "audio", stop)
 
     def request(self, route, method="GET", params=None, data=None):
         if self.client is None:
