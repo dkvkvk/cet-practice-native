@@ -256,7 +256,8 @@ async def _execute_agent(
                                     }
                                 )
                         elif isinstance(event, FunctionToolResultEvent):
-                            name = getattr(event.result, "tool_name", "") or ""
+                            result_part = getattr(event, "part", None) or getattr(event, "result", None)
+                            name = getattr(result_part, "tool_name", "") or ""
                             label = TOOL_LABELS.get(name, name)
                             if deps.on_tool_event:
                                 deps.on_tool_event({"stage": "result", "tool": name, "label": label, "detail": ""})
