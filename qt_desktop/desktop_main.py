@@ -9,16 +9,17 @@ import threading
 
 from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon, QRawFont
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QGridLayout,
-    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
-    QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QScrollArea,
+    QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage
 from assistant import AssistantPanel
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
-from ui import (AppStyle, ChoiceBox, Job, box, button, choose, divider, highlight_column, label, menu_button, metric_strip,
-                navigation_icon, opened_file, reader, scroll_body, set_rows, stylesheet, table, toolbar)
+from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
+                label, menu_button, metric_strip, navigation_icon, opened_file, reader, resolved_fonts, scroll_body,
+                set_rows, stylesheet, table, theme_colors, toolbar)
 from tools_dialogs import LanDialog, UpdateDialog
 from study_plans import MockSetup, StudyReport, TodayPage, coach_snapshot
 from updater import VERSION
@@ -57,7 +58,7 @@ class Papers(QWidget):
         scroller, body = scroll_body()
         shell.addWidget(scroller)
         header, intro = box("Flat", 0, 5)
-        self.heading = label("试卷库", "Title")
+        self.heading = label("真题文库", "Title")
         intro.addWidget(self.heading)
         self.subtitle = label("打开一套真题练习，或按分区限时模考。", "Muted")
         intro.addWidget(self.subtitle)
@@ -126,7 +127,7 @@ class Papers(QWidget):
     def reload(self, listening=False, reset=True):
         reset_page = reset or listening != self.listening
         self.listening = listening
-        self.heading.setText("听力专项" if listening else "试卷库")
+        self.heading.setText("听音辨微" if listening else "真题文库")
         self.subtitle.setText("选择一套录音，按篇目练习或复盘。" if listening else "打开一套真题练习，或按分区限时模考。")
         self.table.setColumnHidden(2, not listening)
         self.table.setColumnHidden(5, listening)
@@ -339,7 +340,7 @@ class Review(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(30, 26, 30, 26)
         layout.setSpacing(13)
-        layout.addWidget(label("错题与收藏", "Title"))
+        layout.addWidget(label("错题拾遗", "Title"))
         layout.addWidget(label("查看练习记录，按题型筛选重做。", "Muted"))
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
@@ -542,7 +543,7 @@ class Report(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(30, 26, 30, 26)
         layout.setSpacing(12)
-        layout.addWidget(label("题库报告", "Title"))
+        layout.addWidget(label("题库总览", "Title"))
         layout.addWidget(label("查看收录情况与客观题参考答案覆盖率。", "Muted"))
         metrics, self.metrics = metric_strip(("收录试卷", "收录题目", "客观题答案覆盖率"))
         layout.addLayout(metrics)
@@ -649,14 +650,26 @@ class Preferences(QWidget):
         wrapper = QVBoxLayout(self)
         wrapper.setContentsMargins(30, 26, 30, 26)
         wrapper.setSpacing(12)
-        wrapper.addWidget(label("设置与备份", "Title"))
-        wrapper.addWidget(label("管理界面、本地资源与学习记录。", "Muted"))
+        wrapper.addWidget(label("书斋设置", "Title"))
+        wrapper.addWidget(label("定制排版字体、主题配色、本地资源与学习记录。", "Muted"))
         self.tabs = QTabWidget()
         wrapper.addWidget(self.tabs, 1)
-        general, body = box("Flat", 0, 15)
-        body.setContentsMargins(0, 16, 0, 0)
-        settings, content = box("Card", 18, 13)
-        content.addWidget(label("通用设置", "Heading"))
+
+        general = QScrollArea()
+        general.setWidgetResizable(True)
+        general.setFrameShape(QFrame.Shape.NoFrame)
+        general_inner = QWidget()
+        body = QVBoxLayout(general_inner)
+        body.setContentsMargins(0, 14, 6, 8)
+        body.setSpacing(14)
+        general.setWidget(general_inner)
+
+        settings, content = box("Card", 18, 12)
+        content.addWidget(label("外观与配色方案", "Heading"))
+        self.preset_choice = ChoiceBox()
+        self.preset_choice.setAccessibleName("视觉预设")
+        for key, spec in THEME_PRESETS.items():
+            self.preset_choice.addItem(spec["label"], key)
         self.theme_choice = ChoiceBox()
         self.theme_choice.setAccessibleName("外观主题")
         self.theme_choice.addItem("浅色", False)
@@ -668,14 +681,55 @@ class Preferences(QWidget):
         self.pdf_folder = ""
         self.pdf = label("", "Muted")
         pdf_button = button("选择目录…", self.choose_pdf)
-        pdf_rows = (("外观主题", self.theme_choice), ("考试范围", self.exam_choice), ("原卷 PDF 目录", pdf_button))
-        for idx, (title, control) in enumerate(pdf_rows):
-            control.setFixedWidth(208)
+        general_rows = (
+            ("视觉预设（字体+配色）", self.preset_choice),
+            ("明暗模式", self.theme_choice),
+            ("考试范围", self.exam_choice),
+            ("原卷 PDF 目录", pdf_button),
+        )
+        for idx, (title, control) in enumerate(general_rows):
+            control.setFixedWidth(252)
             content.addLayout(toolbar(label(title), None, control))
-            if idx < len(pdf_rows) - 1:
+            if idx < len(general_rows) - 1:
                 content.addWidget(divider())
         content.addWidget(self.pdf)
         body.addWidget(settings)
+
+        font_card, font_body = box("Card", 18, 12)
+        font_body.addLayout(toolbar(label("自定义字体搭配", "Heading"), None, button("恢复预设默认", self.reset_fonts, "Quiet")))
+        font_roles = (
+            ("ui", "界面与选项字体"),
+            ("display", "页面标题与大字头"),
+            ("reading", "真题阅读与译文"),
+            ("mono", "计时数字与代码"),
+        )
+        self.font_choices = {}
+        for idx, (role, caption) in enumerate(font_roles):
+            picker = ChoiceBox()
+            picker.setAccessibleName(caption)
+            picker.setFixedWidth(252)
+            picker.addItem("跟随当前预设", "")
+            for opt_key, (opt_label, _, _) in FONT_OPTIONS[role].items():
+                picker.addItem(opt_label, opt_key)
+            picker.currentIndexChanged.connect(lambda _: self._update_preview())
+            self.font_choices[role] = picker
+            font_body.addLayout(toolbar(label(caption), None, picker))
+            if idx < len(font_roles) - 1:
+                font_body.addWidget(divider())
+
+        preview_box, preview_layout = box("AudioShelf", 14, 6)
+        self.preview_title = label("今日日课 · Oxford Reading Studio", "RowTitle")
+        self.preview_reading = label("The pursuit of clarity begins with attentive reading. 拾词温故，慎思笃行。", "")
+        self.preview_mono = label("00:45 / 25:00  ·  正确率 92.5%  ·  第 47 题", "MonoLabel")
+        preview_layout.addWidget(self.preview_title)
+        preview_layout.addWidget(self.preview_reading)
+        preview_layout.addWidget(self.preview_mono)
+        font_body.addWidget(preview_box)
+        body.addWidget(font_card)
+
+        self.preset_choice.currentIndexChanged.connect(lambda _: self._update_preview())
+        self.theme_choice.currentIndexChanged.connect(lambda _: self._update_preview())
+
         self.saved = label("", "Muted")
         body.addLayout(toolbar(self.saved, None, button("保存设置", self.save_general, "Primary")))
         body.addStretch(1)
@@ -712,12 +766,54 @@ class Preferences(QWidget):
         content.addStretch(1)
         self.tabs.addTab(tools, "关于与更新")
 
+    def _selected_fonts(self):
+        return {role: box.currentData() or "" for role, box in self.font_choices.items()}
+
+    def _update_preview(self):
+        preset = self.preset_choice.currentData() or "oxford"
+        dark = bool(self.theme_choice.currentData())
+        fonts = resolved_fonts(preset, self._selected_fonts())
+        palette = theme_colors(dark, preset)
+
+        title_font = QFont(fonts["display_families"][0], 12)
+        title_font.setFamilies(fonts["display_families"])
+        title_font.setPixelSize(17)
+        title_font.setWeight(QFont.Weight.Bold)
+        self.preview_title.setFont(title_font)
+
+        reading_font = QFont(fonts["reading_families"][0], 11)
+        reading_font.setFamilies(fonts["reading_families"])
+        reading_font.setPixelSize(15)
+        self.preview_reading.setFont(reading_font)
+
+        mono_font = QFont(fonts["mono_families"][0], 10)
+        mono_font.setFamilies(fonts["mono_families"])
+        mono_font.setPixelSize(12)
+        self.preview_mono.setFont(mono_font)
+
+        accent = palette["accent"]
+        self.preview_title.setStyleSheet(f"color:{accent};")
+
+    def reset_fonts(self):
+        for box_widget in self.font_choices.values():
+            box_widget.setCurrentIndex(0)
+        self._update_preview()
+        self.saved.setText("已恢复跟随预设默认字体，点击「保存设置」生效。")
+
     def refresh(self):
+        preset = self.window.prefs.get("preset", "oxford")
+        p_idx = self.preset_choice.findData(preset)
+        self.preset_choice.setCurrentIndex(p_idx if p_idx >= 0 else 0)
         self.theme_choice.setCurrentIndex(int(bool(self.window.prefs.get("dark"))))
         self.exam_choice.setCurrentIndex(self.exam_choice.findData(self.window.exam))
+        stored_fonts = self.window.prefs.get("fonts") or {}
+        for role, box_widget in self.font_choices.items():
+            f_idx = box_widget.findData(stored_fonts.get(role) or "")
+            box_widget.setCurrentIndex(f_idx if f_idx >= 0 else 0)
         self.pdf_folder = self.window.prefs.get("pdf_folder", "")
         self.pdf.setText(self.pdf_folder or "尚未设置原卷目录")
         self.saved.clear()
+        self._update_preview()
         files = self.cached_audio()
         total = sum(file.stat().st_size for file in files)
         self.cache.setText(f"已缓存 {len(files)} 套听力 · {total / 1048576:.1f} MiB")
@@ -736,14 +832,16 @@ class Preferences(QWidget):
     @safe
     def save_general(self):
         dark = bool(self.theme_choice.currentData())
+        preset = self.preset_choice.currentData() or "oxford"
+        fonts = {role: val for role, val in self._selected_fonts().items() if val}
         exam = self.exam_choice.currentData()
-        self.window.prefs.update(dark=dark, pdf_folder=self.pdf_folder)
-        self.window.set_theme(dark, save=False)
+        self.window.prefs.update(dark=dark, preset=preset, fonts=fonts, pdf_folder=self.pdf_folder)
+        self.window.apply_appearance(dark=dark, preset=preset, fonts=fonts, save=False)
         if exam != self.window.exam:
             self.window.selector.setCurrentIndex(self.window.selector.findData(exam))
         else:
             self.window.save_prefs()
-        self.saved.setText("设置已保存。")
+        self.saved.setText("设置已保存并立即生效。")
 
     @safe
     def clear_audio(self):
@@ -825,9 +923,9 @@ class Window(QMainWindow):
         sidebar_body.addSpacing(8)
         self.navigation = {}
         for group, entries in (
-            ("学习", (("today", "今日复习"), ("words", "背单词"), ("listening", "听力专项"), ("papers", "试卷库"))),
-            ("复盘", (("review", "错题与收藏"), ("study", "薄弱项报告"), ("report", "题库报告"))),
-            ("工具", (("assistant", "AI 学习助手"), ("settings", "设置与备份"))),
+            ("研习", (("today", "今日日课"), ("words", "拾词温故"), ("listening", "听音辨微"), ("papers", "真题文库"))),
+            ("省思", (("review", "错题拾遗"), ("study", "学情析微"), ("report", "题库总览"))),
+            ("器用", (("assistant", "AI 研习助教"), ("settings", "书斋设置"))),
         ):
             sidebar_body.addWidget(label(group, "NavGroup"))
             for key, title in entries:
@@ -858,7 +956,12 @@ class Window(QMainWindow):
             self.stack.addWidget(page)
         shell.addWidget(self.stack, 1)
         self.setCentralWidget(main)
-        self.set_theme(self.prefs.get("dark", False), save=False)
+        self.apply_appearance(
+            dark=self.prefs.get("dark", False),
+            preset=self.prefs.get("preset", "oxford"),
+            fonts=self.prefs.get("fonts"),
+            save=False,
+        )
         self.go("today")
         QTimer.singleShot(0, self.setFocus)
         if self.content.bank_ready():
@@ -918,7 +1021,7 @@ class Window(QMainWindow):
             QMessageBox.information(parent, "AI 学习助手", "已有一条回复正在生成，稍后可再打开这道题提问。")
             return
         dialog = QDialog(parent)
-        dialog.setWindowTitle("AI 学习助手")
+        dialog.setWindowTitle("AI 研习助教")
         dialog.resize(920, 690)
         dialog_layout = QVBoxLayout(dialog)
         dialog_layout.setContentsMargins(0, 0, 0, 0)
@@ -976,17 +1079,31 @@ class Window(QMainWindow):
             if player is not None:
                 player.close_media()
 
-    def set_theme(self, dark, save=True):
+    def apply_appearance(self, dark=None, preset=None, fonts=None, save=True):
         application = QApplication.instance()
-        application.setProperty("cetDarkTheme", bool(dark))
-        application.setStyleSheet(stylesheet(dark))
+        dark_val = bool(self.prefs.get("dark", False) if dark is None else dark)
+        preset_val = preset or self.prefs.get("preset", "oxford")
+        if preset_val not in THEME_PRESETS:
+            preset_val = "oxford"
+        font_cfg = dict(self.prefs.get("fonts") or {}) if fonts is None else dict(fonts or {})
+        application.setProperty("cetDarkTheme", dark_val)
+        application.setProperty("cetThemePreset", preset_val)
+        application.setProperty("cetFontConfig", font_cfg)
+        application.setStyleSheet(stylesheet(dark_val, preset_val, font_cfg))
         for key, control in self.navigation.items():
-            control.setIcon(navigation_icon(key, key == self.current, dark))
+            control.setIcon(navigation_icon(key, key == self.current, dark_val))
         if self.assistant is not None:
             self.assistant.recolor()
+        if getattr(self, "preferences", None) is not None and self.current == "settings":
+            self.preferences._update_preview()
         if save:
-            self.prefs["dark"] = bool(dark)
+            self.prefs["dark"] = dark_val
+            self.prefs["preset"] = preset_val
+            self.prefs["fonts"] = {k: v for k, v in font_cfg.items() if v}
             self.save_prefs()
+
+    def set_theme(self, dark, save=True):
+        self.apply_appearance(dark=dark, save=save)
 
     def change_exam(self, _):
         self.exam = self.selector.currentData()

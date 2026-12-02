@@ -20,12 +20,12 @@ class DictationDialog(QDialog):
         saved = read_json(self.path, {}).get(draft_key, {})
         self.marker_a = saved.get("a") if type(saved.get("a")) is int else None
         self.marker_b = saved.get("b") if type(saved.get("b")) is int else None
-        self.setWindowTitle("精听与听写")
+        self.setWindowTitle("精听摹写")
         self.resize(1070, 720)
         body = QVBoxLayout(self)
         body.setContentsMargins(25, 19, 25, 20)
         body.setSpacing(12)
-        body.addWidget(label("精听与听写", "Title"))
+        body.addWidget(label("精听摹写", "Title"))
         selected = getattr(parent, "paper", {})
         body.addWidget(label(paper_title(selected if selected.get("paper_key") == paper else {"paper_key": paper}), "Muted"))
         player, tools = box("AudioShelf", 14, 8)

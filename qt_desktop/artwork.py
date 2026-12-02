@@ -167,3 +167,41 @@ _build_static_var(newsreader_it, "Newsreader", "Italic", "Newsreader-Italic", "N
 (ASSETS / "IBMPlexMono-Bold.ttf").write_bytes(
     google_font_asset("ofl/ibmplexmono/IBMPlexMono-Bold.ttf", "17b406d221e7f27179344707bd543fb8470728ac")
 )
+
+# 7. Scheme B & C UI Sans: Inter
+inter = google_font_asset("ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf", "047c92f6e2212473dc436020afed689527076d44")
+inter_it = google_font_asset("ofl/inter/Inter-Italic%5Bopsz%2Cwght%5D.ttf", "c177578428248f08eedcc60e292acc6f414c2167")
+_build_static_var(inter, "Inter", "Regular", "Inter-Regular", "Inter-Regular.ttf", axes={"opsz": 16, "wght": 400})
+_build_static_var(inter, "Inter", "Bold", "Inter-Bold", "Inter-Bold.ttf", axes={"opsz": 16, "wght": 650}, bold=True)
+_build_static_var(inter_it, "Inter", "Italic", "Inter-Italic", "Inter-Italic.ttf", axes={"opsz": 16, "wght": 400}, italic=True)
+(ASSETS / "OFL-Inter.txt").write_bytes(google_font_asset("ofl/inter/OFL.txt", "21f6aff961064c2e429f570995e446bcdd555422"))
+
+# 8. Scheme B E-Book Serif: Literata
+literata = google_font_asset("ofl/literata/Literata%5Bopsz%2Cwght%5D.ttf", "0a81b4984a4a4eb101e0ddc28babc85bb137efef")
+literata_it = google_font_asset("ofl/literata/Literata-Italic%5Bopsz%2Cwght%5D.ttf", "8690209cd1bb4d9be1c1a0e976ee2f740c94093b")
+_build_static_var(literata, "Literata", "Regular", "Literata-Regular", "Literata-Regular.ttf", axes={"opsz": 18, "wght": 400})
+_build_static_var(literata, "Literata", "Bold", "Literata-Bold", "Literata-Bold.ttf", axes={"opsz": 32, "wght": 700}, bold=True)
+_build_static_var(literata_it, "Literata", "Italic", "Literata-Italic", "Literata-Italic.ttf", axes={"opsz": 16, "wght": 400}, italic=True)
+(ASSETS / "OFL-Literata.txt").write_bytes(google_font_asset("ofl/literata/OFL.txt", "9d3b4e3b1e9068fbda799f57833ff831d05cc271"))
+
+# 9. Scheme C Calligraphic Title Serif: Lora
+lora = google_font_asset("ofl/lora/Lora%5Bwght%5D.ttf", "ee1914c3746140523de2940d267ec2215bd85d5b")
+lora_it = google_font_asset("ofl/lora/Lora-Italic%5Bwght%5D.ttf", "e973ccf7e5c69a831090c729a0dc2c592f42f4cc")
+_build_static_var(lora, "Lora", "Regular", "Lora-Regular", "Lora-Regular.ttf", axes={"wght": 400})
+_build_static_var(lora, "Lora", "Bold", "Lora-Bold", "Lora-Bold.ttf", axes={"wght": 700}, bold=True)
+_build_static_var(lora_it, "Lora", "Italic", "Lora-Italic", "Lora-Italic.ttf", axes={"wght": 400}, italic=True)
+(ASSETS / "OFL-Lora.txt").write_bytes(google_font_asset("ofl/lora/OFL.txt", "d0ce7fe062e60eaa92c4af3ee1bebe81c5141b4e"))
+
+# 10. Scheme C Transitional Reading Serif: Source Serif 4
+source_serif = google_font_asset("ofl/sourceserif4/SourceSerif4%5Bopsz%2Cwght%5D.ttf", "40bbb58cb58e893ad0470f0bb291e096c73d3554")
+source_serif_it = google_font_asset("ofl/sourceserif4/SourceSerif4-Italic%5Bopsz%2Cwght%5D.ttf", "ccb969aa6847e1169ff9c8c8bdc28daff6966861")
+_build_static_var(source_serif, "Source Serif 4", "Regular", "SourceSerif4-Regular", "SourceSerif4-Regular.ttf", axes={"opsz": 18, "wght": 400})
+_build_static_var(source_serif, "Source Serif 4", "Bold", "SourceSerif4-Bold", "SourceSerif4-Bold.ttf", axes={"opsz": 32, "wght": 700}, bold=True)
+_build_static_var(source_serif_it, "Source Serif 4", "Italic", "SourceSerif4-Italic", "SourceSerif4-Italic.ttf", axes={"opsz": 16, "wght": 400}, italic=True)
+(ASSETS / "OFL-SourceSerif4.txt").write_bytes(google_font_asset("ofl/sourceserif4/OFL.txt", "318074ec9d43c936a56ee1dae92999f4df073ce8"))
+
+# 11. Scheme B & C Monospace: JetBrains Mono
+jb_mono = google_font_asset("ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf", "aa310be8b717fe3774f9444dd89d5f4101cc6d10")
+_build_static_var(jb_mono, "JetBrains Mono", "Regular", "JetBrainsMono-Regular", "JetBrainsMono-Regular.ttf", axes={"wght": 400})
+_build_static_var(jb_mono, "JetBrains Mono", "Bold", "JetBrainsMono-Bold", "JetBrainsMono-Bold.ttf", axes={"wght": 700}, bold=True)
+(ASSETS / "OFL-JetBrainsMono.txt").write_bytes(google_font_asset("ofl/jetbrainsmono/OFL.txt", "821a3dac22aff15a1f1c9689a1d79c45bb58ca39"))

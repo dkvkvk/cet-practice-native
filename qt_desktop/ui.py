@@ -516,9 +516,45 @@ class Job(QRunnable):
             self.signals.succeeded.emit(result)
 
 
-def theme_colors(dark):
-    if dark:
-        return dict(
+THEME_PRESETS = {
+    "oxford": {
+        "label": "牛津研习 · 纸感靛蓝（方案 A）",
+        "fonts": {
+            "ui": "plex_noto",
+            "display": "newsreader_serif",
+            "reading": "newsreader_kai",
+            "mono": "plex_mono",
+        },
+        "light": dict(
+            bg="#F6F4EE",
+            nav="#EFECE4",
+            sheet="#FFFFFF",
+            faint="#F3F0E8",
+            border="#E3DDD1",
+            border_strong="#CFC7B8",
+            ink="#1F232C",
+            ink_soft="#363D4B",
+            mute="#6B717E",
+            disabled="#9AA0AC",
+            accent="#254D8E",
+            accent_hover="#1E427C",
+            press="#183666",
+            on="#FFFFFF",
+            selected="#E8EFFA",
+            selected_border="#B7CBEB",
+            hover="#EBE6DB",
+            hover_card="#FAF8F4",
+            focus="#3B6CB7",
+            weak="#C27816",
+            success="#237A57",
+            success_bg="#E9F5EF",
+            danger="#B83B3B",
+            danger_bg="#FCEEEE",
+            mark_bg="#F7E5A8",
+            mark_ink="#26231B",
+            code_bg="#EAE6DC",
+        ),
+        "dark": dict(
             bg="#16181D",
             nav="#1B1E25",
             sheet="#20242C",
@@ -546,45 +582,209 @@ def theme_colors(dark):
             mark_bg="#5E4E1F",
             mark_ink="#FAF3D7",
             code_bg="#2E3442",
-        )
-    return dict(
-        bg="#F6F4EE",
-        nav="#EFECE4",
-        sheet="#FFFFFF",
-        faint="#F3F0E8",
-        border="#E3DDD1",
-        border_strong="#CFC7B8",
-        ink="#1F232C",
-        ink_soft="#363D4B",
-        mute="#6B717E",
-        disabled="#9AA0AC",
-        accent="#254D8E",
-        accent_hover="#1E427C",
-        press="#183666",
-        on="#FFFFFF",
-        selected="#E8EFFA",
-        selected_border="#B7CBEB",
-        hover="#EBE6DB",
-        hover_card="#FAF8F4",
-        focus="#3B6CB7",
-        weak="#C27816",
-        success="#237A57",
-        success_bg="#E9F5EF",
-        danger="#B83B3B",
-        danger_bg="#FCEEEE",
-        mark_bg="#F7E5A8",
-        mark_ink="#26231B",
-        code_bg="#EAE6DC",
-    )
+        ),
+    },
+    "modern": {
+        "label": "现代书房 · 青瓷素雪（方案 B）",
+        "fonts": {
+            "ui": "inter_noto",
+            "display": "inter_noto",
+            "reading": "literata_noto",
+            "mono": "jetbrains_mono",
+        },
+        "light": dict(
+            bg="#F5F7F9",
+            nav="#EBF0F4",
+            sheet="#FFFFFF",
+            faint="#EFF3F6",
+            border="#DCE3E8",
+            border_strong="#C5D0D8",
+            ink="#1A2228",
+            ink_soft="#33414A",
+            mute="#60707C",
+            disabled="#93A0AA",
+            accent="#1B5E63",
+            accent_hover="#154C50",
+            press="#103D40",
+            on="#FFFFFF",
+            selected="#E3F2F3",
+            selected_border="#A8D4D7",
+            hover="#E4ECF0",
+            hover_card="#F7FAFC",
+            focus="#257B81",
+            weak="#C07419",
+            success="#1E7B58",
+            success_bg="#E7F5EE",
+            danger="#B83B3B",
+            danger_bg="#FCEEEE",
+            mark_bg="#F6E5A7",
+            mark_ink="#1D221C",
+            code_bg="#E6EDF1",
+        ),
+        "dark": dict(
+            bg="#12171B",
+            nav="#171D22",
+            sheet="#1C232A",
+            faint="#232C34",
+            border="#2B3640",
+            border_strong="#3C4B57",
+            ink="#EAEFF2",
+            ink_soft="#CBD5DC",
+            mute="#8899A6",
+            disabled="#5E6E7A",
+            accent="#5CC6BD",
+            accent_hover="#74D3CB",
+            press="#46B3AA",
+            on="#0D1717",
+            selected="#1B3538",
+            selected_border="#2E595E",
+            hover="#243038",
+            hover_card="#222B33",
+            focus="#5CC6BD",
+            weak="#E0A54B",
+            success="#52B788",
+            success_bg="#1B352A",
+            danger="#E07070",
+            danger_bg="#3B2226",
+            mark_bg="#5E4E1F",
+            mark_ink="#FAF3D7",
+            code_bg="#26313A",
+        ),
+    },
+    "notebook": {
+        "label": "温润手账 · 杏宣苔青（方案 C）",
+        "fonts": {
+            "ui": "inter_noto",
+            "display": "lora_kai",
+            "reading": "sourceserif_kai",
+            "mono": "jetbrains_mono",
+        },
+        "light": dict(
+            bg="#FAF5EC",
+            nav="#F2E9DB",
+            sheet="#FFFDF9",
+            faint="#F5EDE0",
+            border="#E5DAC9",
+            border_strong="#D1C2AC",
+            ink="#26211B",
+            ink_soft="#423A31",
+            mute="#756A5D",
+            disabled="#A69B8E",
+            accent="#3B6248",
+            accent_hover="#2F513B",
+            press="#24402E",
+            on="#FFFFFF",
+            selected="#E8F1EB",
+            selected_border="#B5CEBE",
+            hover="#ECE2D2",
+            hover_card="#FCF9F2",
+            focus="#4D7C5D",
+            weak="#BE7318",
+            success="#2E744C",
+            success_bg="#E8F3EC",
+            danger="#B43E38",
+            danger_bg="#FCEEEB",
+            mark_bg="#F5E1A4",
+            mark_ink="#26211B",
+            code_bg="#EFE6D8",
+        ),
+        "dark": dict(
+            bg="#191614",
+            nav="#201C19",
+            sheet="#26211E",
+            faint="#2F2925",
+            border="#3A332D",
+            border_strong="#4E453D",
+            ink="#F2ECE4",
+            ink_soft="#D8CFC4",
+            mute="#9E9386",
+            disabled="#70665B",
+            accent="#8FC09A",
+            accent_hover="#A4CEAD",
+            press="#79AF85",
+            on="#131E16",
+            selected="#25362B",
+            selected_border="#3B5744",
+            hover="#332C27",
+            hover_card="#2E2823",
+            focus="#8FC09A",
+            weak="#E0A54B",
+            success="#6BBF8A",
+            success_bg="#1D3326",
+            danger="#DF736D",
+            danger_bg="#3B2322",
+            mark_bg="#5E4D1F",
+            mark_ink="#FAF3D7",
+            code_bg="#332D28",
+        ),
+    },
+}
+
+FONT_OPTIONS = {
+    "ui": {
+        "plex_noto": ("IBM Plex Sans + 思源黑体", '"IBM Plex Sans","CET Study Sans","Microsoft YaHei UI",sans-serif', ["IBM Plex Sans", "CET Study Sans", "Microsoft YaHei UI"]),
+        "inter_noto": ("Inter + 思源黑体", '"Inter","CET Study Sans","Microsoft YaHei UI",sans-serif', ["Inter", "CET Study Sans", "Microsoft YaHei UI"]),
+        "kai_ui": ("Inter + 霞鹜文楷", '"Inter","CET Study Kai","CET Study Sans","Microsoft YaHei UI",sans-serif', ["Inter", "CET Study Kai", "CET Study Sans", "Microsoft YaHei UI"]),
+        "system_ui": ("系统默认（微软雅黑）", '"Segoe UI","Microsoft YaHei UI",sans-serif', ["Segoe UI", "Microsoft YaHei UI"]),
+    },
+    "display": {
+        "newsreader_serif": ("Newsreader + 思源宋体", '"Newsreader","CET Study Serif","CET Study Sans","Microsoft YaHei UI",serif', ["Newsreader", "CET Study Serif", "CET Study Sans", "Microsoft YaHei UI"]),
+        "inter_noto": ("Inter + 思源黑体（现代无衬线）", '"Inter","CET Study Sans","Microsoft YaHei UI",sans-serif', ["Inter", "CET Study Sans", "Microsoft YaHei UI"]),
+        "lora_kai": ("Lora + 霞鹜文楷（轻雅手账）", '"Lora","CET Study Kai","CET Study Serif","Microsoft YaHei UI",serif', ["Lora", "CET Study Kai", "CET Study Serif", "Microsoft YaHei UI"]),
+        "sourceserif_serif": ("Source Serif 4 + 思源宋体", '"Source Serif 4","CET Study Serif","CET Study Sans","Microsoft YaHei UI",serif', ["Source Serif 4", "CET Study Serif", "CET Study Sans", "Microsoft YaHei UI"]),
+        "literata_serif": ("Literata + 思源宋体", '"Literata","CET Study Serif","CET Study Sans","Microsoft YaHei UI",serif', ["Literata", "CET Study Serif", "CET Study Sans", "Microsoft YaHei UI"]),
+    },
+    "reading": {
+        "newsreader_kai": ("Newsreader + 霞鹜文楷", '"Newsreader","CET Study Kai","CET Study Serif","Microsoft YaHei UI",serif', ["Newsreader", "CET Study Kai", "CET Study Serif", "Microsoft YaHei UI"]),
+        "literata_noto": ("Literata + 思源黑体（电子书）", '"Literata","CET Study Sans","Microsoft YaHei UI",serif', ["Literata", "CET Study Sans", "Microsoft YaHei UI"]),
+        "sourceserif_kai": ("Source Serif 4 + 霞鹜文楷", '"Source Serif 4","CET Study Kai","CET Study Serif","Microsoft YaHei UI",serif', ["Source Serif 4", "CET Study Kai", "CET Study Serif", "Microsoft YaHei UI"]),
+        "lora_kai": ("Lora + 霞鹜文楷", '"Lora","CET Study Kai","CET Study Serif","Microsoft YaHei UI",serif', ["Lora", "CET Study Kai", "CET Study Serif", "Microsoft YaHei UI"]),
+        "plex_noto": ("IBM Plex Sans + 思源黑体（无衬线）", '"IBM Plex Sans","CET Study Sans","Microsoft YaHei UI",sans-serif', ["IBM Plex Sans", "CET Study Sans", "Microsoft YaHei UI"]),
+    },
+    "mono": {
+        "plex_mono": ("IBM Plex Mono", '"IBM Plex Mono","CET Study Sans","Consolas",monospace', ["IBM Plex Mono", "CET Study Sans", "Consolas"]),
+        "jetbrains_mono": ("JetBrains Mono", '"JetBrains Mono","CET Study Sans","Consolas",monospace', ["JetBrains Mono", "CET Study Sans", "Consolas"]),
+        "system_mono": ("Consolas（系统等宽）", '"Consolas","CET Study Sans",monospace', ["Consolas", "CET Study Sans"]),
+    },
+}
 
 
-FONT_UI = '"IBM Plex Sans","CET Study Sans","Microsoft YaHei UI",sans-serif'
-FONT_DISPLAY = '"Newsreader","CET Study Serif","CET Study Sans","Microsoft YaHei UI",serif'
-FONT_READING = '"Newsreader","CET Study Kai","CET Study Serif","Microsoft YaHei UI",serif'
-FONT_MONO = '"IBM Plex Mono","CET Study Sans","Consolas",monospace'
+def active_preset(preset=None):
+    if preset and preset in THEME_PRESETS:
+        return preset
+    app = QApplication.instance()
+    stored = app.property("cetThemePreset") if app is not None else None
+    return stored if stored in THEME_PRESETS else "oxford"
 
 
-def stylesheet(dark):
+def theme_colors(dark=None, preset=None):
+    app = QApplication.instance()
+    if dark is None:
+        dark = bool(app.property("cetDarkTheme")) if app is not None else False
+    scheme = THEME_PRESETS[active_preset(preset)]
+    return dict(scheme["dark" if dark else "light"])
+
+
+def resolved_fonts(preset=None, overrides=None):
+    scheme = THEME_PRESETS[active_preset(preset)]
+    if overrides is None:
+        app = QApplication.instance()
+        raw = app.property("cetFontConfig") if app is not None else None
+        overrides = raw if isinstance(raw, dict) else {}
+    out = {}
+    for role, default_key in scheme["fonts"].items():
+        choices = FONT_OPTIONS[role]
+        selected_key = overrides.get(role) or default_key
+        if selected_key not in choices:
+            selected_key = default_key
+        _, css_stack, families = choices[selected_key]
+        out[role] = css_stack
+        out[f"{role}_families"] = list(families)
+    return out
+
+
+def stylesheet(dark, preset=None, fonts=None):
+    font_map = resolved_fonts(preset, fonts)
     return """
     QWidget {{ background:{bg}; color:{ink}; font-family:{font_ui}; font-size:14px; }}
     QMainWindow, QDialog, QScrollArea {{ background:{bg}; }}
@@ -772,11 +972,11 @@ def stylesheet(dark):
     QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:transparent; height:0; }}
     QSplitter::handle {{ background:{bg}; width:8px; }}
     """.format(
-        **theme_colors(dark),
-        font_ui=FONT_UI,
-        font_display=FONT_DISPLAY,
-        font_reading=FONT_READING,
-        font_mono=FONT_MONO,
+        **theme_colors(dark, preset),
+        font_ui=font_map["ui"],
+        font_display=font_map["display"],
+        font_reading=font_map["reading"],
+        font_mono=font_map["mono"],
     )
 
 
@@ -972,8 +1172,9 @@ def set_reading_document(editor, text, dark=None):
     doc.setDocumentMargin(20)
     cursor = QTextCursor(doc)
 
-    base_font = QFont("Newsreader", 11)
-    base_font.setFamilies(["Newsreader", "CET Study Kai", "CET Study Serif", "Microsoft YaHei UI"])
+    fonts = resolved_fonts()
+    base_font = QFont(fonts["reading_families"][0], 11)
+    base_font.setFamilies(fonts["reading_families"])
     base_font.setPixelSize(16)
 
     body_char = QTextCharFormat()
@@ -981,23 +1182,23 @@ def set_reading_document(editor, text, dark=None):
     body_char.setForeground(QColor(colors["ink"]))
 
     meta_char = QTextCharFormat()
-    meta_font = QFont("IBM Plex Sans", 10)
-    meta_font.setFamilies(["IBM Plex Sans", "CET Study Sans", "Microsoft YaHei UI"])
+    meta_font = QFont(fonts["ui_families"][0], 10)
+    meta_font.setFamilies(fonts["ui_families"])
     meta_font.setPixelSize(13)
     meta_char.setFont(meta_font)
     meta_char.setForeground(QColor(colors["mute"]))
 
     dir_char = QTextCharFormat()
-    dir_font = QFont("Newsreader", 10)
-    dir_font.setFamilies(["Newsreader", "CET Study Kai", "Microsoft YaHei UI"])
+    dir_font = QFont(fonts["reading_families"][0], 10)
+    dir_font.setFamilies(fonts["reading_families"])
     dir_font.setPixelSize(13.5)
     dir_font.setItalic(True)
     dir_char.setFont(dir_font)
     dir_char.setForeground(QColor(colors["mute"]))
 
     heading_char = QTextCharFormat()
-    heading_font = QFont("Newsreader", 11)
-    heading_font.setFamilies(["Newsreader", "CET Study Serif", "CET Study Sans", "Microsoft YaHei UI"])
+    heading_font = QFont(fonts["display_families"][0], 11)
+    heading_font.setFamilies(fonts["display_families"])
     heading_font.setPixelSize(15.5)
     heading_font.setWeight(QFont.Weight.Bold)
     heading_char.setFont(heading_font)

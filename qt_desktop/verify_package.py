@@ -96,7 +96,19 @@ def verify(application, output):
     ui_font = QRawFont.fromFont(application.font())
     assert ui_font.isValid() and ui_font.supportsCharacter(ord("研")), application.font().family()
     loaded_fonts = set(QFontDatabase.families())
-    for expected_font in ("CET Study Sans", "CET Study Serif", "CET Study Kai", "IBM Plex Sans", "Newsreader", "IBM Plex Mono"):
+    for expected_font in (
+        "CET Study Sans",
+        "CET Study Serif",
+        "CET Study Kai",
+        "IBM Plex Sans",
+        "IBM Plex Mono",
+        "Newsreader",
+        "Inter",
+        "Literata",
+        "Lora",
+        "Source Serif 4",
+        "JetBrains Mono",
+    ):
         assert expected_font in loaded_fonts, f"Missing bundled font: {expected_font} (loaded={sorted(loaded_fonts)})"
     output.mkdir(parents=True, exist_ok=True)
     verify_ai_transport()
@@ -174,7 +186,7 @@ def verify(application, output):
     write_json(output / "installed-check.json", {"native": "PySide6 Qt Widgets", "offline_words": True,
         "exam_bank_inside_installer": False, "audio_inside_installer": False, "minimal_workspace": True,
         "installed_backend_and_player": bool(fixture), "chinese_font": application.font().family(),
-        "font_scheme": "Scheme A (Newsreader + IBM Plex + Noto SC + LXGW WenKai)",
+        "font_scheme": "3 Presets (Oxford / Modern / Notebook) + Custom Fonts",
         "installed_ai_stream": True, "installed_study_agent": True, "installed_choice_keyboard": True,
         "installed_study_workspace": True, "compact_assistant_page": True})
     return 0

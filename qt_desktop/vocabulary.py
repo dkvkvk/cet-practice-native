@@ -155,7 +155,7 @@ class VocabularyPage(QWidget):
         panel = QVBoxLayout(self)
         panel.setContentsMargins(30, 26, 30, 26)
         panel.setSpacing(12)
-        panel.addWidget(label("背单词", "Title"))
+        panel.addWidget(label("拾词温故", "Title"))
         panel.addWidget(label("先回忆单词含义，再揭晓释义。", "Muted"))
         self.mode = ChoiceBox()
         for key, name in (("due", "到期复习"), ("all", "全部词卡"), ("new", "未掌握")):

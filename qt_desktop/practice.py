@@ -247,7 +247,7 @@ class QuestionDetail(QDialog):
         super().__init__(parent)
         self.api, self.item = api, item
         self.assistant = assistant
-        self.setWindowTitle("题目详情 · CET Practice")
+        self.setWindowTitle("题目精解 · CET Practice")
         self.resize(850, 680)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 16, 22, 18)
@@ -390,7 +390,7 @@ class Practice(QDialog):
         self.mock_clock = MockClock(self.session["mock"]) if self.session.get("mock") else None
         self.listening = self.session.get("mode") == "redo" and all(q["section"] == "listening" for q in self.questions)
         self.image_job = None
-        self.setWindowTitle("答题工作台 · CET Practice")
+        self.setWindowTitle("研习案台 · CET Practice")
         self.setMinimumSize(960, 620)
         self.resize(1280, 780)
         shell = QVBoxLayout(self)
@@ -408,7 +408,7 @@ class Practice(QDialog):
         self.submit_button.setMinimumWidth(96)
         title_block = QVBoxLayout()
         title_block.setSpacing(2)
-        title_block.addWidget(label("答题工作台", "Title"))
+        title_block.addWidget(label("研习案台", "Title"))
         title_block.addWidget(self.title)
         header_row = toolbar(self.timer_control, button("返回", self.close, "Quiet"))
         header_row.insertLayout(0, title_block, 1)

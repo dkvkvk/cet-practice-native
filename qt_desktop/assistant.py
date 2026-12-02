@@ -185,7 +185,7 @@ class AssistantPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 22, 28, 18)
         layout.setSpacing(10)
-        layout.addWidget(label("AI 学习助手", "Title"))
+        layout.addWidget(label("AI 研习助教", "Title"))
         layout.addWidget(label("按试卷号自动归档对话，也可切到「总对话」随时提问；Agent 支持按需查询本机学习数据。", "Muted"))
         self.task = ChoiceBox()
         self.task.setAccessibleName("辅导方式")

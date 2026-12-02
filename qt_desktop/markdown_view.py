@@ -2,6 +2,8 @@
 import html
 import re
 
+from ui import resolved_fonts
+
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 _BOLD_ITALIC_RE = re.compile(r"\*\*\*([^\n*]+?)\*\*\*")
@@ -23,7 +25,7 @@ def _split_table_row(line: str) -> list[str]:
     return [cell.strip() for cell in stripped.split("|")]
 
 
-def _format_inline(text: str, colors: dict) -> str:
+def _format_inline(text: str, colors: dict, mono_css: str) -> str:
     escaped = html.escape(text, quote=True)
     tokens: list[str] = []
 
@@ -36,7 +38,7 @@ def _format_inline(text: str, colors: dict) -> str:
         code = match.group(1)
         style = (
             f"background-color:{colors['code_bg']}; color:{colors['ink']}; "
-            f"font-family:'IBM Plex Mono','CET Study Sans','Consolas',monospace; font-size:13px; "
+            f"font-family:{mono_css}; font-size:13px; "
             f"padding:1px 5px; border-radius:4px;"
         )
         return stash(f"<code style=\"{style}\">{code}</code>")
@@ -61,6 +63,9 @@ def render_markdown_html(text: str, colors: dict) -> str:
     """Convert Markdown text to clean, theme-aware HTML suitable for QTextEdit."""
     if not text:
         return ""
+    fonts = resolved_fonts()
+    mono_css = fonts["mono"]
+    display_css = fonts["display"]
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     out: list[str] = []
     i = 0
@@ -93,7 +98,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
                 f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"10\" "
                 f"style=\"margin:6px 0 8px 0; background-color:{colors['code_bg']}; "
                 f"border:1px solid {colors['border']}; border-radius:8px;\">"
-                f"<tr><td style=\"font-family:'IBM Plex Mono','CET Study Sans','Consolas',monospace; font-size:13px; "
+                f"<tr><td style=\"font-family:{mono_css}; font-size:13px; "
                 f"line-height:1.5; color:{colors['ink']};\">{lang_badge}{code_html}</td></tr></table>"
             )
             continue
@@ -112,9 +117,9 @@ def render_markdown_html(text: str, colors: dict) -> str:
             level = len(heading.group(1))
             sizes = {1: "17px", 2: "15.5px", 3: "14.5px", 4: "14px"}
             top = "12px" if out else "4px"
-            content = _format_inline(heading.group(2).strip(), colors)
+            content = _format_inline(heading.group(2).strip(), colors, mono_css)
             out.append(
-                f"<div style=\"font-family:'Newsreader','CET Study Serif','CET Study Sans',serif; "
+                f"<div style=\"font-family:{display_css}; "
                 f"font-size:{sizes[level]}; font-weight:700; color:{colors['ink']}; "
                 f"margin:{top} 0 5px 0; line-height:1.4;\">{content}</div>"
             )
@@ -134,7 +139,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
                 f"<th align=\"left\" style=\"background-color:{colors['sheet']}; color:{colors['ink']}; "
                 f"font-weight:700; font-size:13px; padding:6px 10px; "
                 f"border-bottom:1px solid {colors['border_strong']}; border-right:1px solid {colors['border']};\">"
-                f"{_format_inline(headers[c] if c < len(headers) else '', colors)}</th>"
+                f"{_format_inline(headers[c] if c < len(headers) else '', colors, mono_css)}</th>"
                 for c in range(col_count)
             )
             tr_html = [f"<tr>{th_cells}</tr>"]
@@ -144,7 +149,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
                     f"<td style=\"background-color:{row_bg}; color:{colors['ink_soft']}; "
                     f"font-size:13.5px; padding:6px 10px; line-height:1.5; "
                     f"border-top:1px solid {colors['border']}; border-right:1px solid {colors['border']};\">"
-                    f"{_format_inline(row[c] if c < len(row) else '', colors)}</td>"
+                    f"{_format_inline(row[c] if c < len(row) else '', colors, mono_css)}</td>"
                     for c in range(col_count)
                 )
                 tr_html.append(f"<tr>{tds}</tr>")
@@ -159,7 +164,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
         if stripped.startswith(">"):
             quote_lines: list[str] = []
             while i < n and lines[i].strip().startswith(">"):
-                quote_lines.append(_format_inline(lines[i].strip().lstrip(">").strip(), colors))
+                quote_lines.append(_format_inline(lines[i].strip().lstrip(">").strip(), colors, mono_css))
                 i += 1
             out.append(
                 f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
@@ -178,7 +183,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
                 if not match:
                     break
                 items.append(
-                    f"<li style=\"margin:2px 0; line-height:1.6;\">{_format_inline(match.group(1), colors)}</li>"
+                    f"<li style=\"margin:2px 0; line-height:1.6;\">{_format_inline(match.group(1), colors, mono_css)}</li>"
                 )
                 i += 1
             out.append(
@@ -192,7 +197,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
             while i < n:
                 match = _ORDERED_RE.match(lines[i])
                 if match:
-                    num, body = match.group(1), _format_inline(match.group(2), colors)
+                    num, body = match.group(1), _format_inline(match.group(2), colors, mono_css)
                     rows.append(
                         f"<tr><td width=\"24\" valign=\"top\" style=\"padding:2px 4px 2px 2px; "
                         f"font-weight:700; color:{colors['accent']}; line-height:1.6;\">{num}.</td>"
@@ -224,7 +229,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
                 or ("|" in cur and i + 1 < n and _TABLE_SEP_RE.match(lines[i + 1]))
             ):
                 break
-            para_lines.append(_format_inline(cur.lstrip(), colors))
+            para_lines.append(_format_inline(cur.lstrip(), colors, mono_css))
             i += 1
         if para_lines:
             out.append(
@@ -332,8 +337,9 @@ def render_chat_document(
             f"</td></tr></table>"
         )
 
+    ui_css = resolved_fonts()["ui"]
     return (
-        "<html><body style=\"margin:0; padding:0; font-family:'IBM Plex Sans','CET Study Sans','Microsoft YaHei UI',sans-serif; "
+        f"<html><body style=\"margin:0; padding:0; font-family:{ui_css}; "
         f"font-size:14px; color:{colors['ink']};\">"
         f"{''.join(blocks)}</body></html>"
     )

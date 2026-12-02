@@ -46,7 +46,7 @@ RUBRICS = {
 class MockReport(QDialog):
     def __init__(self, parent, profile, session, questions):
         super().__init__(parent)
-        self.setWindowTitle("模考复盘")
+        self.setWindowTitle("模考评析")
         self.resize(1070, 720)
         self.path = profile / "mock-assessment.json"
         self.key = session["session_key"]
@@ -54,7 +54,7 @@ class MockReport(QDialog):
         wrapper.setContentsMargins(0, 0, 0, 0)
         scroll, body = scroll_body()
         wrapper.addWidget(scroll)
-        body.addWidget(label("模考复盘", "Title"))
+        body.addWidget(label("模考评析", "Title"))
         body.addWidget(label(f"{paper_title(parent.paper)} · 已交卷", "Muted"))
         result = session.get("result") or {}
         result_rows = result.get("detail") or {}
