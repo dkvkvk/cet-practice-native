@@ -20,7 +20,7 @@ from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, prof
 from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
                 label, menu_button, metric_strip, navigation_icon, opened_file, reader, resolved_fonts, scroll_body,
                 set_rows, stylesheet, table, theme_colors, toolbar)
-from tools_dialogs import LanDialog, UpdateDialog
+from tools_dialogs import CloudSyncDialog, LanDialog, UpdateDialog
 from study_plans import MockSetup, StudyReport, TodayPage, coach_snapshot
 from updater import VERSION
 from vocabulary import VocabularyPage, WordBook
@@ -32,7 +32,7 @@ def safe(method):
         try:
             return method(self, *args, **kwargs)
         except Exception as error:
-            QMessageBox.warning(self, "英语研习室", str(error))
+            QMessageBox.warning(self, "素笺研习", str(error))
     return wrapper
 
 
@@ -682,14 +682,16 @@ class Preferences(QWidget):
         self.pdf = label("", "Muted")
         pdf_button = button("选择目录…", self.choose_pdf)
         general_rows = (
-            ("视觉预设（字体+配色）", self.preset_choice),
+            ("视觉预设", self.preset_choice),
             ("明暗模式", self.theme_choice),
             ("考试范围", self.exam_choice),
             ("原卷 PDF 目录", pdf_button),
         )
         for idx, (title, control) in enumerate(general_rows):
             control.setFixedWidth(252)
-            content.addLayout(toolbar(label(title), None, control))
+            row_label = label(title)
+            row_label.setWordWrap(False)
+            content.addLayout(toolbar(row_label, None, control))
             if idx < len(general_rows) - 1:
                 content.addWidget(divider())
         content.addWidget(self.pdf)
@@ -754,14 +756,16 @@ class Preferences(QWidget):
         backups, content = box("Flat", 0, 11)
         content.setContentsMargins(0, 16, 0, 0)
         content.addWidget(label("学习记录", "Heading"))
-        content.addWidget(label("导出练习进度、错题、收藏、笔记、标记和词卡。可导入原版备份。", "Muted"))
+        content.addWidget(label("导出练习进度、错题、收藏、笔记、标记和词卡，或通过 GitHub 私密仓库/Gist 与网页版互通。", "Muted"))
         content.addLayout(toolbar(button("导出备份", self.export_backup, "Primary"), button("导入并合并", self.import_backup),
                                   button("局域网同步", window.show_lan), None))
+        content.addLayout(toolbar(button("GitHub 云端同步（网页互通）", window.show_cloud_sync, "Primary"),
+                                  button("打开网页版", lambda: QDesktopServices.openUrl(QUrl("https://dkvkvk.github.io/cet-practice-native/"))), None))
         content.addStretch(1)
         self.tabs.addTab(backups, "备份与同步")
         tools, content = box("Flat", 0, 11)
         content.setContentsMargins(0, 16, 0, 0)
-        content.addWidget(label(f"CET Practice {VERSION}", "Heading"))
+        content.addWidget(label(f"素笺研习 · Verba Folio {VERSION}", "Heading"))
         content.addLayout(toolbar(button("检查更新", window.show_updates, "Primary"), None))
         content.addStretch(1)
         self.tabs.addTab(tools, "关于与更新")
@@ -898,7 +902,7 @@ class Window(QMainWindow):
         self.job = None
         self.esq_job = None
         self.current = "today"
-        self.setWindowTitle(f"CET Practice {VERSION}")
+        self.setWindowTitle(f"素笺研习 · Verba Folio {VERSION}")
         self.setMinimumSize(1000, 650)
         self.resize(1290, 820)
         main = QWidget()
@@ -908,8 +912,8 @@ class Window(QMainWindow):
         sidebar, sidebar_body = box("Sidebar", 16, 4)
         sidebar.setFixedWidth(226)
         brand_box, brand_layout = box("Flat", 4, 2)
-        brand_layout.addWidget(label("英语研习室", "Brand"))
-        brand_layout.addWidget(label("CET Practice", "BrandSub"))
+        brand_layout.addWidget(label("素笺研习", "Brand"))
+        brand_layout.addWidget(label("Verba Folio", "BrandSub"))
         sidebar_body.addWidget(brand_box)
         sidebar_body.addSpacing(10)
         sidebar_body.addWidget(label("考试范围", "NavGroup"))
@@ -1045,6 +1049,10 @@ class Window(QMainWindow):
         LanDialog(self).exec()
         self.go(self.current)
 
+    def show_cloud_sync(self):
+        CloudSyncDialog(self).exec()
+        self.go(self.current)
+
     def show_updates(self):
         UpdateDialog(self).exec()
 
@@ -1052,7 +1060,7 @@ class Window(QMainWindow):
         try:
             return work()
         except (OSError, RuntimeError, ValueError) as error:
-            QMessageBox.warning(self, "英语研习室", str(error))
+            QMessageBox.warning(self, "素笺研习", str(error))
 
     def open_context(self, context):
         if not self.require_bank():
@@ -1269,21 +1277,27 @@ class Window(QMainWindow):
 
 
 def create_application():
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
-    app.setApplicationName("CET Practice")
+    app.setApplicationName("Verba Folio · 素笺研习")
     app.setApplicationVersion(VERSION)
     app.setStyle(AppStyle())
     for font_file in sorted(ASSETS.glob("*.ttf")):
         QFontDatabase.addApplicationFont(str(font_file))
     families = set(QFontDatabase.families())
-    family = "CET Study Sans" if "CET Study Sans" in families else ("Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif")
+    if sys.platform == "win32":
+        ui_families = ["IBM Plex Sans", "Microsoft YaHei UI", "CET Study Sans", "Sans Serif"]
+        family = "Microsoft YaHei UI"
+    else:
+        ui_families = ["IBM Plex Sans", "CET Study Sans", "Sans Serif"]
+        family = "CET Study Sans" if "CET Study Sans" in families else "Sans Serif"
     app_font = QFont(family, 10)
-    app_font.setFamilies(["CET Study Sans", "IBM Plex Sans", "Microsoft YaHei UI", "Sans Serif"])
+    app_font.setFamilies(ui_families)
     probe = QRawFont.fromFont(app_font)
     if not (probe.isValid() and probe.supportsCharacter(ord("研"))):
         fallback = "Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif"
         app_font = QFont(fallback, 10)
-    app_font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
+    app_font.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
     app_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     app.setFont(app_font)
     icon = ASSETS / "app.ico"
@@ -1308,7 +1322,7 @@ def main():
     profile.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(profile / ".app.lock"))
     if not lock.tryLock(100):
-        QMessageBox.information(None, "英语研习室", "该学习资料已在另一个窗口中打开。")
+        QMessageBox.information(None, "素笺研习", "该学习资料已在另一个窗口中打开。")
         return 0
     try:
         window = Window(profile)

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-preset="oxford" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>素笺研习 · Verba Folio — 在线英语研习室</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:ital,wght@0,400;0,600;1,400&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&family=Lora:ital,wght@0,400;0,600;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Noto+Serif+SC:wght@500;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-block">
+        <div class="brand-title">素笺研习</div>
+        <div class="brand-sub">Verba Folio · Web</div>
+      </div>
+
+      <div class="sidebar-group">
+        <label class="nav-group-label" for="exam-select">考试范围</label>
+        <select id="exam-select" class="select-control">
+          <option value="cet4">大学英语四级</option>
+          <option value="cet6" selected>大学英语六级</option>
+          <option value="kaoyan">考研英语</option>
+        </select>
+      </div>
+
+      <nav class="nav-list" id="nav-list">
+        <div class="nav-section">研习</div>
+        <button class="nav-item active" data-page="today">今日日课</button>
+        <button class="nav-item" data-page="vocab">拾词温故</button>
+        <button class="nav-item" data-page="workbench">研习案台</button>
+
+        <div class="nav-section">省思</div>
+        <button class="nav-item" data-page="mistakes">错题拾遗</button>
+        <button class="nav-item" data-page="analytics">学情析微</button>
+
+        <div class="nav-section">器用</div>
+        <button class="nav-item" data-page="assistant">AI 研习助教</button>
+        <button class="nav-item" data-page="sync">云端互通</button>
+        <button class="nav-item" data-page="settings">书斋设置</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="sync-badge" class="sync-badge">本地学习 · 未登录云端</div>
+        <a class="repo-link" href="https://github.com/dkvkvk/cet-practice-native/releases" target="_blank" rel="noopener">
+          下载 Windows 桌面版
+        </a>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="mobile-bar">
+        <button id="menu-toggle" class="btn-quiet" type="button">☰ 栏目</button>
+        <span class="mobile-brand">素笺研习 · Verba Folio</span>
+        <button id="quick-sync-btn" class="btn-quiet" type="button">云端互通</button>
+      </header>
+      <main id="page-root" class="page-root"></main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="./sample-papers.js"></script>
+  <script src="./sync.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

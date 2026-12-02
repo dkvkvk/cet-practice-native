@@ -1,4 +1,5 @@
 """Exercise imported exams, model chat, encrypted LAN exchange and the updater in Windows CI."""
+import base64
 from dataclasses import replace
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import QDialog
 
 from assistant import ModelSettings, protect
 from check_flows import until
+from cloud_sync import (apply_remote_payload, build_sync_payload, pull_remote, push_remote, verify_token)
 from desktop_main import Window, create_application
 from esq import ESQPackage
 from lan import FORMAT, Pairing, Share, current_snapshot, exchange, merge_snapshot
@@ -29,7 +31,7 @@ from markdown_view import render_chat_document, render_markdown_html
 from practice import Practice
 from prompts import build_question_prompt, build_system_prompt, clean_material_excerpt
 from runtime import read_json, write_json
-from tools_dialogs import LanDialog, UpdateDialog
+from tools_dialogs import CloudSyncDialog, LanDialog, UpdateDialog
 from ui import theme_colors
 from updater import API_URL, RELEASES, check_update, fetch_installer, release_update
 
@@ -506,6 +508,103 @@ def verify_updater(window, app, report):
     dialog.close()
 
 
+def verify_cloud_sync(window, report):
+    class GitHubMockHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _json(self, code, data):
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.headers.get("Authorization") != "Bearer ghp_test_token":
+                return self._json(401, {"message": "Bad credentials"})
+            if self.path == "/user":
+                return self._json(200, {"login": "alice", "name": "Alice", "html_url": "https://github.com/alice"})
+            if self.path.startswith("/gists?"):
+                return self._json(200, list(self.server.gists.values()))
+            if self.path.startswith("/gists/"):
+                gid = self.path.split("/gists/")[1].split("?")[0]
+                if gid in self.server.gists:
+                    return self._json(200, self.server.gists[gid])
+                return self._json(404, {"message": "Not Found"})
+            if self.path.startswith("/repos/alice/study-sync/contents/verba-folio-sync.json"):
+                if not self.server.repo_file:
+                    return self._json(404, {"message": "Not Found"})
+                return self._json(200, self.server.repo_file)
+            return self._json(404, {"message": "Unknown route"})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/gists":
+                gid = "gist-abc-123"
+                entry = {"id": gid, "html_url": f"https://gist.github.com/{gid}", "description": body.get("description", ""), "files": body["files"]}
+                self.server.gists[gid] = entry
+                return self._json(201, entry)
+            return self._json(404, {"message": "Unknown route"})
+
+        def do_PATCH(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            gid = self.path.split("/gists/")[1]
+            self.server.gists[gid]["files"].update(body["files"])
+            return self._json(200, self.server.gists[gid])
+
+        def do_PUT(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            sha = hashlib.sha1(body["content"].encode("ascii")).hexdigest()
+            self.server.repo_file = {
+                "sha": sha,
+                "content": body["content"],
+                "html_url": "https://github.com/alice/study-sync/blob/main/verba-folio-sync.json",
+            }
+            return self._json(201, {"content": {"sha": sha, "html_url": self.server.repo_file["html_url"]}})
+
+    class MockServer(ThreadingHTTPServer):
+        gists = {}
+        repo_file = None
+
+    server = MockServer(("127.0.0.1", 0), GitHubMockHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        user = verify_token("ghp_test_token", api_base=base)
+        assert user["login"] == "alice"
+
+        payload = build_sync_payload(window, user_login="alice")
+        payload["snapshot"]["vocabulary"].append(
+            {"term": "cloud word", "meaning": "云端生词", "stage": 1, "due": 0, "updated_at": time.time(), "reviewed_at": 0}
+        )
+        gist_res = push_remote({"mode": "gist", "gist_id": ""}, "ghp_test_token", payload, api_base=base)
+        assert gist_res["gist_id"] == "gist-abc-123"
+        pulled_gist = pull_remote({"mode": "gist", "gist_id": ""}, "ghp_test_token", api_base=base)
+        assert pulled_gist["gist_id"] == "gist-abc-123"
+        stats = apply_remote_payload(window, pulled_gist["payload"])
+        assert stats["merged"] and window.book.items["cloud word"]["meaning"] == "云端生词"
+
+        repo_cfg = {"mode": "repo", "repo": "alice/study-sync", "branch": "main"}
+        repo_res = push_remote(repo_cfg, "ghp_test_token", payload, api_base=base)
+        assert repo_res["sha"]
+        pulled_repo = pull_remote(repo_cfg, "ghp_test_token", api_base=base)
+        assert pulled_repo["sha"] == repo_res["sha"] and pulled_repo["payload"]["format"] == "verba-folio-sync-1"
+
+        dialog = CloudSyncDialog(window)
+        dialog.show()
+        assert dialog.grab().save(str(report / "cloud-sync.png"))
+        dialog.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main():
     report = Path(sys.argv[1])
     report.mkdir(parents=True, exist_ok=True)
@@ -519,6 +618,7 @@ def main():
         verify_assistant(window, app, report)
         verify_lan(window, sid, report)
         verify_updater(window, app, report)
+        verify_cloud_sync(window, report)
         if len(sys.argv) > 2:
             fixture_profile = Path(sys.argv[2])
             shutil.copytree(fixture_profile / "content-v1.5.0" / "seed", window.content.cache / "seed")
@@ -532,6 +632,7 @@ def main():
         QTest.qWait(450)
     write_json(report / "extensions-check.json", {"esq_1_0": True, "esq_1_1": True, "ai_chat": True,
         "dpapi": True, "pinned_lan_exchange": True, "record_merge": True, "verified_installer_download": True,
+        "cloud_sync": True,
         "official_bank_plus_esq": len(sys.argv) > 2, "streamed_chat": True, "cancelled_chat": True,
         "non_streaming_reply": True, "model_connectivity": True,
         "coach_consent": True, "coach_tool_call": True, "coach_tool_allowlist": True, "coach_compatibility": True})

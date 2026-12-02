@@ -5,8 +5,10 @@ import subprocess
 
 from PySide6.QtCore import QThreadPool, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QProgressBar, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QDialog, QFormLayout, QLineEdit, QProgressBar, QVBoxLayout
 
+from assistant import protect
+from cloud_sync import DEFAULT_REPO_PATH, PAGES_URL, apply_remote_payload, build_sync_payload, pull_remote, push_remote, verify_token
 from lan import Pairing, Share, addresses, current_snapshot, exchange, merge_snapshot
 from ui import ChoiceBox, Job, box, button, choose, label, toolbar
 from updater import RELEASES, VERSION, check_update, fetch_installer
@@ -219,7 +221,7 @@ class UpdateDialog(BackgroundDialog):
         self.set_busy(False)
 
     def install_update(self):
-        if os.name != "nt" or not choose(self, "将打开安装程序并退出英语研习室。现在安装更新？", "软件更新"):
+        if os.name != "nt" or not choose(self, "将打开安装程序并退出「素笺研习」。现在安装更新？", "软件更新"):
             return
         try:
             with self.path.open("rb") as stream:
@@ -232,3 +234,202 @@ class UpdateDialog(BackgroundDialog):
             return
         self.accept()
         self.window.close()
+
+
+class CloudSyncDialog(BackgroundDialog):
+    """GitHub private Gist / private repo cloud sync shared with the Verba Folio web edition."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.setWindowTitle("GitHub 云端同步 · 网页互通")
+        self.resize(650, 470)
+        saved = dict(window.prefs.get("cloud_sync") or {})
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+        layout.addWidget(label("GitHub 云端同步（桌面端 ↔ 网页版互通）", "Title"))
+        layout.addWidget(label("使用 GitHub Personal Access Token（需勾选 gist 或 repo 权限）登录，借用免费私密 Gist 或私有仓库跨端互通学习记录与生词本。", "Muted"))
+
+        card, card_body = box("Card", 16, 10)
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.mode_choice = ChoiceBox()
+        self.mode_choice.addItem("GitHub 私密 Gist（零配置，推荐）", "gist")
+        self.mode_choice.addItem("GitHub 私有仓库（owner/repo）", "repo")
+        idx = self.mode_choice.findData(saved.get("mode", "gist"))
+        self.mode_choice.setCurrentIndex(idx if idx >= 0 else 0)
+        form.addRow(label("存储后端"), self.mode_choice)
+
+        self.token_input = QLineEdit(protect(saved.get("token_enc", ""), decrypt=True))
+        self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token_input.setPlaceholderText("ghp_... 或 github_pat_...（仅使用 Windows DPAPI 本机加密保存）")
+        form.addRow(label("GitHub Token"), self.token_input)
+
+        self.gist_input = QLineEdit(saved.get("gist_id", ""))
+        self.gist_input.setPlaceholderText("可留空；首次同步自动创建私密 verba-folio-sync.json")
+        self.gist_label = label("Gist ID")
+        form.addRow(self.gist_label, self.gist_input)
+
+        self.repo_input = QLineEdit(saved.get("repo", ""))
+        self.repo_input.setPlaceholderText("owner/repo（例如 alice/verba-folio-data，请先在 GitHub 建好私有仓库）")
+        self.repo_label = label("私有仓库")
+        form.addRow(self.repo_label, self.repo_input)
+
+        self.branch_input = QLineEdit(saved.get("branch", "main") or "main")
+        self.branch_label = label("分支")
+        form.addRow(self.branch_label, self.branch_input)
+
+        card_body.addLayout(form)
+        layout.addWidget(card)
+
+        self.account_label = label(
+            f"已验证账号：@{saved['user']}" if saved.get("user") else "尚未验证 GitHub 账号；请填写 Token 后点击「验证并保存」。",
+            "Muted",
+        )
+        layout.addWidget(self.account_label)
+        self.status = label("就绪。", "Muted")
+        layout.addWidget(self.status)
+
+        self.verify_btn = button("验证并保存", self.verify_and_save)
+        self.sync_btn = button("双向同步（推荐）", self.two_way_sync, "Primary")
+        self.pull_btn = button("仅拉取并合并", self.pull_only)
+        self.push_btn = button("仅上传本机", self.push_only)
+        self.web_btn = button("打开网页版", lambda: QDesktopServices.openUrl(QUrl(PAGES_URL)))
+        layout.addLayout(toolbar(self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn, self.web_btn, None))
+        layout.addStretch(1)
+
+        self.mode_choice.currentIndexChanged.connect(self._toggle_mode_fields)
+        self._toggle_mode_fields()
+
+    def _toggle_mode_fields(self):
+        is_repo = (self.mode_choice.currentData() or "gist") == "repo"
+        self.gist_label.setVisible(not is_repo)
+        self.gist_input.setVisible(not is_repo)
+        self.repo_label.setVisible(is_repo)
+        self.repo_input.setVisible(is_repo)
+        self.branch_label.setVisible(is_repo)
+        self.branch_input.setVisible(is_repo)
+
+    def _config(self):
+        saved = dict(self.window.prefs.get("cloud_sync") or {})
+        return {
+            "mode": self.mode_choice.currentData() or "gist",
+            "gist_id": self.gist_input.text().strip(),
+            "repo": self.repo_input.text().strip(),
+            "branch": self.branch_input.text().strip() or "main",
+            "path": saved.get("path") or DEFAULT_REPO_PATH,
+            "user": saved.get("user", ""),
+        }
+
+    def _persist(self, cfg, token, *, user=None, gist_id=None):
+        stored = dict(self.window.prefs.get("cloud_sync") or {})
+        stored.update({
+            "mode": cfg["mode"],
+            "gist_id": gist_id if gist_id is not None else cfg["gist_id"],
+            "repo": cfg["repo"],
+            "branch": cfg["branch"],
+            "path": cfg.get("path") or DEFAULT_REPO_PATH,
+        })
+        if user is not None:
+            stored["user"] = user
+        clean_token = token.strip()
+        if clean_token:
+            stored["token_enc"] = protect(clean_token)
+        self.window.prefs["cloud_sync"] = stored
+        self.window.save_prefs()
+        if stored.get("gist_id") and self.gist_input.text().strip() != stored["gist_id"]:
+            self.gist_input.setText(stored["gist_id"])
+        return stored
+
+    def _require_token(self):
+        token = self.token_input.text().strip()
+        if not token:
+            raise RuntimeError("请先填写 GitHub Personal Access Token。")
+        return token
+
+    def set_busy(self, busy):
+        for btn in (self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn):
+            btn.setEnabled(not busy)
+
+    def verify_and_save(self):
+        try:
+            token = self._require_token()
+        except RuntimeError as error:
+            self.status.setText(str(error))
+            return
+        cfg = self._config()
+        self.run_job(lambda progress, stop: verify_token(token), lambda info: self._verified(cfg, token, info))
+
+    def _verified(self, cfg, token, info):
+        login = info.get("login") or ""
+        self._persist(cfg, token, user=login)
+        self.account_label.setText(f"已验证账号：@{login}（设置已加密保存至本机）")
+        self.status.setText("GitHub 身份验证成功。")
+
+    def pull_only(self):
+        try:
+            token = self._require_token()
+        except RuntimeError as error:
+            self.status.setText(str(error))
+            return
+        cfg = self._persist(self._config(), token)
+        self.run_job(lambda progress, stop: pull_remote(cfg, token), lambda res: self._pulled(cfg, token, res))
+
+    def _pulled(self, cfg, token, remote):
+        if remote.get("gist_id"):
+            self._persist(cfg, token, gist_id=remote["gist_id"])
+        payload = remote.get("payload")
+        if not payload:
+            self.status.setText("云端尚无同步文件；可点击「双向同步」或「仅上传本机」初始化云端数据。")
+            return
+        stats = apply_remote_payload(self.window, payload)
+        self.status.setText(
+            f"已拉取并合并云端记录：{stats['sessions']} 次练习 · 更新 {stats['vocab_changed']} 条词卡。"
+        )
+
+    def push_only(self):
+        try:
+            token = self._require_token()
+        except RuntimeError as error:
+            self.status.setText(str(error))
+            return
+        cfg = self._persist(self._config(), token)
+        payload = build_sync_payload(self.window, user_login=cfg.get("user", ""))
+        self.run_job(lambda progress, stop: push_remote(cfg, token, payload), lambda res: self._pushed(cfg, token, res))
+
+    def _pushed(self, cfg, token, result):
+        if result.get("gist_id"):
+            self._persist(cfg, token, gist_id=result["gist_id"])
+        target = result.get("repo") or f"Gist {result.get('gist_id', '')[:8]}"
+        self.status.setText(f"已将本机最新记录上传至 GitHub（{target}），网页端登录同一账号即可读取。")
+
+    def two_way_sync(self):
+        try:
+            token = self._require_token()
+        except RuntimeError as error:
+            self.status.setText(str(error))
+            return
+        cfg = self._persist(self._config(), token)
+        self.run_job(lambda progress, stop: pull_remote(cfg, token), lambda res: self._finish_two_way(cfg, token, res))
+
+    def _finish_two_way(self, cfg, token, remote):
+        if remote.get("gist_id"):
+            cfg = self._persist(cfg, token, gist_id=remote["gist_id"])
+        remote_payload = remote.get("payload")
+        stats = apply_remote_payload(self.window, remote_payload)
+        merged_payload = build_sync_payload(self.window, user_login=cfg.get("user", ""), existing_remote=remote_payload)
+        self.run_job(
+            lambda progress, stop: push_remote(cfg, token, merged_payload, sha=remote.get("sha")),
+            lambda res: self._two_way_done(cfg, token, stats, res),
+        )
+
+    def _two_way_done(self, cfg, token, stats, result):
+        if result.get("gist_id"):
+            self._persist(cfg, token, gist_id=result["gist_id"])
+        target = result.get("repo") or f"Gist {result.get('gist_id', '')[:8]}"
+        if stats.get("merged"):
+            self.status.setText(
+                f"双向同步完成（{target}）：合并 {stats['sessions']} 次练习与 {stats['vocab_changed']} 条词卡变更，并回传最新本机进度。"
+            )
+        else:
+            self.status.setText(f"云端初始化并上传完成（{target}），现可在网页端直接登录同步。")

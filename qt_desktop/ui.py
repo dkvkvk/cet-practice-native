@@ -722,9 +722,10 @@ THEME_PRESETS = {
 
 FONT_OPTIONS = {
     "ui": {
-        "plex_noto": ("IBM Plex Sans + 思源黑体", '"IBM Plex Sans","CET Study Sans","Microsoft YaHei UI",sans-serif', ["IBM Plex Sans", "CET Study Sans", "Microsoft YaHei UI"]),
-        "inter_noto": ("Inter + 思源黑体", '"Inter","CET Study Sans","Microsoft YaHei UI",sans-serif', ["Inter", "CET Study Sans", "Microsoft YaHei UI"]),
-        "kai_ui": ("Inter + 霞鹜文楷", '"Inter","CET Study Kai","CET Study Sans","Microsoft YaHei UI",sans-serif', ["Inter", "CET Study Kai", "CET Study Sans", "Microsoft YaHei UI"]),
+        "plex_noto": ("IBM Plex Sans + 微软雅黑（推荐）", '"IBM Plex Sans","Microsoft YaHei UI","CET Study Sans",sans-serif', ["IBM Plex Sans", "Microsoft YaHei UI", "CET Study Sans"]),
+        "inter_noto": ("Inter + 微软雅黑", '"Inter","Microsoft YaHei UI","CET Study Sans",sans-serif', ["Inter", "Microsoft YaHei UI", "CET Study Sans"]),
+        "plex_source": ("IBM Plex Sans + 思源黑体（增强）", '"IBM Plex Sans","CET Study Sans","Microsoft YaHei UI",sans-serif', ["IBM Plex Sans", "CET Study Sans", "Microsoft YaHei UI"]),
+        "kai_ui": ("Inter + 霞鹜文楷", '"Inter","CET Study Kai","Microsoft YaHei UI","CET Study Sans",sans-serif', ["Inter", "CET Study Kai", "Microsoft YaHei UI", "CET Study Sans"]),
         "system_ui": ("系统默认（微软雅黑）", '"Segoe UI","Microsoft YaHei UI",sans-serif', ["Segoe UI", "Microsoft YaHei UI"]),
     },
     "display": {

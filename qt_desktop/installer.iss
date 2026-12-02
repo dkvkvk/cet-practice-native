@@ -4,17 +4,17 @@
 #ifndef InstallerOut
   #define InstallerOut "installer"
 #endif
-#define ProductName "CET Practice · 英语研习室"
+#define ProductName "素笺研习 · Verba Folio"
 #define ProductVersion "2.5.0"
 
 [Setup]
 AppId={{7D267019-C64B-4C6B-ABB7-1AF8DDBFFC3E}
 AppName={#ProductName}
 AppVersion={#ProductVersion}
-AppPublisher=CET Practice Desktop
+AppPublisher=Verba Folio · CET Practice Desktop
 AppPublisherURL=https://github.com/dkvkvk/cet-practice-native
 DefaultDirName={localappdata}\Programs\CET Practice
-DefaultGroupName=英语研习室
+DefaultGroupName={#ProductName}
 UninstallDisplayIcon={app}\CETPractice.exe
 OutputDir={#InstallerOut}
 OutputBaseFilename=CET-Practice-Setup-{#ProductVersion}-win-x64
