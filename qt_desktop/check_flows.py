@@ -223,7 +223,9 @@ def verify_study_plans(window, app, report, paper, questions):
     setup.show()
     control = next(iter(setup.controls.values()))
     control.setValue(control.value() + 1)
-    assert str(sum(setup.limits().values())) in setup.total.text()
+    minutes = sum(control.value() for control in setup.controls.values())
+    assert setup.total.text() == f"总计 {minutes} 分钟"
+    assert sum(setup.limits().values()) == minutes * 60
     app.processEvents()
     assert setup.grab().save(str(report / "mock-setup.png"))
     setup.close()
@@ -261,6 +263,9 @@ def verify_study_plans(window, app, report, paper, questions):
     assert window.study.training.isEnabled() and window.study.results.rowCount() >= 4
     window.study.period.setCurrentIndex(1)
     assert window.study.weak and window.study.results.rowCount() >= 4
+    app.processEvents()
+    assert window.study.chart.count() == window.study.results.rowCount() * 3
+    assert all(window.study.chart.itemAt(index).widget().isVisible() for index in range(window.study.chart.count()))
     assert window.grab().save(str(report / "study-report.png"))
     weak_section = window.study.weak["section"]
     with patch.object(window, "practice") as open_practice:

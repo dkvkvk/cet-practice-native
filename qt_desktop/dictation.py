@@ -3,7 +3,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import QCheckBox, QDialog, QVBoxLayout
 
-from runtime import read_json, write_json
+from runtime import paper_title, read_json, write_json
 from ui import box, button, label, reader, toolbar
 
 
@@ -26,7 +26,8 @@ class DictationDialog(QDialog):
         body.setContentsMargins(25, 19, 25, 20)
         body.setSpacing(12)
         body.addWidget(label("精听与听写", "Title"))
-        body.addWidget(label(paper, "Muted"))
+        selected = getattr(parent, "paper", {})
+        body.addWidget(label(paper_title(selected if selected.get("paper_key") == paper else {"paper_key": paper}), "Muted"))
         player, tools = box("AudioShelf", 14, 8)
         tools.addWidget(audio)
         self.loop = QCheckBox("循环 A–B")

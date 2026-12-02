@@ -94,6 +94,7 @@ class Papers(QWidget):
         self.search = QLineEdit(placeholderText="搜索试卷名称")
         self.search.setAccessibleName("搜索试卷")
         self.hits = label("", "Muted")
+        self.hits.setWordWrap(False)
         self.passage = button("随机篇目", self.open_passage, "Primary")
         self.import_menu = menu_button("导入试卷", (("导入 ESQ 题库", window.choose_esq),
                                                     ("选择本地素材包", window.choose_archive)))
@@ -107,12 +108,13 @@ class Papers(QWidget):
         header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column, width in enumerate((84, 90, 106, 100, 74), 1):
             self.table.setColumnWidth(column, width)
-        self.table.setMinimumHeight(268)
+        self.table.setMinimumHeight(150)
         self.table.cellActivated.connect(lambda index, _: self.open_selected(False, self.visible_rows[index]))
         sheet.addWidget(self.table, 1)
         self.previous_page = button("← 上一页", lambda: self.show_page(self.page - 1))
         self.next_page = button("下一页 →", lambda: self.show_page(self.page + 1))
         sheet.addLayout(toolbar(self.hits, None, self.previous_page, self.next_page))
+        sheet.addStretch(1)
         body.addWidget(self.library, 1)
         body.addStretch(0)
         self.year.currentIndexChanged.connect(lambda _: self.filter())
@@ -217,6 +219,8 @@ class Papers(QWidget):
             records.append((paper_title(row), date, cached, progress, "", ""))
         self.table.setRowCount(0)
         set_rows(self.table, records)
+        row_height = self.table.verticalHeader().defaultSectionSize()
+        self.table.setFixedHeight(max(150, len(records) * row_height + self.table.horizontalHeader().sizeHint().height() + 17))
         self.row_actions = []
         for index, row in enumerate(self.visible_rows):
             state, _ = self.state(row)

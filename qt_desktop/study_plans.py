@@ -197,6 +197,8 @@ class StudyReport(QWidget):
             return row["correct"] + row["wrong"] + row["unanswered"]
 
         rows = report["sections"]
+        if not rows:
+            self.summary.setText("交卷后会在这里显示各题型正确率。")
         candidates = [row for row in rows if total(row) >= 3 and row["correct"] < total(row)]
         self.weak = min(candidates, key=lambda row: (row["correct"] / total(row), -row["repeat_wrong"])) if candidates else None
         self.hint.setText(f"{self.section(self.weak['section'])} · 正确率 {self.weak['correct'] / total(self.weak):.1%}"
@@ -289,7 +291,7 @@ class MockSetup(QDialog):
         self.update_total()
 
     def update_total(self, _=0):
-        self.total.setText(f"总计 {sum(self.limits().values())} 分钟")
+        self.total.setText(f"总计 {sum(control.value() for control in self.controls.values())} 分钟")
 
     def limits(self):
         return {section: control.value() * 60 for section, control in self.controls.items()}

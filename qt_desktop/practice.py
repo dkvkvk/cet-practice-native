@@ -464,7 +464,9 @@ class Practice(QDialog):
         self.ask = button("问 AI", self.ask_assistant, "Quiet")
         self.prev = button("← 上一题", lambda: self.step(-1))
         self.next = button("下一题 →", lambda: self.step(1))
-        answer_body.addLayout(toolbar(self.question_title, None, self.shuffle))
+        question_bar = toolbar(self.question_title, self.shuffle)
+        question_bar.setStretch(0, 1)
+        answer_body.addLayout(question_bar)
         choice_scroll = QScrollArea()
         choice_scroll.setObjectName("AnswerOptions")
         choice_scroll.setWidgetResizable(True)
@@ -527,6 +529,7 @@ class Practice(QDialog):
         self.navigation.clear()
         for index in self.visible:
             item = QListWidgetItem(self.nav_text(index))
+            item.setSizeHint(QSize(40, 33))
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             item.setToolTip(section_title(self.questions[index]))
             self.navigation.addItem(item)

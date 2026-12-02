@@ -331,7 +331,7 @@ def stylesheet(dark):
     QFrame#AnswerChoice:hover {{ border-color:{focus}; }}
     QFrame#AnswerChoice[chosen="true"] {{ background:{selected}; border-color:{accent}; }}
     QRadioButton#OptionLetter {{ background:transparent; padding:5px; font-weight:700; }}
-    QRadioButton#OptionLetter::indicator {{ width:0; height:0; }}
+    QRadioButton#OptionLetter::indicator {{ image:none; width:0; height:0; border:0; }}
     QRadioButton#OptionLetter:focus {{ color:{accent}; }}
     QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color:{accent}; }}
     QComboBox {{ padding-right:24px; }}
