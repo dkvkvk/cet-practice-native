@@ -17,7 +17,7 @@ from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage
 from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
 from sync_help import SyncHelp, WEB_SYNC_URL
-from assistant import AssistantPanel
+from assistant import AssistantMiniPopup, AssistantPanel, ChatStore
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
                 label, menu_button, metric_strip, navigation_icon, opened_file, reader, resolved_fonts, scroll_body,
@@ -906,6 +906,7 @@ class Window(QMainWindow):
         self.content = Content(profile)
         self.api = StudyAPI(self.content)
         self.book = WordBook(profile)
+        self.chat_store = ChatStore(profile)
         self.settings = profile / "settings.json"
         self.first_run = not self.settings.is_file()
         self.prefs = read_json(self.settings, {})
@@ -1001,9 +1002,14 @@ class Window(QMainWindow):
                 lambda: coach_snapshot(self),
                 self.commit_agent_words,
                 lambda: EXAMS.get(self.exam, ""),
+                store=self.chat_store,
             )
             self.assistant_page.layout().addWidget(self.assistant)
         return self.assistant
+
+    def _sync_assistant_panel(self):
+        if self.assistant is not None:
+            self.assistant.reload_current_thread()
 
     def commit_agent_words(self, entries):
         added = self.book.merge(entries)
@@ -1022,40 +1028,39 @@ class Window(QMainWindow):
         thread_id=None,
         thread_title="",
     ):
+        if isinstance(parent, QDialog):
+            popup = getattr(parent, "_ai_popup", None)
+            if popup is None:
+                popup = AssistantMiniPopup(
+                    self.chat_store,
+                    parent,
+                    lambda: coach_snapshot(self),
+                    self.commit_agent_words,
+                    lambda: EXAMS.get(self.exam, ""),
+                    on_updated=self._sync_assistant_panel,
+                )
+                parent._ai_popup = popup
+            popup.prepare(
+                draft,
+                task,
+                read_records=read_records,
+                allow_write=allow_write,
+                thread_id=thread_id,
+                thread_title=thread_title,
+            )
+            popup.show_near_parent()
+            return popup
         panel = self.assistant_panel()
-        if not isinstance(parent, QDialog):
-            self.go("assistant")
-            panel.prepare(
-                draft,
-                task,
-                read_records=read_records,
-                allow_write=allow_write,
-                thread_id=thread_id,
-                thread_title=thread_title,
-            )
-            return
-        if panel.job is not None:
-            QMessageBox.information(parent, "AI 学习助手", "已有一条回复正在生成，稍后可再打开这道题提问。")
-            return
-        dialog = QDialog(parent)
-        dialog.setWindowTitle("AI 研习助教")
-        dialog.resize(920, 690)
-        dialog_layout = QVBoxLayout(dialog)
-        dialog_layout.setContentsMargins(0, 0, 0, 0)
-        dialog_layout.addWidget(panel)
-        try:
-            panel.prepare(
-                draft,
-                task,
-                read_records=read_records,
-                allow_write=allow_write,
-                thread_id=thread_id,
-                thread_title=thread_title,
-            )
-            dialog.exec()
-        finally:
-            self.assistant_page.layout().addWidget(panel)
-            dialog.deleteLater()
+        self.go("assistant")
+        panel.prepare(
+            draft,
+            task,
+            read_records=read_records,
+            allow_write=allow_write,
+            thread_id=thread_id,
+            thread_title=thread_title,
+        )
+        return panel
 
     def show_lan(self):
         LanDialog(self).exec()
@@ -1306,6 +1311,7 @@ class Window(QMainWindow):
         if self.esq_job:
             self.esq_job.stop.set()
         if self.assistant is not None:
+            self.assistant._shutting_down = True
             self.assistant.cancel_reply()
         self.api.close()
         event.accept()

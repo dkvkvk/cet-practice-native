@@ -1,10 +1,10 @@
-"""Local chat history and an explicit, OpenAI-compatible learning assistant."""
+"""Local chat history, shared storage, full panel, and compact non-modal mini popup."""
 import base64
 import ctypes
 from ctypes import wintypes
 import os
 import time
-from PySide6.QtCore import QObject, QThreadPool, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QPoint, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
                                QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu,
@@ -54,6 +54,83 @@ class ReplySignals(QObject):
     source = Signal(str)
     tool = Signal(object)
     words = Signal(object)
+
+
+class ChatStore:
+    """Shared local persistence for general chat and per-paper threads."""
+
+    def __init__(self, profile):
+        self.profile = profile
+        self.config = profile / "assistant-config.json"
+        self.history = profile / "assistant-chat.json"
+        self.threads_path = profile / "assistant-threads.json"
+
+    def load_threads(self):
+        raw = read_json(self.threads_path, {})
+        if not isinstance(raw, dict):
+            return {"order": [], "threads": {}}
+        raw_threads = raw.get("threads")
+        threads = dict(raw_threads) if isinstance(raw_threads, dict) else {}
+        order = [tid for tid in (raw.get("order") or []) if tid in threads]
+        for tid in threads:
+            if tid not in order:
+                order.append(tid)
+        return {"order": order, "threads": threads}
+
+    def save_threads(self, data):
+        write_json(self.threads_path, data)
+
+    def thread_messages(self, tid, cache=None):
+        if tid == GENERAL_THREAD:
+            return read_json(self.history, [])
+        data = cache if cache is not None else self.load_threads()
+        entry = data["threads"].get(tid) or {}
+        return list(entry.get("messages") or [])
+
+    def save_messages(self, tid, msgs, cache=None):
+        if tid == GENERAL_THREAD:
+            write_json(self.history, list(msgs))
+            return cache if cache is not None else self.load_threads()
+        data = cache if cache is not None else self.load_threads()
+        entry = data["threads"].setdefault(
+            tid,
+            {"title": tid, "paper_key": tid, "updated_at": time.time(), "messages": []},
+        )
+        entry["messages"] = list(msgs)
+        entry["updated_at"] = time.time()
+        order = [existing for existing in data["order"] if existing != tid]
+        data["order"] = [tid, *order]
+        self.save_threads(data)
+        return data
+
+    def ensure_thread(self, thread_id, title="", cache=None):
+        tid = (thread_id or "").strip()
+        if not tid or tid == GENERAL_THREAD:
+            return GENERAL_THREAD, (cache if cache is not None else self.load_threads())
+        data = cache if cache is not None else self.load_threads()
+        threads = data["threads"]
+        entry = threads.get(tid)
+        if entry is None:
+            threads[tid] = {
+                "title": title.strip() or tid,
+                "paper_key": tid,
+                "updated_at": time.time(),
+                "messages": [],
+            }
+            order = [existing for existing in data["order"] if existing != tid]
+            data["order"] = [tid, *order]
+            self.save_threads(data)
+        elif title.strip() and entry.get("title") != title.strip():
+            entry["title"] = title.strip()
+            self.save_threads(data)
+        return tid, data
+
+    def delete_thread(self, tid, cache=None):
+        data = cache if cache is not None else self.load_threads()
+        data["threads"].pop(tid, None)
+        data["order"] = [existing for existing in data["order"] if existing != tid]
+        self.save_threads(data)
+        return data
 
 
 class ModelSettings(QDialog):
@@ -158,19 +235,21 @@ class ModelSettings(QDialog):
         super().reject()
 
 
-class AssistantPanel(QWidget):
-    def __init__(self, profile, snapshot_provider=None, on_words_added=None, exam_provider=None):
-        super().__init__()
+class _ChatViewMixin:
+    """Shared streaming, persistence, context-retention, and rendering engine for AI chat views."""
+
+    def _init_chat_core(self, store, snapshot_provider=None, on_words_added=None, exam_provider=None):
+        self.store = store
+        self.config = store.config
+        self.history = store.history
+        self.threads_path = store.threads_path
+        self._threads = store.load_threads()
         self.snapshot_provider = snapshot_provider
         self.on_words_added = on_words_added
         self.exam_provider = exam_provider
         self.snapshot = None
-        self.config = profile / "assistant-config.json"
-        self.history = profile / "assistant-chat.json"
-        self.threads_path = profile / "assistant-threads.json"
-        self._threads = self._load_threads()
         self.current_thread = GENERAL_THREAD
-        self.messages = read_json(self.history, [])
+        self.messages = list(store.thread_messages(GENERAL_THREAD, self._threads))
         self.job = None
         self.last_reply = ""
         self._turns = []
@@ -178,11 +257,286 @@ class AssistantPanel(QWidget):
         self._live_text = None
         self._live_tools = []
         self._committed_words = []
-        self._last_template = ""
+        self._context_one_shot = False
+        self._shutting_down = False
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(60)
         self._render_timer.timeout.connect(self._flush_stream_render)
+
+    def task_key(self):
+        return self.task.currentData() or "general"
+
+    def _render_chat(self, scroll_bottom=False, keep_scroll=False):
+        colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
+        scrollbar = self.chat.verticalScrollBar()
+        old_val = scrollbar.value()
+        at_bottom = old_val >= scrollbar.maximum() - 4
+        if not self._turns and self._live_text is None:
+            self.chat.clear()
+            return
+        streaming = ("AI 学习助手", self._live_text, list(self._live_tools)) if self._live_text is not None else None
+        self.chat.setHtml(render_chat_document(self._turns, colors, streaming=streaming))
+        if scroll_bottom or (not keep_scroll and at_bottom):
+            scrollbar.setValue(scrollbar.maximum())
+        elif keep_scroll:
+            scrollbar.setValue(min(old_val, scrollbar.maximum()))
+
+    def _flush_stream_render(self):
+        if self._live_text is not None:
+            self._render_chat()
+
+    def _rebuild_turns(self):
+        self._live_text = None
+        self._live_tools = []
+        ephem = (self._ephemeral_turns.get(self.current_thread) or {}).get("turns") or []
+        self._turns = [
+            {
+                "role": item["role"],
+                "title": "我" if item["role"] == "user" else "AI 学习助手",
+                "content": item["content"],
+                "tools": item.get("tools") or [],
+            }
+            for item in self.messages
+        ] + list(ephem)
+        self._render_chat(scroll_bottom=True)
+        self.last_reply = next((item["content"] for item in reversed(self.messages) if item["role"] == "assistant"), "")
+
+    def add_turn(self, title, text="", user=False):
+        if user:
+            self._turns.append({"role": "user", "title": title, "content": text})
+            self._render_chat(scroll_bottom=True)
+            return None
+        if text:
+            self._turns.append({"role": "assistant", "title": title, "content": text})
+            self._render_chat(scroll_bottom=True)
+        else:
+            self._live_text = ""
+            self._live_tools = []
+            self._render_chat(scroll_bottom=True)
+        return None
+
+    def recolor(self):
+        self._render_chat(keep_scroll=True)
+
+    def copy_latest(self):
+        if self.last_reply:
+            QApplication.clipboard().setText(self.last_reply)
+            self.status.setText("已复制模型回复。")
+
+    def cancel_reply(self):
+        if self.job:
+            self.job.stop.set()
+            self.stop.setEnabled(False)
+            self.status.setText("正在停止生成…")
+
+    def configure(self):
+        if ModelSettings(self.config, self).exec():
+            self.refresh()
+
+    def _run_send(self, user_text, *, snapshot=None, allow_write=False, on_complete=None):
+        if self.job is not None:
+            return
+        if not 0 < len(user_text) <= 24000:
+            self.status.setText("请输入 1 至 24000 个字。")
+            return
+        settings = read_json(self.config, {})
+        if not settings.get("model"):
+            self.configure()
+            return
+        try:
+            key = protect(settings.get("protected_key", ""), decrypt=True)
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
+            return
+        target_thread = self.current_thread
+        self._threads = self.store.load_threads()
+        if target_thread == self.current_thread:
+            self.messages = list(self.store.thread_messages(target_thread, self._threads))
+        pending_ephem = self._ephemeral_turns.pop(target_thread, None)
+        if pending_ephem and pending_ephem.get("has_reply") and user_text != pending_ephem.get("user_text"):
+            self.messages = (self.messages + [pending_ephem["user_entry"], pending_ephem["assistant_entry"]])[-100:]
+            try:
+                self._threads = self.store.save_messages(target_thread, self.messages, self._threads)
+            except OSError:
+                pass
+        entry = {"role": "user", "content": user_text}
+        outbound = [*self.messages[-12:], entry] if self.context.isChecked() else [entry]
+        task = self.task_key()
+        exam_name = self.exam_provider() if self.exam_provider else ""
+        progress = ReplySignals()
+        self.refresh()
+        self.add_turn(f"我 · {TASKS[task][0]}", user_text, user=True)
+        self.add_turn("AI 学习助手")
+        self.sources.hide()
+        self._committed_words = []
+        self.status.setText("正在准备学习工具并连接模型…" if (snapshot or allow_write) else "正在等待模型回复…")
+        seen = []
+        job = self.job = Job(
+            lambda _, stop: ask_model(
+                settings["base"],
+                settings["model"],
+                key,
+                outbound,
+                stop,
+                task=task,
+                stream=settings.get("stream", True),
+                emit=progress.fragment.emit,
+                study_tools=snapshot,
+                report=progress.source.emit,
+                allow_write=allow_write,
+                on_tool=progress.tool.emit,
+                on_words=progress.words.emit,
+                exam_name=exam_name,
+            )
+        )
+        self.set_busy(True)
+
+        def show_source(names):
+            if not self._shutting_down and self.job is job and not job.stop.is_set():
+                self.sources.setText(f"本次使用 · {names}")
+                self.sources.show()
+
+        def handle_tool(event):
+            if self._shutting_down or self.job is not job or job.stop.is_set():
+                return
+            stage = event.get("stage")
+            tool_name = event.get("tool", "")
+            tool_label = event.get("label", tool_name)
+            detail = event.get("detail", "")
+            if stage == "call":
+                self._live_tools.append(
+                    {"tool": tool_name, "label": tool_label, "status": "running", "detail": detail}
+                )
+                self.status.setText(f"正在调用工具：{tool_label}…")
+                names = "、".join(dict.fromkeys(item["label"] for item in self._live_tools))
+                self.sources.setText(f"本次使用 · {names}")
+                self.sources.show()
+            elif stage == "result":
+                for item in reversed(self._live_tools):
+                    if item["tool"] == tool_name and item["status"] == "running":
+                        item["status"] = "done"
+                        break
+                self.status.setText("工具结果已返回，正在生成回复…")
+            self._render_chat()
+
+        def capture_words(entries):
+            if not self._shutting_down and self.job is job and not job.stop.is_set() and entries:
+                self._committed_words = list(entries)
+
+        def append(text):
+            if self._shutting_down or self.job is not job or job.stop.is_set():
+                return
+            seen.append(text)
+            self._live_text = "".join(seen)
+            if len(seen) == 1:
+                self._render_timer.stop()
+                self._flush_stream_render()
+            elif not self._render_timer.isActive():
+                self._render_timer.start()
+            self.status.setText("正在生成回复…")
+
+        def done(reply):
+            self._render_timer.stop()
+            if self._shutting_down:
+                self.job = None
+                return
+            added_count = 0
+            if self._committed_words and self.on_words_added:
+                try:
+                    added_count = int(self.on_words_added(self._committed_words) or 0)
+                except (OSError, RuntimeError, ValueError):
+                    added_count = 0
+            tools_saved = [
+                {"tool": t["tool"], "label": t["label"], "status": "done", "detail": t["detail"]}
+                for t in self._live_tools
+            ]
+            assistant_entry = {"role": "assistant", "content": reply}
+            if tools_saved:
+                assistant_entry["tools"] = tools_saved
+            self._ephemeral_turns.pop(target_thread, None)
+            try:
+                self._threads = self.store.load_threads()
+                existing_msgs = list(self.store.thread_messages(target_thread, self._threads))
+                updated_msgs = (existing_msgs + [entry, assistant_entry])[-100:]
+                self._threads = self.store.save_messages(target_thread, updated_msgs, self._threads)
+                if target_thread == self.current_thread:
+                    self.messages = updated_msgs
+                if self._committed_words:
+                    self.status.setText(
+                        f"已收到回复 · 已加入 {added_count} 张新词卡"
+                        if added_count
+                        else "已收到回复 · 词卡已更新"
+                    )
+                else:
+                    self.status.setText("已收到回复")
+            except OSError:
+                self.status.setText("已收到回复，本机对话保存失败。")
+            if self._context_one_shot:
+                self._context_one_shot = False
+                if self.task_key() != "coach":
+                    self.context.setChecked(True)
+            self.prompt.clear()
+            if on_complete:
+                on_complete()
+            self.refresh()
+            self._after_chat_update()
+            self.set_busy(False)
+
+        def failed(message):
+            self._render_timer.stop()
+            if self._shutting_down:
+                self.job = None
+                return
+            shown = "".join(seen).strip()
+            tools_saved = [
+                {"tool": t["tool"], "label": t["label"], "status": "done" if t["status"] == "done" else "running", "detail": t["detail"]}
+                for t in self._live_tools
+            ]
+            user_turn = {"role": "user", "title": f"我 · {TASKS[task][0]}", "content": user_text}
+            if shown:
+                self.last_reply = shown
+                note = "〔已停止生成，可继续追问或修改原问题重发。〕" if job.stop.is_set() else f"〔回复中断：{message}〕"
+                full = f"{shown}\n\n{note}"
+                asst_turn = {"role": "assistant", "title": "AI 学习助手", "content": full, "tools": tools_saved}
+                assistant_entry = {"role": "assistant", "content": full}
+                if tools_saved:
+                    assistant_entry["tools"] = tools_saved
+                self._ephemeral_turns[target_thread] = {
+                    "has_reply": True,
+                    "user_text": user_text,
+                    "user_entry": entry,
+                    "assistant_entry": assistant_entry,
+                    "turns": [user_turn, asst_turn],
+                }
+            else:
+                reason = "已停止生成" if job.stop.is_set() else message
+                asst_turn = {"role": "assistant", "title": "AI 学习助手", "content": f"〔未能完成回复：{reason}〕", "tools": tools_saved}
+                self._ephemeral_turns[target_thread] = {
+                    "has_reply": False,
+                    "user_text": user_text,
+                    "turns": [user_turn, asst_turn],
+                }
+            self.refresh()
+            self.status.setText(("已停止生成。" if job.stop.is_set() else message) + " 原问题保留在输入框，可再次发送。")
+            self.set_busy(False)
+
+        progress.fragment.connect(append, Qt.ConnectionType.QueuedConnection)
+        progress.source.connect(show_source, Qt.ConnectionType.QueuedConnection)
+        progress.tool.connect(handle_tool, Qt.ConnectionType.QueuedConnection)
+        progress.words.connect(capture_words, Qt.ConnectionType.QueuedConnection)
+        job.signals.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
+        job.signals.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def _after_chat_update(self):
+        pass
+
+
+class AssistantPanel(_ChatViewMixin, QWidget):
+    def __init__(self, profile, snapshot_provider=None, on_words_added=None, exam_provider=None, store=None):
+        super().__init__()
+        self._init_chat_core(store or ChatStore(profile), snapshot_provider, on_words_added, exam_provider)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 22, 28, 18)
         layout.setSpacing(10)
@@ -222,6 +576,7 @@ class AssistantPanel(QWidget):
         self.copy_reply = button("复制回复", self.copy_latest, "Quiet")
         self.context = QCheckBox("带上近期对话")
         self.context.setChecked(True)
+        self.context.clicked.connect(lambda _: setattr(self, "_context_one_shot", False))
         self.use_records = QCheckBox("读取学习数据")
         self.preview_records = button("预览汇总", self.show_snapshot, "Quiet")
         self.allow_write = QCheckBox("允许添加词卡")
@@ -281,69 +636,22 @@ class AssistantPanel(QWidget):
         shortcut = QShortcut(QKeySequence("Ctrl+Return"), self)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut.activated.connect(self.send)
+        self._last_template = ""
         self.update_coach_controls()
         self._sync_thread_controls()
         self.refresh()
         self.set_busy(False)
 
-    def _load_threads(self):
-        raw = read_json(self.threads_path, {})
-        if not isinstance(raw, dict):
-            return {"order": [], "threads": {}}
-        raw_threads = raw.get("threads")
-        threads = dict(raw_threads) if isinstance(raw_threads, dict) else {}
-        order = [tid for tid in (raw.get("order") or []) if tid in threads]
-        for tid in threads:
-            if tid not in order:
-                order.append(tid)
-        return {"order": order, "threads": threads}
+    def _after_chat_update(self):
+        self._sync_thread_controls()
 
-    def _save_threads(self):
-        write_json(self.threads_path, self._threads)
-
-    def _thread_messages(self, tid):
-        if tid == GENERAL_THREAD:
-            return read_json(self.history, [])
-        entry = self._threads["threads"].get(tid) or {}
-        return list(entry.get("messages") or [])
-
-    def _save_messages_for_thread(self, tid, msgs):
-        if tid == GENERAL_THREAD:
-            write_json(self.history, list(msgs))
+    def reload_current_thread(self):
+        if self.job is not None:
             return
-        entry = self._threads["threads"].setdefault(
-            tid,
-            {"title": tid, "paper_key": tid, "updated_at": time.time(), "messages": []},
-        )
-        entry["messages"] = list(msgs)
-        entry["updated_at"] = time.time()
-        order = [existing for existing in self._threads["order"] if existing != tid]
-        self._threads["order"] = [tid, *order]
-        self._save_threads()
-
-    def _save_active_messages(self):
-        self._save_messages_for_thread(self.current_thread, self.messages)
-
-    def ensure_thread(self, thread_id, title=""):
-        tid = (thread_id or "").strip()
-        if not tid or tid == GENERAL_THREAD:
-            return GENERAL_THREAD
-        threads = self._threads["threads"]
-        entry = threads.get(tid)
-        if entry is None:
-            threads[tid] = {
-                "title": title.strip() or tid,
-                "paper_key": tid,
-                "updated_at": time.time(),
-                "messages": [],
-            }
-            order = [existing for existing in self._threads["order"] if existing != tid]
-            self._threads["order"] = [tid, *order]
-            self._save_threads()
-        elif title.strip() and entry.get("title") != title.strip():
-            entry["title"] = title.strip()
-            self._save_threads()
-        return tid
+        self._threads = self.store.load_threads()
+        self.messages = list(self.store.thread_messages(self.current_thread, self._threads))
+        self.refresh()
+        self._sync_thread_controls()
 
     def _sync_thread_controls(self):
         is_general = self.current_thread == GENERAL_THREAD
@@ -351,7 +659,7 @@ class AssistantPanel(QWidget):
         self.general_btn.style().unpolish(self.general_btn)
         self.general_btn.style().polish(self.general_btn)
 
-        general_count = len(self.messages) if is_general else len(read_json(self.history, []))
+        general_count = len(self.messages) if is_general else len(self.store.thread_messages(GENERAL_THREAD, self._threads))
         self.thread_selector.blockSignals(True)
         self.thread_selector.clear()
         self.thread_selector.addItem(f"{GENERAL_TITLE}（{general_count}）", GENERAL_THREAD)
@@ -380,7 +688,7 @@ class AssistantPanel(QWidget):
             if tid == self.current_thread:
                 self.thread_list.setCurrentItem(item)
 
-        gen_msgs = self.messages if self.current_thread == GENERAL_THREAD else read_json(self.history, [])
+        gen_msgs = self.messages if self.current_thread == GENERAL_THREAD else self.store.thread_messages(GENERAL_THREAD, self._threads)
         gen_blob = f"{GENERAL_TITLE} " + " ".join(m.get("content", "") for m in gen_msgs[-6:])
         if not query or query in gen_blob.casefold():
             add_row(GENERAL_THREAD, f"★ {GENERAL_TITLE}（{len(gen_msgs)}）", "随时询问 · 独立总对话")
@@ -415,9 +723,10 @@ class AssistantPanel(QWidget):
                 self.thread_selector.setCurrentIndex(idx)
                 self.thread_selector.blockSignals(False)
             return False
-        tid = self.ensure_thread(thread_id, title)
+        self._threads = self.store.load_threads()
+        tid, self._threads = self.store.ensure_thread(thread_id, title, self._threads)
         self.current_thread = tid
-        self.messages = self._thread_messages(tid)
+        self.messages = list(self.store.thread_messages(tid, self._threads))
         self.sources.hide()
         self.refresh()
         self._sync_thread_controls()
@@ -439,14 +748,12 @@ class AssistantPanel(QWidget):
         title = entry.get("title") or self.current_thread
         if not choose(self, f"删除「{title}」的对话记录？（总对话不会受影响）"):
             return
-        self._threads["threads"].pop(self.current_thread, None)
-        self._threads["order"] = [tid for tid in self._threads["order"] if tid != self.current_thread]
-        self._ephemeral_turns.pop(self.current_thread, None)
         try:
-            self._save_threads()
+            self._threads = self.store.delete_thread(self.current_thread, self._threads)
         except OSError:
             self.status.setText("删除对话记录失败。")
             return
+        self._ephemeral_turns.pop(self.current_thread, None)
         self.select_thread(GENERAL_THREAD)
         self.status.setText("已删除该试卷对话并切回总对话。")
 
@@ -522,6 +829,7 @@ class AssistantPanel(QWidget):
         if idx >= 0:
             self.task.setCurrentIndex(idx)
         self.context.setChecked(False)
+        self._context_one_shot = True
         can_read = self.snapshot_provider is not None
         can_write = self.on_words_added is not None or can_read
         self.use_records.setChecked(bool(read_records and can_read))
@@ -561,6 +869,7 @@ class AssistantPanel(QWidget):
         if idx >= 0:
             self.task.setCurrentIndex(idx)
         self.context.setChecked(False)
+        self._context_one_shot = True
         can_read = self.snapshot_provider is not None
         can_write = self.on_words_added is not None or can_read
         self.use_records.setChecked(bool(read_records and can_read))
@@ -577,28 +886,6 @@ class AssistantPanel(QWidget):
                 flags.append("允许添加词卡")
             self.status.setText(f"已带入题目内容并勾选{'与'.join(flags)}，确认后点击发送。")
 
-    def task_key(self):
-        return self.task.currentData() or "general"
-
-    def _render_chat(self, scroll_bottom=False, keep_scroll=False):
-        colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
-        scrollbar = self.chat.verticalScrollBar()
-        old_val = scrollbar.value()
-        at_bottom = old_val >= scrollbar.maximum() - 4
-        if not self._turns and self._live_text is None:
-            self.chat.clear()
-            return
-        streaming = ("AI 学习助手", self._live_text, list(self._live_tools)) if self._live_text is not None else None
-        self.chat.setHtml(render_chat_document(self._turns, colors, streaming=streaming))
-        if scroll_bottom or (not keep_scroll and at_bottom):
-            scrollbar.setValue(scrollbar.maximum())
-        elif keep_scroll:
-            scrollbar.setValue(min(old_val, scrollbar.maximum()))
-
-    def _flush_stream_render(self):
-        if self._live_text is not None:
-            self._render_chat()
-
     def refresh(self):
         settings = read_json(self.config, {})
         model = settings.get("model")
@@ -606,37 +893,7 @@ class AssistantPanel(QWidget):
         self.model.setText(self.model.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 187))
         self.model.setToolTip(model or "")
         self.chat.setPlaceholderText("输入一个问题开始学习。" if model else "先配置模型，再发送你的问题。")
-        self._live_text = None
-        self._live_tools = []
-        ephem = (self._ephemeral_turns.get(self.current_thread) or {}).get("turns") or []
-        self._turns = [
-            {
-                "role": item["role"],
-                "title": "我" if item["role"] == "user" else "AI 学习助手",
-                "content": item["content"],
-                "tools": item.get("tools") or [],
-            }
-            for item in self.messages
-        ] + list(ephem)
-        self._render_chat(scroll_bottom=True)
-        self.last_reply = next((item["content"] for item in reversed(self.messages) if item["role"] == "assistant"), "")
-
-    def add_turn(self, title, text="", user=False):
-        if user:
-            self._turns.append({"role": "user", "title": title, "content": text})
-            self._render_chat(scroll_bottom=True)
-            return None
-        if text:
-            self._turns.append({"role": "assistant", "title": title, "content": text})
-            self._render_chat(scroll_bottom=True)
-        else:
-            self._live_text = ""
-            self._live_tools = []
-            self._render_chat(scroll_bottom=True)
-        return None
-
-    def recolor(self):
-        self._render_chat(keep_scroll=True)
+        self._rebuild_turns()
 
     def update_coach_controls(self):
         if self.task_key() == "coach":
@@ -682,10 +939,6 @@ class AssistantPanel(QWidget):
         layout.addLayout(toolbar(None, button("关闭", data.accept)))
         data.exec()
 
-    def configure(self):
-        if ModelSettings(self.config, self).exec():
-            self.refresh()
-
     def clear(self):
         has_ephem = bool(self._ephemeral_turns.get(self.current_thread))
         if (self.messages or has_ephem) and choose(self, "清空当前对话的本机记录？"):
@@ -693,7 +946,7 @@ class AssistantPanel(QWidget):
             prev_ephem = self._ephemeral_turns.pop(self.current_thread, None)
             self.messages.clear()
             try:
-                self._save_active_messages()
+                self._threads = self.store.save_messages(self.current_thread, self.messages, self._threads)
             except OSError:
                 self.messages = previous
                 if prev_ephem is not None:
@@ -705,199 +958,11 @@ class AssistantPanel(QWidget):
             self._sync_thread_controls()
             self.set_busy(False)
 
-    def copy_latest(self):
-        if self.last_reply:
-            QApplication.clipboard().setText(self.last_reply)
-            self.status.setText("已复制模型回复。")
-
-    def cancel_reply(self):
-        if self.job:
-            self.job.stop.set()
-            self.stop.setEnabled(False)
-            self.status.setText("正在停止生成…")
-
     def send(self):
-        if self.job is not None:
-            return
         user_text = self.prompt.toPlainText().strip()
-        if not 0 < len(user_text) <= 24000:
-            self.status.setText("请输入 1 至 24000 个字。")
-            return
-        settings = read_json(self.config, {})
-        if not settings.get("model"):
-            self.configure()
-            return
-        try:
-            key = protect(settings.get("protected_key", ""), decrypt=True)
-        except (OSError, ValueError) as error:
-            self.status.setText(str(error))
-            return
-        target_thread = self.current_thread
-        pending_ephem = self._ephemeral_turns.pop(target_thread, None)
-        if pending_ephem and pending_ephem.get("has_reply") and user_text != pending_ephem.get("user_text"):
-            self.messages = (self.messages + [pending_ephem["user_entry"], pending_ephem["assistant_entry"]])[-100:]
-            try:
-                self._save_messages_for_thread(target_thread, self.messages)
-            except OSError:
-                pass
-        entry = {"role": "user", "content": user_text}
-        outbound = [*self.messages[-12:], entry] if self.context.isChecked() else [entry]
-        task = self.task_key()
         snapshot = self.snapshot if self.use_records.isChecked() else None
         allow_write = self.allow_write.isChecked()
-        exam_name = self.exam_provider() if self.exam_provider else ""
-        progress = ReplySignals()
-        self.refresh()
-        self.add_turn(f"我 · {TASKS[task][0]}", user_text, user=True)
-        self.add_turn("AI 学习助手")
-        self.sources.hide()
-        self._committed_words = []
-        self.status.setText("正在准备学习工具并连接模型…" if (snapshot or allow_write) else "正在等待模型回复…")
-        seen = []
-        job = self.job = Job(
-            lambda _, stop: ask_model(
-                settings["base"],
-                settings["model"],
-                key,
-                outbound,
-                stop,
-                task=task,
-                stream=settings.get("stream", True),
-                emit=progress.fragment.emit,
-                study_tools=snapshot,
-                report=progress.source.emit,
-                allow_write=allow_write,
-                on_tool=progress.tool.emit,
-                on_words=progress.words.emit,
-                exam_name=exam_name,
-            )
-        )
-        self.set_busy(True)
-
-        def show_source(names):
-            if self.job is job and not job.stop.is_set():
-                self.sources.setText(f"本次使用 · {names}")
-                self.sources.show()
-
-        def handle_tool(event):
-            if self.job is not job or job.stop.is_set():
-                return
-            stage = event.get("stage")
-            tool_name = event.get("tool", "")
-            tool_label = event.get("label", tool_name)
-            detail = event.get("detail", "")
-            if stage == "call":
-                self._live_tools.append(
-                    {"tool": tool_name, "label": tool_label, "status": "running", "detail": detail}
-                )
-                self.status.setText(f"正在调用工具：{tool_label}…")
-                names = "、".join(dict.fromkeys(item["label"] for item in self._live_tools))
-                self.sources.setText(f"本次使用 · {names}")
-                self.sources.show()
-            elif stage == "result":
-                for item in reversed(self._live_tools):
-                    if item["tool"] == tool_name and item["status"] == "running":
-                        item["status"] = "done"
-                        break
-                self.status.setText("工具结果已返回，正在生成回复…")
-            self._render_chat()
-
-        def capture_words(entries):
-            if self.job is job and not job.stop.is_set() and entries:
-                self._committed_words = list(entries)
-
-        def append(text):
-            if self.job is not job or job.stop.is_set():
-                return
-            seen.append(text)
-            self._live_text = "".join(seen)
-            if len(seen) == 1:
-                self._render_timer.stop()
-                self._flush_stream_render()
-            elif not self._render_timer.isActive():
-                self._render_timer.start()
-            self.status.setText("正在生成回复…")
-
-        def done(reply):
-            self._render_timer.stop()
-            added_count = 0
-            if self._committed_words and self.on_words_added:
-                try:
-                    added_count = int(self.on_words_added(self._committed_words) or 0)
-                except (OSError, RuntimeError, ValueError):
-                    added_count = 0
-            tools_saved = [
-                {"tool": t["tool"], "label": t["label"], "status": "done", "detail": t["detail"]}
-                for t in self._live_tools
-            ]
-            assistant_entry = {"role": "assistant", "content": reply}
-            if tools_saved:
-                assistant_entry["tools"] = tools_saved
-            self._ephemeral_turns.pop(target_thread, None)
-            try:
-                if target_thread == self.current_thread:
-                    self.messages = (self.messages + [entry, assistant_entry])[-100:]
-                    self._save_messages_for_thread(target_thread, self.messages)
-                else:
-                    saved_msgs = (self._thread_messages(target_thread) + [entry, assistant_entry])[-100:]
-                    self._save_messages_for_thread(target_thread, saved_msgs)
-                if self._committed_words:
-                    self.status.setText(
-                        f"已收到回复 · 已加入 {added_count} 张新词卡"
-                        if added_count
-                        else "已收到回复 · 词卡已更新"
-                    )
-                else:
-                    self.status.setText("已收到回复")
-            except OSError:
-                self.status.setText("已收到回复，本机对话保存失败。")
-            self.prompt.clear()
-            self.refresh()
-            self._sync_thread_controls()
-            self.set_busy(False)
-
-        def failed(message):
-            self._render_timer.stop()
-            shown = "".join(seen).strip()
-            tools_saved = [
-                {"tool": t["tool"], "label": t["label"], "status": "done" if t["status"] == "done" else "running", "detail": t["detail"]}
-                for t in self._live_tools
-            ]
-            user_turn = {"role": "user", "title": f"我 · {TASKS[task][0]}", "content": user_text}
-            if shown:
-                self.last_reply = shown
-                note = "〔已停止生成，可继续追问或修改原问题重发。〕" if job.stop.is_set() else f"〔回复中断：{message}〕"
-                full = f"{shown}\n\n{note}"
-                asst_turn = {"role": "assistant", "title": "AI 学习助手", "content": full, "tools": tools_saved}
-                assistant_entry = {"role": "assistant", "content": full}
-                if tools_saved:
-                    assistant_entry["tools"] = tools_saved
-                self._ephemeral_turns[target_thread] = {
-                    "has_reply": True,
-                    "user_text": user_text,
-                    "user_entry": entry,
-                    "assistant_entry": assistant_entry,
-                    "turns": [user_turn, asst_turn],
-                }
-            else:
-                reason = "已停止生成" if job.stop.is_set() else message
-                asst_turn = {"role": "assistant", "title": "AI 学习助手", "content": f"〔未能完成回复：{reason}〕", "tools": tools_saved}
-                self._ephemeral_turns[target_thread] = {
-                    "has_reply": False,
-                    "user_text": user_text,
-                    "turns": [user_turn, asst_turn],
-                }
-            self.refresh()
-            self.status.setText(("已停止生成。" if job.stop.is_set() else message) + " 原问题保留在输入框，可再次发送。")
-            self.set_busy(False)
-
-        progress.fragment.connect(append, Qt.ConnectionType.QueuedConnection)
-        progress.source.connect(show_source, Qt.ConnectionType.QueuedConnection)
-        progress.tool.connect(handle_tool, Qt.ConnectionType.QueuedConnection)
-        progress.words.connect(capture_words, Qt.ConnectionType.QueuedConnection)
-        job.signals.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
-        job.signals.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
-        QThreadPool.globalInstance().start(job)
+        self._run_send(user_text, snapshot=snapshot, allow_write=allow_write)
 
     def set_busy(self, busy):
         for control in (
@@ -924,3 +989,294 @@ class AssistantPanel(QWidget):
         self.prompt.setReadOnly(busy)
         if not busy:
             self.job = None
+
+
+class AssistantMiniPopup(_ChatViewMixin, QDialog):
+    """Compact, non-modal floating assistant anchored beside the question without blocking content."""
+
+    def __init__(self, store, parent, snapshot_provider=None, on_words_added=None, exam_provider=None, on_updated=None):
+        super().__init__(parent)
+        self._init_chat_core(store, snapshot_provider, on_words_added, exam_provider)
+        self.on_updated = on_updated
+        self._attached_draft = ""
+        self._pending_read_records = False
+        self._pending_allow_write = False
+        self._collapsed = False
+        self._expanded_size = (400, 520)
+        self._placing = False
+        self._user_moved = False
+        self._shutting_down = False
+        self.setModal(False)
+        self.setWindowTitle("AI 伴学小窗")
+        self.setMinimumSize(330, 120)
+        self.resize(*self._expanded_size)
+        if parent is not None and hasattr(parent, "finished"):
+            parent.finished.connect(self.shutdown)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 11, 14, 11)
+        outer.setSpacing(8)
+
+        self.header_title = label("AI 伴学小窗", "RowTitle")
+        self.header_title.setWordWrap(False)
+        self.thread_badge = label("", "Muted")
+        self.thread_badge.setWordWrap(False)
+        self.settings_btn = button("配置模型", self.configure, "Quiet")
+        self.collapse_btn = button("收起", self.toggle_collapse, "Quiet")
+        head = toolbar(self.header_title, self.thread_badge, None, self.settings_btn, self.collapse_btn)
+        outer.addLayout(head)
+
+        self.body_widget, body = box("Flat", 0, 8)
+        outer.addWidget(self.body_widget, 1)
+
+        self.task = ChoiceBox()
+        self.task.setAccessibleName("小窗辅导方式")
+        for key, (name, _) in TASKS.items():
+            self.task.addItem(name, key)
+        self.task.setMinimumWidth(124)
+        self.context = QCheckBox("带上对话")
+        self.context.setChecked(True)
+        self.context.clicked.connect(lambda _: setattr(self, "_context_one_shot", False))
+        self.copy_reply = button("复制", self.copy_latest, "Quiet")
+        self.reset = button("清空", self.clear, "Quiet")
+        mode_row = toolbar(self.task, self.context, None, self.copy_reply, self.reset)
+        body.addLayout(mode_row)
+
+        self.chat = QTextEdit(readOnly=True)
+        self.chat.setAcceptRichText(True)
+        self.chat.setObjectName("ChatTranscript")
+        self.chat.setAccessibleName("伴学小窗对话")
+        self.chat.document().setDocumentMargin(12)
+        body.addWidget(self.chat, 1)
+
+        self.sources = label("", "Kicker")
+        self.sources.hide()
+        body.addWidget(self.sources)
+
+        self.attachment_bar, attach_layout = box("AudioShelf", 8, 2)
+        self.attachment_label = label("", "Muted")
+        attach_layout.addLayout(toolbar(
+            self.attachment_label, None,
+            button("查看", self.preview_attachment, "Quiet"),
+            button("清除", self.clear_attachment, "Quiet"),
+        ))
+        self.attachment_bar.hide()
+        body.addWidget(self.attachment_bar)
+
+        self.prompt = QPlainTextEdit()
+        self.prompt.setObjectName("ChatPrompt")
+        self.prompt.setMaximumHeight(74)
+        self.prompt.setMinimumHeight(48)
+        self.prompt.setAccessibleName("小窗提问输入")
+        self.prompt.setPlaceholderText("输入追问，或直接点发送…")
+        self.submit = button("发送", self.send, "Primary")
+        self.submit.setMinimumWidth(70)
+        self.submit.setToolTip("发送 · Ctrl+Enter")
+        self.stop = button("停止", self.cancel_reply)
+        composer, compose = box("ComposerCard", 8, 4)
+        row = toolbar(self.prompt, self.stop, self.submit)
+        row.setStretch(0, 1)
+        row.setAlignment(self.stop, Qt.AlignmentFlag.AlignBottom)
+        row.setAlignment(self.submit, Qt.AlignmentFlag.AlignBottom)
+        compose.addLayout(row)
+        body.addWidget(composer)
+
+        self.status = label("不遮挡原题，可随时切回页面滚动或作答。", "Muted")
+        body.addWidget(self.status)
+
+        shortcut = QShortcut(QKeySequence("Ctrl+Return"), self)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut.activated.connect(self.send)
+        self.refresh()
+        self.set_busy(False)
+
+    def _after_chat_update(self):
+        if self.on_updated:
+            self.on_updated()
+
+    def _is_structured_draft(self, text):
+        return ("【原文材料】" in text or "【题目信息】" in text) and len(text) > 280
+
+    def effective_prompt(self):
+        typed = self.prompt.toPlainText().strip()
+        if self._attached_draft:
+            return f"【补充提问】{typed}\n\n{self._attached_draft}" if typed else self._attached_draft
+        return typed
+
+    def prepare(self, draft, task, *, read_records=False, allow_write=False, thread_id=None, thread_title=""):
+        if self._collapsed:
+            self.toggle_collapse()
+        self._threads = self.store.load_threads()
+        tid, self._threads = self.store.ensure_thread(thread_id or GENERAL_THREAD, thread_title, self._threads)
+        self.current_thread = tid
+        self.messages = list(self.store.thread_messages(tid, self._threads))
+        short_title = thread_title.strip() or ("总对话" if tid == GENERAL_THREAD else tid)
+        self.thread_badge.setText(self.thread_badge.fontMetrics().elidedText(short_title, Qt.TextElideMode.ElideRight, 150))
+        self.thread_badge.setToolTip(short_title)
+
+        if self.job is not None:
+            self.status.setText("上一条回复仍在生成中，请稍候。")
+            self.refresh()
+            return
+
+        idx = self.task.findData(task)
+        if idx >= 0:
+            self.task.setCurrentIndex(idx)
+        self.context.setChecked(False)
+        self._context_one_shot = True
+        self._pending_read_records = bool(read_records and self.snapshot_provider)
+        self._pending_allow_write = bool(allow_write and (self.on_words_added or self.snapshot_provider))
+
+        if draft:
+            if self._is_structured_draft(draft):
+                self._attached_draft = draft.strip()
+                self.attachment_label.setText(f"已附本题与原文（共 {len(self._attached_draft)} 字）")
+                self.attachment_bar.show()
+                self.prompt.setPlaceholderText("直接点「发送」立即解答，或输入具体追问（如：为什么选B？）")
+            else:
+                self._attached_draft = ""
+                self.attachment_bar.hide()
+                self.prompt.setPlainText(draft)
+        notes = []
+        if self._pending_read_records:
+            notes.append("将读取本机错题与词卡汇总")
+        if self._pending_allow_write:
+            notes.append("可自动加入单词本")
+        if notes:
+            self.sources.setText("准备就绪 · " + "，".join(notes))
+            self.sources.show()
+        else:
+            self.sources.hide()
+        self.refresh()
+        self.set_busy(False)
+
+    def preview_attachment(self):
+        if not self._attached_draft:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("所附题目与原文内容")
+        dlg.resize(560, 420)
+        lay = QVBoxLayout(dlg)
+        view = reader()
+        view.setPlainText(self._attached_draft)
+        lay.addWidget(view, 1)
+        lay.addLayout(toolbar(None, button("关闭", dlg.accept)))
+        dlg.exec()
+
+    def clear_attachment(self):
+        self._attached_draft = ""
+        self.attachment_bar.hide()
+        self.prompt.setPlaceholderText("输入问题，Ctrl+Enter 发送…")
+
+    def toggle_collapse(self):
+        self._collapsed = not self._collapsed
+        if self._collapsed:
+            self._expanded_size = (self.width(), self.height())
+            self.body_widget.hide()
+            self.collapse_btn.setText("展开")
+            self.setMinimumHeight(48)
+            self.resize(min(self.width(), 340), 54)
+        else:
+            self.body_widget.show()
+            self.collapse_btn.setText("收起")
+            self.setMinimumHeight(340)
+            self.resize(*self._expanded_size)
+
+    def show_near_parent(self):
+        parent = self.parentWidget()
+        if parent is not None and not self._user_moved:
+            screen = parent.screen() or QApplication.primaryScreen()
+            avail = screen.availableGeometry()
+            geo = parent.frameGeometry()
+            w, h = self.width(), self.height()
+            if avail.right() - geo.right() >= w + 14:
+                x = geo.right() + 10
+                y = max(avail.top() + 12, min(geo.bottom() - h, avail.bottom() - h - 12))
+            elif geo.left() - avail.left() >= w + 14:
+                x = geo.left() - w - 10
+                y = max(avail.top() + 12, min(geo.bottom() - h, avail.bottom() - h - 12))
+            else:
+                x = max(avail.left() + 12, min(geo.right(), avail.right()) - w - 18)
+                y = max(avail.top() + 12, min(geo.bottom(), avail.bottom()) - h - 64)
+            self._placing = True
+            self.move(QPoint(x, y))
+            self._placing = False
+        self.show()
+        self.raise_()
+        self.prompt.setFocus()
+
+    def moveEvent(self, event):
+        if self.isVisible() and not self._placing:
+            self._user_moved = True
+        super().moveEvent(event)
+
+    def refresh(self):
+        settings = read_json(self.config, {})
+        model = settings.get("model")
+        self.settings_btn.setText("配置模型" if not model else "模型")
+        self.settings_btn.setToolTip(model or "尚未配置模型，点击填写")
+        self.chat.setPlaceholderText("不遮挡原题，提问结果会保留在当前试卷对话。" if model else "请先点右上角「配置模型」。")
+        self._rebuild_turns()
+
+    def clear(self):
+        has_ephem = bool(self._ephemeral_turns.get(self.current_thread))
+        if (self.messages or has_ephem) and choose(self, "清空当前试卷的 AI 对话记录？"):
+            self._ephemeral_turns.pop(self.current_thread, None)
+            self.messages.clear()
+            try:
+                self._threads = self.store.save_messages(self.current_thread, self.messages, self._threads)
+            except OSError:
+                self.status.setText("清空失败。")
+                return
+            self.sources.hide()
+            self.refresh()
+            self._after_chat_update()
+            self.set_busy(False)
+
+    def send(self):
+        if self.job is not None:
+            return
+        user_text = self.effective_prompt()
+        if not 0 < len(user_text) <= 24000:
+            self.status.setText("请输入 1 至 24000 个字。")
+            return
+        snapshot = None
+        if self._pending_read_records and self.snapshot_provider:
+            try:
+                snapshot = self.snapshot_provider()
+            except (OSError, RuntimeError, ValueError):
+                snapshot = None
+        allow_write = self._pending_allow_write
+
+        def cleared():
+            self._attached_draft = ""
+            self.attachment_bar.hide()
+            self.prompt.setPlaceholderText("继续追问，Ctrl+Enter 发送…")
+            self._pending_read_records = False
+            self._pending_allow_write = False
+
+        self._run_send(user_text, snapshot=snapshot, allow_write=allow_write, on_complete=cleared)
+
+    def set_busy(self, busy):
+        for control in (self.submit, self.settings_btn, self.task, self.context):
+            control.setEnabled(not busy)
+        self.reset.setEnabled((bool(self.messages) or bool(self._ephemeral_turns.get(self.current_thread))) and not busy)
+        self.stop.setVisible(busy)
+        self.stop.setEnabled(busy)
+        self.copy_reply.setEnabled(bool(self.last_reply) and not busy)
+        self.prompt.setReadOnly(busy)
+        if not busy:
+            self.job = None
+
+    def closeEvent(self, event):
+        if not self._shutting_down:
+            event.ignore()
+            self.hide()
+            return
+        super().closeEvent(event)
+
+    def shutdown(self, *_):
+        self._shutting_down = True
+        if self.job:
+            self.job.stop.set()
+        self.close()

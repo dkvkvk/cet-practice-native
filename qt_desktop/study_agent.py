@@ -8,7 +8,16 @@ from typing import Any, Callable
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 from pydantic_ai import Agent, RunContext, UsageLimits
-from pydantic_ai.exceptions import ModelHTTPError, UsageLimitExceeded
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    IncompleteToolCall,
+    ModelContextWindowExceededError,
+    ModelEmptyResponseError,
+    ModelHTTPError,
+    OutputTokenLimitExceeded,
+    UnexpectedModelBehavior,
+    UsageLimitExceeded,
+)
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -373,6 +382,14 @@ async def run_study_agent(
                     report(fallback_label)
                 return text
             raise response_error(status) from error
+        except OutputTokenLimitExceeded as error:
+            raise RuntimeError("模型输出达到长度上限，已保留已生成内容（若无内容可尝试换用非推理模型或缩短输入）。") from error
+        except ModelContextWindowExceededError as error:
+            raise RuntimeError("对话上下文超出模型长度限制，可取消勾选「带上近期对话」或新建对话后重试。") from error
+        except ContentFilterError as error:
+            raise RuntimeError("模型内容安全过滤中断了本次回复，请调整提问后重试。") from error
+        except (ModelEmptyResponseError, IncompleteToolCall, UnexpectedModelBehavior) as error:
+            raise RuntimeError("模型未返回有效文本内容，可点击「发送」重试或切换关闭流式。") from error
         except UsageLimitExceeded as error:
             raise RuntimeError("本轮工具调用次数已达上限，请缩小问题范围后重试。") from error
         except (APITimeoutError, httpx.TimeoutException) as error:

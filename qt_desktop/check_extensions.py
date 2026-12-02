@@ -146,7 +146,8 @@ class ModelServer(BaseHTTPRequestHandler):
         if prompt == "Please recheck." and not body.get("stream"):
             self.send_json("The request completed without streaming.")
             return
-        assert body.get("stream") is True and len(body["messages"]) == 2
+        expected_len = 2 if prompt == "Explain the sentence." else 4
+        assert body.get("stream") is True and len(body["messages"]) == expected_len
         assert "两到三条" in body["messages"][0]["content"]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -406,16 +407,16 @@ def verify_assistant(window, app, report):
         dialog.toggle_drawer()
         assert not dialog.thread_drawer.isVisible()
         window.go("review")
-        visited = []
-        def visit_context(dialog_window):
-            assert dialog.parentWidget() is dialog_window and dialog.task_key() == "options"
-            assert dialog.prompt.toPlainText() == "请解释这道题。"
-            visited.append(True)
-            return QDialog.DialogCode.Rejected
         owner = QDialog(window)
-        with patch.object(QDialog, "exec", visit_context):
-            window.show_assistant("请解释这道题。", owner, "options")
-        assert visited and window.current == "review" and dialog.parentWidget() is window.assistant_page
+        owner.resize(840, 620)
+        owner.show()
+        popup = window.show_assistant("请解释这道题。", owner, "options")
+        app.processEvents()
+        assert popup is not None and not popup.isModal() and popup.isVisible()
+        assert popup.task_key() == "options" and popup.effective_prompt() == "请解释这道题。"
+        assert window.current == "review" and dialog.parentWidget() is window.assistant_page
+        owner.accept()
+        app.processEvents()
         settings = ModelSettings(dialog.config, window)
         settings.show()
         settings.probe()
