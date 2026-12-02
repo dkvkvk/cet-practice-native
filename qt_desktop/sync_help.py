@@ -7,8 +7,8 @@ from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QScrollArea, QTabWid
 from ui import box, button, label, opened_file, toolbar
 
 TOKEN_URLS = {
-    "gist": "https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync",
-    "repo": "https://github.com/settings/tokens/new?scopes=repo&description=Verba%20Folio%20Sync",
+    "gist": "https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync%20(Gist)",
+    "repo": "https://github.com/settings/tokens/new?scopes=repo&description=Verba%20Folio%20Sync%20(Repo)",
 }
 TOKENS_MANAGE_URL = "https://github.com/settings/tokens"
 GITHUB_LOGIN_URL = "https://github.com/login"
@@ -225,11 +225,11 @@ class SyncHelp(QDialog):
         ))
 
         c2 = step_card(2, "创建访问令牌（Token）",
-                       "点下方按钮打开 GitHub 的创建页面（已自动勾选 gist 权限）。Note 随便填，Expiration 选择有效期，"
-                       "拉到页面底部点「Generate token」，复制以 ghp_ 开头的字符串。它只显示一次，请先粘贴到程序里。")
+                       "两个按钮权限不同：默认「私密 Gist」只点主按钮（仅勾选最小 gist 权限，页面靠下位置）；只有改用下方「私有仓库」方案时才点「创建仓库令牌」（会勾选读写全部仓库的 repo 权限）。"
+                       "Note 已预填、Expiration 选择有效期后，到底部点「Generate token」，复制以 ghp_ 开头的字符串（仅显示一次）。")
         c2.layout().addLayout(toolbar(
-            button("创建 Gist 令牌（推荐）↗", lambda: open_token_page("gist"), "Primary"),
-            button("创建仓库令牌（私有仓库方式）↗", lambda: open_token_page("repo")),
+            button("创建 Gist 令牌（推荐 · 仅 gist 权限）↗", lambda: open_token_page("gist"), "Primary"),
+            button("创建仓库令牌（私有仓库用 repo）↗", lambda: open_token_page("repo")),
             None,
         ))
 

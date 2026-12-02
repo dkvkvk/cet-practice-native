@@ -9,7 +9,8 @@
 
   function tokenCreateUrl(mode) {
     const scope = mode === "repo" ? "repo" : "gist";
-    return `https://github.com/settings/tokens/new?scopes=${scope}&description=Verba%20Folio%20Sync`;
+    const desc = mode === "repo" ? "Verba%20Folio%20Sync%20(Repo)" : "Verba%20Folio%20Sync%20(Gist)";
+    return `https://github.com/settings/tokens/new?scopes=${scope}&description=${desc}`;
   }
 
   function escapeHtml(str) {
@@ -316,10 +317,10 @@
             ${stepCard(
               2,
               "创建访问令牌（Token）",
-              "点击下方按钮会跳转到 GitHub 创建页面并自动勾选所需权限。填写任意 Note、选择有效期，到底部点「Generate token」，复制 ghp_ 开头的字符串（仅显示一次）。",
+              "两个按钮权限不同：默认「私密 Gist」只点蓝色按钮（仅勾选最小 gist 权限，建议向下滚一点即可看到 gist）；只有改用下方「私有仓库」方案时才点「创建仓库 Token」（勾选读写仓库的 repo 权限）。填写 Note、选好有效期后点底部「Generate token」，复制 ghp_ 开头的字符串（仅显示一次）。",
               `<div class="row" style="margin-top:8px;">
-                <a class="btn-primary" style="text-decoration:none;" href="${tokenCreateUrl("gist")}" target="_blank" rel="noopener">创建 Gist Token（推荐）↗</a>
-                <a class="btn-secondary" style="text-decoration:none;" href="${tokenCreateUrl("repo")}" target="_blank" rel="noopener">创建仓库 Token ↗</a>
+                <a class="btn-primary" style="text-decoration:none;" href="${tokenCreateUrl("gist")}" target="_blank" rel="noopener">创建 Gist Token（推荐 · 仅 gist 权限）↗</a>
+                <a class="btn-secondary" style="text-decoration:none;" href="${tokenCreateUrl("repo")}" target="_blank" rel="noopener">创建仓库 Token（私有仓库用 repo）↗</a>
                 <a class="guide-inline-link" href="${TOKENS_MANAGE_URL}" target="_blank" rel="noopener">管理已有 Token ↗</a>
               </div>`
             )}
