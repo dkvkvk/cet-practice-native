@@ -79,6 +79,7 @@ def verify_passages(window, app, report):
     for exam in ("cet4", "cet6", "kaoyan"):
         papers = api.request("papers", params={"exam": exam})["papers"][:6]
         for kind in ("reading", "cloze", "matching"):
+            print(f"Checking passage scope: {exam} {kind}", flush=True)
             request = {"paper_keys": [paper["paper_key"] for paper in papers], "kind": kind}
             result = api.request("sessions/passage", "POST", data=request)
             model = api.request(f"sessions/{result['session_id']}")
@@ -130,7 +131,7 @@ def verify_passages(window, app, report):
         if isinstance(message, QMessageBox):
             next(control for control in message.buttons() if control.text() == "去补答").click()
 
-    QTimer.singleShot(0, locate_missing)
+    QTimer.singleShot(50, locate_missing)
     dialog.submit()
     assert not dialog.reviewing and dialog.selected == dialog.unanswered()[0]
     assert dialog.grab().save(str(report / "passage-practice.png"))
@@ -239,8 +240,11 @@ def main():
         print("Testing complete passage draws, shuffled option grading, pause/resume and unanswered navigation.")
         verify_passages(window, app, report)
         backup = api.request("backup/export")
-        assert any(s["mode"] == "passage" and s["shuffle_choices"] == s["timer_paused"] == 1 for s in backup["sessions"])
+        saved = next(s for s in backup["sessions"] if s["mode"] == "passage" and s["shuffle_choices"] == s["timer_paused"] == 1)
         api.request("backup/import", "POST", params={"merge": "true"}, data={"data": backup})
+        api.request("backup/import", "POST", params={"merge": "false"}, data={"data": backup})
+        restored = api.request(f"sessions/{saved['id']}")["session"]
+        assert restored["session_key"] == saved["session_key"] and restored["shuffle_choices"] and restored["timer_paused"]
         assert window.content.audio_path(paper["audio_path"]).is_file()
         print("Verifying interrupted transfers, an unavailable primary release and offline ZIP reading.")
         verify_recovery(window.content, paper["audio_path"], Path(path))

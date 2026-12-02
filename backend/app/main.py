@@ -490,7 +490,9 @@ def practice_passage(body: PassageBody):
             f"JOIN papers p ON p.id=q.paper_id WHERE p.paper_key IN ({keys_sql}) AND q.section IN ({section_sql}) "
             "AND q.qtype IN ('mcq','blank','match') AND EXISTS ("
             "SELECT 1 FROM section_materials m WHERE m.paper_id=q.paper_id AND m.section=q.section "
-            "AND COALESCE(NULLIF(m.group_key,''),'main')=COALESCE(NULLIF(q.group_key,''),'main') "
+            "AND (COALESCE(NULLIF(m.group_key,''),'main')=COALESCE(NULLIF(q.group_key,''),'main') "
+            "OR NOT EXISTS (SELECT 1 FROM section_materials other WHERE other.paper_id=m.paper_id "
+            "AND other.section=m.section AND other.id<>m.id)) "
             "AND m.content_json NOT IN ('', '{}', 'null')) "
             "ORDER BY q.paper_id, q.section, q.group_key, q.q_index, q.uid", (*keys, *sections),
         )

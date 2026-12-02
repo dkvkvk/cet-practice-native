@@ -1,33 +1,53 @@
 # 英语研习室 · CET Practice
 
-## Windows 原生安装版
+面向 Windows x64 的原生英语备考软件。支持四级、六级和考研真题，包含听力专项、错题复盘和离线词卡。题库和听力按需下载，下载后可离线练习。
 
-在 [本仓库的 Releases](https://github.com/dkvkvk/cet-practice-native/releases/latest) 下载 Windows x64 安装程序。原生桌面版支持真题、听力专项、错题复习和离线词卡，题库与录音按需下载。详见 [桌面版使用说明](qt_desktop/README.md)。
+**[下载 Windows x64 安装版](https://github.com/dkvkvk/cet-practice-native/releases/latest)**
 
-## 原项目便携版
+## 安装与首次使用
 
-Windows / macOS 本地英语练习工具，支持四六级与考研英语。
+1. 在 Releases 的 **Assets** 中下载 `CET-Practice-Setup-…-win-x64.exe`，双击安装。程序自带运行组件，无需另外安装 Python 或登录 GitHub。[最新发布](https://github.com/dkvkvk/cet-practice-native/releases/latest)
+2. 从开始菜单打开「英语研习室」。背单词可以直接开始。要练真题，在「试卷库」点「下载题库」，首次约下载 23 MiB。
+3. 在右上角切换考试类别，可按年份、卷别和进度筛选。听力在第一次播放时按套下载并缓存。
 
-六级覆盖到最新2026年6月，共 76 套；
+| 考试 | 题库覆盖 |
+| --- | --- |
+| 大学英语四级 | 46 套，最新收录 2026 年 6 月 |
+| 大学英语六级 | 76 套，最新收录 2026 年 6 月 |
+| 考研英语 | 46 套，涵盖英语一、英语二和早年统考 |
 
-四级从2020年覆盖到最新2026年6月，共 46 套；
+## 练习与复盘
 
-考研划分为 英一/英二/早年统考，共 46 套；
+| 入口 | 用法 |
+| --- | --- |
+| 试卷库 | 选择整卷练习，或从当前筛选范围抽一篇完整的阅读、完形、选词填空或新题型材料。可保存进度、暂停计时、在作答前打乱普通四选一选项，并跳到第一道未答客观题。 |
+| 听力专项 | 整套练习，支持倍速、篇目跳转和离线播放。交卷后可结合原文、译文和解析复盘。 |
+| 复习空间 | 查看客观题判分、练习历史、错题、收藏和标记。可按错误次数排序，集中重做薄弱题。 |
+| 背单词 | 用离线词卡做间隔复习，自建或批量导入单词本。系统有可用的英语语音时可以朗读。 |
 
-在这里祝福大家都可以取到理想的成绩，之后还会持续更新和优化，如果对你有帮助，欢迎点个 star⭐~
-感谢 [Linux Do 社区](https://linux.do/)。
+题目支持文字标记、收藏和笔记。已有原卷 PDF 可在设置中指定目录，再从题内用系统阅读器打开。客观题结果用于练习复盘，考研部分整卷另有客观题参考分。[桌面版使用说明](qt_desktop/README.md)
 
-## 下载使用
+## 弱网与离线素材
 
-在 [Releases](https://github.com/o-Sakurajimamai-o/cet-practice/releases/latest) 选择系统及版本，无需安装 Python 或 Node.js：
+下载中断时，程序会在当次任务中续传。主素材源不可用时，自动尝试原作者的同版本发布包，文件通过 SHA-256 校验后才会进入缓存。两个线上来源都托管在 GitHub。[原作者备用源](https://github.com/o-Sakurajimamai-o/cet-practice/releases/tag/v1.5.0)
 
-- Windows 选择 `Windows-x64`；Mac M 系列选择 `macOS-arm64`，Intel 选择 `macOS-x86_64`（macOS 14 及以上）。
-- `WithAudio` 附带四六级听力音频；`NoAudio` 不含音频，保留听力题目、原文和解析。
-- Windows 解压后双击 `CET-Practice.exe`，使用 `Stop.bat` 退出。Mac 解压后将应用拖到「应用程序」，首次打开及退出方式见 [Mac 使用说明](docs/MACOS.md)。
+可以提前保存以下 ZIP。断网时打开「设置与备份 → 选择本地素材包」，直接选择 ZIP 并保留文件原位置。也可选择原作者同版本的 Windows `NoAudio` 或 `WithAudio` ZIP。
 
-包含四级 46 套、六级 76 套及考研英语 46 套，支持记录进度、错题、收藏、笔记、划词统计和阅读中英切换。考研整卷 PDF 从练习页链接下载。四六级原 PDF 可选下载 [v1.1.0 的 Optional-PDF 补充包](https://github.com/o-Sakurajimamai-o/cet-practice/releases/tag/v1.1.0)。
+| 离线文件 | 大小 | 内容 |
+| --- | --- | --- |
+| [题库 ZIP](https://github.com/dkvkvk/cet-practice-native/releases/download/cet-content-v1.5.0/cet-question-bank-v1.5.0.zip) | 约 28 MiB | 四六级和考研题库、题图 |
+| [听力 ZIP](https://github.com/dkvkvk/cet-practice-native/releases/download/cet-content-v1.5.0/cet-listening-v1.5.0.zip) | 约 743 MiB | 76 套听力录音，可选 |
 
-Windows 旧版请解压到新目录，再通过「备份与恢复」迁移记录。Mac 数据保存在 `~/Library/Application Support/CET-Practice/data`，替换应用前建议先备份。分享时请发送原始发布压缩包。
-源码运行与打包见 [构建说明](docs/BUILD.md)，第三方许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+## 数据与备份
 
+记录、词卡和缓存保存在 `%LOCALAPPDATA%\CETPracticeQt`，覆盖安装后可以继续使用。在「设置与备份」可导出学习记录和单词本，或导入兼容的旧版记录。
 
+## 开发与发布
+
+界面使用 PySide6 Widgets，题库和学习记录保存在 SQLite。GitHub Actions 在 Windows 上用 PyInstaller 打包，再用 Inno Setup 生成安装程序，并实装验证。安装包与 SHA-256 校验文件一起发布。[查看构建流程](.github/workflows/qt-desktop.yml) · [查看桌面版源码](qt_desktop/)
+
+## 来源与致谢
+
+- 题库与听力来自 CET Practice 原项目 v1.5.0。原项目也提供 Windows 和 macOS 便携版。真题及录音的原始权利归相应权利人。[原项目](https://github.com/o-Sakurajimamai-o/cet-practice) · [素材权利说明](LICENSE-NOTICE.md)
+- 随机篇目和练习选项参考了英语刷题机的公开功能说明。[英语刷题机 Android](https://github.com/wssfk12138/android-english-multiple-choice-practice-machine)
+- 依赖许可证与鸣谢随安装包提供。[第三方依赖说明](THIRD_PARTY_NOTICES.md)

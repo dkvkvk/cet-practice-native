@@ -12,8 +12,9 @@
 - 试卷内有原文、参考译文、解析与句子精讲。可标注、收藏、写笔记，也能手动纠正题干或参考答案。
 - 复习空间提供答题历史、按题型重做错题、收藏与标记导出。错题可按错误次数排序。学习记录与词卡可以一起备份，也支持旧版学习记录 JSON。
 
-篇目练习和复盘功能参考了 [英语刷题机 Android](https://github.com/wssfk12138/android-english-multiple-choice-practice-machine) 的公开功能说明。
 - 词卡可直接使用。支持添加和管理词汇、导入 TXT、TSV、CSV 和兼容 JSON、使用 Windows 已安装的英文语音朗读。
+
+篇目练习和复盘功能参考了英语刷题机的公开功能说明。[英语刷题机 Android](https://github.com/wssfk12138/android-english-multiple-choice-practice-machine)
 
 手动选择的原卷 PDF 可在系统 PDF 阅读器打开。考研题图按需从同一仓库下载。听力和真题来自原作者 v1.5.0，原始权利归相应权利人。
 
