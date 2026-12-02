@@ -25,9 +25,11 @@ from check_flows import until
 from desktop_main import Window, create_application
 from esq import ESQPackage
 from lan import FORMAT, Pairing, Share, current_snapshot, exchange, merge_snapshot
+from markdown_view import render_markdown_html
 from practice import Practice
 from runtime import read_json, write_json
 from tools_dialogs import LanDialog, UpdateDialog
+from ui import theme_colors
 from updater import API_URL, RELEASES, check_update, fetch_installer, release_update
 
 
@@ -347,6 +349,29 @@ def verify_assistant(window, app, report):
         assert coach.task_key() == "diagnosis" and coach.use_records.isChecked() and "待复盘错题" in coach.prompt.toPlainText()
         coach.prompt.clear()
         coach.use_records.setChecked(False)
+        ordered_html = render_markdown_html("1. 第一点\n\n2. 第二点\n\n3. 第三点", theme_colors(False))
+        assert all(marker in ordered_html for marker in ("1.", "2.", "3.")), ordered_html
+        window.show_assistant(
+            "这道题怎么定位？",
+            task="hint",
+            thread_id="2026-06-1",
+            thread_title="六级 · 2026 年 6 月 · 第 1 套",
+        )
+        assert dialog.current_thread == "2026-06-1" and dialog.threads_path.is_file()
+        assert "The sentence describes a time." not in dialog.chat.toPlainText()
+        dialog.toggle_drawer()
+        assert dialog.thread_drawer.isVisible()
+        dialog.thread_search.setText("2026-06")
+        assert any(
+            dialog.thread_list.item(i).data(Qt.ItemDataRole.UserRole) == "2026-06-1"
+            for i in range(dialog.thread_list.count())
+        )
+        dialog.prompt.clear()
+        dialog.general_btn.click()
+        assert dialog.current_thread == "general" and "The sentence describes a time." in dialog.chat.toPlainText()
+        dialog.thread_search.clear()
+        dialog.toggle_drawer()
+        assert not dialog.thread_drawer.isVisible()
         window.go("review")
         visited = []
         def visit_context(dialog_window):

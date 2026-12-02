@@ -26,6 +26,18 @@ def clock(seconds):
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
 
+EXAM_SHORT = {"cet4": "四级", "cet6": "六级", "kaoyan": "考研", "esq": "ESQ"}
+
+
+def paper_thread_info(row):
+    key = (row or {}).get("paper_key") or ""
+    if not key:
+        return None, ""
+    prefix = EXAM_SHORT.get(exam_of(row), "")
+    title = paper_title(row)
+    return key, f"{prefix} · {title}" if prefix else title
+
+
 def clear(layout):
     while layout.count():
         item = layout.takeAt(0)
@@ -255,7 +267,8 @@ class QuestionDetail(QDialog):
 
     def ask(self):
         if self.assistant:
-            self.assistant(self.content.toPlainText()[:20000], self, task="options")
+            tid, ttitle = paper_thread_info(self.item)
+            self.assistant(self.content.toPlainText()[:20000], self, task="options", thread_id=tid, thread_title=ttitle)
 
     def render(self):
         item = self.item
@@ -733,9 +746,23 @@ class Practice(QDialog):
         reference = f"\n参考答案 {choices.get(key, key)}" if key else ""
         return f"题目\n{self.stem.text()}\n{rendered}{response}{reference}\n\n材料\n{material_excerpt}"
 
+    def _paper_thread(self):
+        key = self.current.get("paper_key", self.paper["paper_key"])
+        source = (self.model.get("papers_by_key") or {}).get(key, self.paper)
+        return paper_thread_info({**source, "paper_key": key})
+
     def ask_assistant_mode(self, mode, *, read_records=False, allow_write=False):
         draft = self._question_context_draft(mode, allow_write=allow_write)
-        self.app.show_assistant(draft[:24000], self, task=mode, read_records=read_records, allow_write=allow_write)
+        tid, ttitle = self._paper_thread()
+        self.app.show_assistant(
+            draft[:24000],
+            self,
+            task=mode,
+            read_records=read_records,
+            allow_write=allow_write,
+            thread_id=tid,
+            thread_title=ttitle,
+        )
 
     def _populate_ai_menu(self):
         self.ask_menu.clear()
@@ -791,7 +818,8 @@ class Practice(QDialog):
             key = result.get("answer") if self.reviewing else None
             reference = f"\n参考答案 {choices.get(key, key)}" if key else ""
             draft = f"题目\n{self.stem.text()}\n{rendered}{response}{reference}\n\n材料\n{self.material.toPlainText()[:12000]}"
-        self.app.show_assistant(draft[:24000], self, task=mode)
+        tid, ttitle = self._paper_thread()
+        self.app.show_assistant(draft[:24000], self, task=mode, thread_id=tid, thread_title=ttitle)
 
     def open_dictation(self):
         if not self.audio.asset or (self.mock_clock and not self.reviewing):

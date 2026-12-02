@@ -3,16 +3,20 @@ import base64
 import ctypes
 from ctypes import wintypes
 import os
+import time
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout,
-                               QWidget)
+                               QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+                               QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget)
 
 from assistant_client import TASKS, ask_model, chat_endpoint
 from markdown_view import render_chat_document
 from runtime import read_json, write_json
 from ui import ChoiceBox, Job, box, button, choose, label, reader, theme_colors, toolbar
+
+GENERAL_THREAD = "general"
+GENERAL_TITLE = "总对话（随时询问）"
 
 
 class DataBlob(ctypes.Structure):
@@ -162,6 +166,9 @@ class AssistantPanel(QWidget):
         self.snapshot = None
         self.config = profile / "assistant-config.json"
         self.history = profile / "assistant-chat.json"
+        self.threads_path = profile / "assistant-threads.json"
+        self._threads = self._load_threads()
+        self.current_thread = GENERAL_THREAD
         self.messages = read_json(self.history, [])
         self.job = None
         self.last_reply = ""
@@ -178,7 +185,7 @@ class AssistantPanel(QWidget):
         layout.setContentsMargins(28, 22, 28, 18)
         layout.setSpacing(10)
         layout.addWidget(label("AI 学习助手", "Title"))
-        layout.addWidget(label("选择辅导方式，Agent 可按需查询你的学习数据或添加重点词卡。", "Muted"))
+        layout.addWidget(label("按试卷号自动归档对话，也可切到「总对话」随时提问；Agent 支持按需查询本机学习数据。", "Muted"))
         self.task = ChoiceBox()
         self.task.setAccessibleName("辅导方式")
         for key, (name, _) in TASKS.items():
@@ -190,10 +197,25 @@ class AssistantPanel(QWidget):
         self.quick_menu = self._build_quick_menu()
         self.quick_actions.setMenu(self.quick_menu)
         self.model = label("", "Muted")
+        self.model.setWordWrap(False)
         self.model.setAccessibleName("已选模型")
         self.settings = button("模型配置", self.configure)
         self.reset = button("清空对话", self.clear, "Quiet")
         layout.addLayout(toolbar(self.task, self.quick_actions, None, self.model, self.settings))
+
+        self.general_btn = button("总对话", lambda: self.select_thread(GENERAL_THREAD), "AccentSoft")
+        self.general_btn.setAccessibleName("总对话")
+        self.general_btn.setToolTip("切换到单独的总对话，随时自由提问")
+        self.thread_selector = ChoiceBox()
+        self.thread_selector.setAccessibleName("当前对话")
+        self.thread_selector.setMinimumWidth(220)
+        self.thread_selector.activated.connect(self._on_thread_combo)
+        self.drawer_toggle = button("按卷查询", self.toggle_drawer, "MiniAction")
+        self.drawer_toggle.setAccessibleName("按试卷查询对话")
+        self.drawer_toggle.setToolTip("展开或收起按试卷号分类的对话列表")
+        thread_bar = toolbar(self.general_btn, self.thread_selector, self.drawer_toggle)
+        thread_bar.setStretch(1, 1)
+        layout.addLayout(thread_bar)
 
         self.copy_reply = button("复制回复", self.copy_latest, "Quiet")
         self.context = QCheckBox("带上近期对话")
@@ -205,12 +227,32 @@ class AssistantPanel(QWidget):
         self.task.currentIndexChanged.connect(self.update_coach_controls)
         self.sources = label("", "Kicker")
         self.sources.hide()
+
+        self.thread_drawer, drawer_layout = box("Panel", 10, 8)
+        self.thread_drawer.setFixedWidth(236)
+        self.delete_thread_btn = button("删除", self.delete_current_thread, "Quiet")
+        drawer_layout.addLayout(toolbar(label("对话列表", "RowTitle"), None, self.delete_thread_btn))
+        self.thread_search = QLineEdit(placeholderText="搜索试卷号、年份或内容…")
+        self.thread_search.setAccessibleName("搜索试卷对话")
+        self.thread_search.textChanged.connect(lambda _: self._refresh_thread_list())
+        drawer_layout.addWidget(self.thread_search)
+        self.thread_list = QListWidget()
+        self.thread_list.setAccessibleName("按试卷分类的对话列表")
+        self.thread_list.itemClicked.connect(self._on_thread_item_clicked)
+        drawer_layout.addWidget(self.thread_list, 1)
+        self.thread_drawer.hide()
+
         self.chat = QTextEdit(readOnly=True)
         self.chat.setAcceptRichText(True)
         self.chat.setObjectName("ChatTranscript")
         self.chat.setAccessibleName("学习对话")
         self.chat.document().setDocumentMargin(16)
-        layout.addWidget(self.chat, 1)
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(10)
+        body_row.addWidget(self.thread_drawer)
+        body_row.addWidget(self.chat, 1)
+        layout.addLayout(body_row, 1)
         layout.addWidget(self.sources)
         self.records_area, records = box("Flat", 0, 0)
         records.addLayout(toolbar(self.use_records, self.preview_records, self.allow_write))
@@ -238,8 +280,169 @@ class AssistantPanel(QWidget):
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut.activated.connect(self.send)
         self.update_coach_controls()
+        self._sync_thread_controls()
         self.refresh()
         self.set_busy(False)
+
+    def _load_threads(self):
+        raw = read_json(self.threads_path, {})
+        if not isinstance(raw, dict):
+            return {"order": [], "threads": {}}
+        raw_threads = raw.get("threads")
+        threads = dict(raw_threads) if isinstance(raw_threads, dict) else {}
+        order = [tid for tid in (raw.get("order") or []) if tid in threads]
+        for tid in threads:
+            if tid not in order:
+                order.append(tid)
+        return {"order": order, "threads": threads}
+
+    def _save_threads(self):
+        write_json(self.threads_path, self._threads)
+
+    def _thread_messages(self, tid):
+        if tid == GENERAL_THREAD:
+            return read_json(self.history, [])
+        entry = self._threads["threads"].get(tid) or {}
+        return list(entry.get("messages") or [])
+
+    def _save_active_messages(self):
+        if self.current_thread == GENERAL_THREAD:
+            write_json(self.history, self.messages)
+            return
+        entry = self._threads["threads"].setdefault(
+            self.current_thread,
+            {"title": self.current_thread, "paper_key": self.current_thread, "updated_at": time.time(), "messages": []},
+        )
+        entry["messages"] = list(self.messages)
+        entry["updated_at"] = time.time()
+        order = [tid for tid in self._threads["order"] if tid != self.current_thread]
+        self._threads["order"] = [self.current_thread, *order]
+        self._save_threads()
+
+    def ensure_thread(self, thread_id, title=""):
+        tid = (thread_id or "").strip()
+        if not tid or tid == GENERAL_THREAD:
+            return GENERAL_THREAD
+        threads = self._threads["threads"]
+        entry = threads.get(tid)
+        if entry is None:
+            threads[tid] = {
+                "title": title.strip() or tid,
+                "paper_key": tid,
+                "updated_at": time.time(),
+                "messages": [],
+            }
+            order = [existing for existing in self._threads["order"] if existing != tid]
+            self._threads["order"] = [tid, *order]
+            self._save_threads()
+        elif title.strip() and entry.get("title") != title.strip():
+            entry["title"] = title.strip()
+            self._save_threads()
+        return tid
+
+    def _sync_thread_controls(self):
+        is_general = self.current_thread == GENERAL_THREAD
+        self.general_btn.setObjectName("AccentSoft" if is_general else "MiniAction")
+        self.general_btn.style().unpolish(self.general_btn)
+        self.general_btn.style().polish(self.general_btn)
+
+        general_count = len(self.messages) if is_general else len(read_json(self.history, []))
+        self.thread_selector.blockSignals(True)
+        self.thread_selector.clear()
+        self.thread_selector.addItem(f"{GENERAL_TITLE}（{general_count}）", GENERAL_THREAD)
+        for tid in self._threads["order"]:
+            entry = self._threads["threads"].get(tid) or {}
+            msgs = self.messages if tid == self.current_thread else (entry.get("messages") or [])
+            label_title = entry.get("title") or tid
+            self.thread_selector.addItem(f"{label_title}（{len(msgs)}）", tid)
+        idx = self.thread_selector.findData(self.current_thread)
+        self.thread_selector.setCurrentIndex(idx if idx >= 0 else 0)
+        self.thread_selector.blockSignals(False)
+        self.delete_thread_btn.setEnabled(not is_general and self.job is None)
+        self._refresh_thread_list()
+
+    def _refresh_thread_list(self):
+        query = self.thread_search.text().strip().casefold()
+        self.thread_list.blockSignals(True)
+        self.thread_list.clear()
+
+        def add_row(tid, caption, tooltip=""):
+            item = QListWidgetItem(caption)
+            item.setData(Qt.ItemDataRole.UserRole, tid)
+            if tooltip:
+                item.setToolTip(tooltip)
+            self.thread_list.addItem(item)
+            if tid == self.current_thread:
+                self.thread_list.setCurrentItem(item)
+
+        gen_msgs = self.messages if self.current_thread == GENERAL_THREAD else read_json(self.history, [])
+        gen_blob = f"{GENERAL_TITLE} " + " ".join(m.get("content", "") for m in gen_msgs[-6:])
+        if not query or query in gen_blob.casefold():
+            add_row(GENERAL_THREAD, f"★ {GENERAL_TITLE}（{len(gen_msgs)}）", "随时询问 · 独立总对话")
+
+        for tid in self._threads["order"]:
+            entry = self._threads["threads"].get(tid) or {}
+            title = entry.get("title") or tid
+            paper_key = entry.get("paper_key") or tid
+            msgs = self.messages if tid == self.current_thread else (entry.get("messages") or [])
+            blob = f"{title} {paper_key} " + " ".join(m.get("content", "") for m in msgs[-6:])
+            if query and query not in blob.casefold():
+                continue
+            add_row(tid, f"{title}（{len(msgs)}）", f"试卷号：{paper_key}")
+        self.thread_list.blockSignals(False)
+
+    def _on_thread_combo(self, index):
+        tid = self.thread_selector.itemData(index)
+        if tid:
+            self.select_thread(tid)
+
+    def _on_thread_item_clicked(self, item):
+        tid = item.data(Qt.ItemDataRole.UserRole)
+        if tid:
+            self.select_thread(tid)
+
+    def select_thread(self, thread_id, title=""):
+        if self.job is not None:
+            self.status.setText("当前回复还在生成，请先等待结束或停止后再切换对话。")
+            idx = self.thread_selector.findData(self.current_thread)
+            if idx >= 0:
+                self.thread_selector.blockSignals(True)
+                self.thread_selector.setCurrentIndex(idx)
+                self.thread_selector.blockSignals(False)
+            return False
+        tid = self.ensure_thread(thread_id, title)
+        self.current_thread = tid
+        self.messages = self._thread_messages(tid)
+        self.sources.hide()
+        self.refresh()
+        self._sync_thread_controls()
+        self.set_busy(False)
+        return True
+
+    def toggle_drawer(self):
+        opening = not self.thread_drawer.isVisible()
+        self.thread_drawer.setVisible(opening)
+        self.drawer_toggle.setText("收起列表" if opening else "按卷查询")
+        if opening:
+            self._refresh_thread_list()
+            self.thread_search.setFocus()
+
+    def delete_current_thread(self):
+        if self.current_thread == GENERAL_THREAD or self.job is not None:
+            return
+        entry = self._threads["threads"].get(self.current_thread) or {}
+        title = entry.get("title") or self.current_thread
+        if not choose(self, f"删除「{title}」的对话记录？（总对话不会受影响）"):
+            return
+        self._threads["threads"].pop(self.current_thread, None)
+        self._threads["order"] = [tid for tid in self._threads["order"] if tid != self.current_thread]
+        try:
+            self._save_threads()
+        except OSError:
+            self.status.setText("删除对话记录失败。")
+            return
+        self.select_thread(GENERAL_THREAD)
+        self.status.setText("已删除该试卷对话并切回总对话。")
 
     def _build_quick_menu(self):
         menu = QMenu(self.quick_actions)
@@ -338,12 +541,13 @@ class AssistantPanel(QWidget):
         extra = f"，已开启{'与'.join(flags)}" if flags else ""
         self.status.setText(f"已套用「{mode_name}」模板{extra}，确认或补充内容后点击发送。")
 
-    def prepare(self, draft, task, *, read_records=False, allow_write=False):
+    def prepare(self, draft, task, *, read_records=False, allow_write=False, thread_id=None, thread_title=""):
         if not draft:
             return
         if self.job is not None:
             self.status.setText("当前回复还在生成，结束后可重新打开题目或词卡发起提问。")
             return
+        self.select_thread(thread_id or GENERAL_THREAD, thread_title)
         previous = self.prompt.toPlainText().strip()
         if previous and previous != draft.strip() and not choose(self, "用这次的内容替换未发送的问题？", "AI 学习助手"):
             return
@@ -476,15 +680,18 @@ class AssistantPanel(QWidget):
             self.refresh()
 
     def clear(self):
-        if self.messages and choose(self, "清空本机保存的助手对话？"):
+        if self.messages and choose(self, "清空当前对话的本机记录？"):
+            previous = list(self.messages)
+            self.messages.clear()
             try:
-                write_json(self.history, [])
+                self._save_active_messages()
             except OSError:
+                self.messages = previous
                 self.status.setText("本机对话清空失败。")
                 return
-            self.messages.clear()
             self.sources.hide()
             self.refresh()
+            self._sync_thread_controls()
             self.set_busy(False)
 
     def copy_latest(self):
@@ -610,7 +817,7 @@ class AssistantPanel(QWidget):
                 assistant_entry["tools"] = tools_saved
             self.messages = (self.messages + [entry, assistant_entry])[-60:]
             try:
-                write_json(self.history, self.messages)
+                self._save_active_messages()
                 if self._committed_words:
                     self.status.setText(
                         f"已收到回复 · 已加入 {added_count} 张新词卡"
@@ -623,6 +830,7 @@ class AssistantPanel(QWidget):
                 self.status.setText("已收到回复，本机对话保存失败。")
             self.prompt.clear()
             self.refresh()
+            self._sync_thread_controls()
             self.set_busy(False)
 
         def failed(message):
@@ -646,8 +854,22 @@ class AssistantPanel(QWidget):
         QThreadPool.globalInstance().start(job)
 
     def set_busy(self, busy):
-        for control in (self.submit, self.settings, self.task, self.quick_actions, self.context, self.use_records, self.allow_write):
+        for control in (
+            self.submit,
+            self.settings,
+            self.task,
+            self.quick_actions,
+            self.general_btn,
+            self.thread_selector,
+            self.drawer_toggle,
+            self.thread_search,
+            self.thread_list,
+            self.context,
+            self.use_records,
+            self.allow_write,
+        ):
             control.setEnabled(not busy)
+        self.delete_thread_btn.setEnabled(self.current_thread != GENERAL_THREAD and not busy)
         self.reset.setEnabled(bool(self.messages) and not busy)
         self.preview_records.setEnabled(not busy and bool(self.snapshot))
         self.stop.setVisible(busy)

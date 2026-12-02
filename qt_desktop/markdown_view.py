@@ -7,7 +7,7 @@ _LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 _BOLD_ITALIC_RE = re.compile(r"\*\*\*([^\n*]+?)\*\*\*")
 _BOLD_RE = re.compile(r"\*\*([^\n*]+?)\*\*|__([^\n_]+?)__")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*]+?)\*(?!\*)")
-_ORDERED_RE = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+_ORDERED_RE = re.compile(r"^\s*(\d+)[.)]\s+(.*)$")
 _UNORDERED_RE = re.compile(r"^\s*[-*•]\s+(.*)$")
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
 _HR_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
@@ -185,19 +185,25 @@ def render_markdown_html(text: str, colors: dict) -> str:
             )
             continue
 
-        # Ordered list
+        # Ordered list (render explicit item numbers so blank lines never reset to 1. 1. 1.)
         if _ORDERED_RE.match(line):
-            items = []
+            rows: list[str] = []
             while i < n:
                 match = _ORDERED_RE.match(lines[i])
-                if not match:
+                if match:
+                    num, body = match.group(1), _format_inline(match.group(2), colors)
+                    rows.append(
+                        f"<tr><td width=\"24\" valign=\"top\" style=\"padding:2px 4px 2px 2px; "
+                        f"font-weight:700; color:{colors['accent']}; line-height:1.6;\">{num}.</td>"
+                        f"<td valign=\"top\" style=\"padding:2px 0; color:{colors['ink']}; line-height:1.6;\">{body}</td></tr>"
+                    )
+                    i += 1
+                elif not lines[i].strip() and i + 1 < n and _ORDERED_RE.match(lines[i + 1]):
+                    i += 1
+                else:
                     break
-                items.append(
-                    f"<li style=\"margin:2px 0; line-height:1.6;\">{_format_inline(match.group(1), colors)}</li>"
-                )
-                i += 1
             out.append(
-                f"<ol style=\"margin:4px 0 8px 0; padding-left:22px; color:{colors['ink']};\">{''.join(items)}</ol>"
+                f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"margin:3px 0 7px 0;\">{''.join(rows)}</table>"
             )
             continue
 
