@@ -67,11 +67,11 @@ class TodayPage(QWidget):
         plan_body.addLayout(toolbar(self.budget, self.plan_note, None, self.primary))
         body.addWidget(plan)
 
-        tasks, task_body = box("Card", 20, 12)
+        tasks, task_body = box("Card", 22, 14)
         task_body.addWidget(label("待复习任务", "Heading"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(10)
+        grid.setVerticalSpacing(12)
         grid.setColumnStretch(1, 1)
         self.descriptions = []
         self.actions = []
@@ -85,16 +85,16 @@ class TodayPage(QWidget):
             description = label("", "Muted")
             self.descriptions.append(description)
             control = button(action, callback)
-            control.setMinimumWidth(110)
+            control.setMinimumWidth(112)
             self.actions.append(control)
-            grid.addWidget(label(title, "Heading"), index * 2, 0)
+            grid.addWidget(label(title, "RowTitle"), index * 2, 0)
             grid.addWidget(description, index * 2, 1)
             grid.addWidget(control, index * 2, 2)
             if index < len(rows) - 1:
                 grid.addWidget(divider(), index * 2 + 1, 0, 1, 3)
         task_body.addLayout(grid)
         body.addWidget(tasks)
-        body.addLayout(toolbar(button("AI 安排计划", self.open_coach), None))
+        body.addLayout(toolbar(button("AI 安排计划", self.open_coach, "AccentSoft"), None))
         body.addStretch(1)
 
     def refresh(self):
@@ -182,7 +182,7 @@ class StudyReport(QWidget):
         self.training = button("练习薄弱题型", lambda: window.study_action(self.train), "Primary")
         self.detail = button("查看统计明细", self.toggle_details, "Quiet")
         body.addLayout(toolbar(self.detail, None, button("AI 制订计划", lambda: window.show_assistant(
-            "请按近 7 天的薄弱题型给我一份有明确练习量的复盘计划。", self, "coach")), self.training))
+            "请按近 7 天的薄弱题型给我一份有明确练习量的复盘计划。", self, "coach"), "AccentSoft"), self.training))
         layout.addWidget(summary)
         self.results = table(["题型", "正确率", "正确 / 可判分", "重复错题", "模考平均用时"])
         self.results.setMinimumHeight(246)

@@ -56,6 +56,8 @@ class LanDialog(BackgroundDialog):
         self.share = None
         self.incoming = None
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 22, 26, 22)
+        layout.setSpacing(12)
         layout.addWidget(label("局域网同步", "Title"))
         layout.addWidget(label("两台电脑连接同一网络。交换练习记录、错题、收藏、标记和词卡。涉及 ESQ 记录时，请先在两台电脑导入相同题库。", "Muted"))
         host_panel, host = box()
@@ -169,6 +171,8 @@ class UpdateDialog(BackgroundDialog):
         self.update = None
         self.path = None
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 22, 26, 22)
+        layout.setSpacing(12)
         layout.addWidget(label("软件更新", "Title"))
         layout.addWidget(label(f"当前版本 {VERSION}", "Muted"))
         layout.addWidget(label("从本项目的 GitHub Releases 检查正式版。下载安装包后，会校验大小和 SHA-256。", "Muted"))

@@ -9,7 +9,7 @@ from uuid import uuid4
 from PySide6.QtCore import QEvent, QSize, QThreadPool, QTimer, QUrl, Qt
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
     QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMessageBox, QRadioButton, QScrollArea, QSlider, QSplitter,
     QTextEdit, QVBoxLayout, QWidget)
 
@@ -17,7 +17,7 @@ from runtime import ASSETS, exam_of, paper_title, read_json, section_title
 from dictation import DictationDialog
 from mock_exam import MockClock, MockReport
 from ui import (ChoiceBox, Job, block_text, box, button, choose, label, material_for, material_text, progress_bar,
-                question_options, reader, toolbar)
+                question_options, reader, set_reading_document, theme_colors, toolbar)
 from vocabulary import selected_sentence
 
 
@@ -59,7 +59,7 @@ class Audio(QWidget):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(6)
         self.toggle = button("播放", self.play, "Primary")
-        self.time = label("00:00 / 00:00", "Muted")
+        self.time = label("00:00 / 00:00", "MonoLabel")
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 0)
         self.slider.setEnabled(False)
@@ -270,7 +270,7 @@ class QuestionDetail(QDialog):
             parts.append(material_text(material, item.get("section"), True))
             if material.get("analysis_text"):
                 parts.append(material["analysis_text"])
-        self.content.setPlainText("\n\n".join(str(p) for p in parts if p))
+        set_reading_document(self.content, "\n\n".join(str(p) for p in parts if p))
         self.favorite.setText("取消收藏" if item.get("favorite") else "收藏此题")
 
     def act(self, work):
@@ -313,7 +313,8 @@ class AnswerChoice(QFrame):
         super().__init__()
         self.setObjectName("AnswerChoice")
         row = QHBoxLayout(self)
-        row.setContentsMargins(9, 6, 9, 6)
+        row.setContentsMargins(14, 10, 14, 10)
+        row.setSpacing(10)
         self.radio = QRadioButton(f"{caption}.")
         self.radio.setObjectName("OptionLetter")
         self.radio.setAccessibleName(f"选项 {caption} {value}")
@@ -397,8 +398,8 @@ class Practice(QDialog):
         previous = self.session.get("audio_paper_key")
         if previous:
             self.audio.position_by_paper[previous] = int(1000 * (self.session.get("audio_pos") or 0))
-        self.audio_shelf, audio_body = box("AudioShelf", 12, 5)
-        self.dictation = button("精听与听写", self.open_dictation, "Quiet")
+        self.audio_shelf, audio_body = box("AudioShelf", 14, 6)
+        self.dictation = button("精听与听写", self.open_dictation, "AccentSoft")
         audio_body.addLayout(toolbar(label("听力播放器", "Heading"), None, self.dictation))
         audio_body.addWidget(self.audio)
         shell.addWidget(self.audio_shelf)
@@ -461,7 +462,7 @@ class Practice(QDialog):
         self.stem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.verdict = label("", "Kicker")
         self.detail_button = button("解析与笔记", self.details, "Quiet")
-        self.ask = button("问 AI", self.ask_assistant, "Quiet")
+        self.ask = button("问 AI", self.ask_assistant, "AccentSoft")
         self.prev = button("← 上一题", lambda: self.step(-1))
         self.next = button("下一题 →", lambda: self.step(1))
         question_bar = toolbar(self.question_title, self.shuffle)
@@ -665,7 +666,7 @@ class Practice(QDialog):
     def render_material(self):
         q = self.current
         self.material_heading.setText("听力篇目" if q["section"] == "listening" else "原文与材料")
-        self.material.setPlainText(material_text(self.material_data, q["section"], self.reviewing and self.translation.isChecked()))
+        set_reading_document(self.material, material_text(self.material_data, q["section"], self.reviewing and self.translation.isChecked()))
         self.apply_marks()
         self.image.setVisible(self.image_key() is not None)
 
@@ -905,11 +906,12 @@ class Practice(QDialog):
             cursor.setPosition(entry["start_offset"])
             cursor.setPosition(entry["end_offset"], QTextCursor.MoveMode.KeepAnchor)
             if cursor.selectedText().replace("\u2029", "\n") == entry["text"]:
+                colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
                 selection = QTextEdit.ExtraSelection()
                 selection.cursor = cursor
                 theme = QTextCharFormat()
-                theme.setBackground(QBrush(QColor("#f5e2a4")))
-                theme.setForeground(QBrush(QColor("#24362b")))
+                theme.setBackground(QBrush(QColor(colors["mark_bg"])))
+                theme.setForeground(QBrush(QColor(colors["mark_ink"])))
                 selection.format = theme
                 selections.append(selection)
         self.material.setExtraSelections(selections)

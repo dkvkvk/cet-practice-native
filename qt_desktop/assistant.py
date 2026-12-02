@@ -3,13 +3,14 @@ import base64
 import ctypes
 from ctypes import wintypes
 import os
-from PySide6.QtCore import QObject, QThreadPool, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor, QTextLength, QTextTableFormat
+from PySide6.QtCore import QObject, QThreadPool, QTimer, Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
                                QLineEdit, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout,
                                QWidget)
 
 from assistant_client import TASKS, ask_model, chat_endpoint
+from markdown_view import render_chat_document
 from runtime import read_json, write_json
 from ui import ChoiceBox, Job, box, button, choose, label, reader, theme_colors, toolbar
 
@@ -55,9 +56,12 @@ class ModelSettings(QDialog):
         self.path = path
         self.probe_job = None
         self.setWindowTitle("配置模型")
-        self.resize(550, 300)
+        self.resize(560, 340)
         current = read_json(path, {})
         layout = QFormLayout(self)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setHorizontalSpacing(14)
+        layout.setVerticalSpacing(11)
         self.base = QLineEdit(current.get("base", ""))
         self.base.setPlaceholderText("https://api.openai.com/v1 或 http://localhost:11434/v1")
         self.model = QLineEdit(current.get("model", ""))
@@ -80,6 +84,7 @@ class ModelSettings(QDialog):
         layout.addRow(label("Key 使用当前 Windows 用户的系统凭据保护。发送时，输入文本和近期对话会交给所选服务。", "Muted"))
         self.controls = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self.controls.button(QDialogButtonBox.StandardButton.Save).setText("保存")
+        self.controls.button(QDialogButtonBox.StandardButton.Save).setObjectName("Primary")
         self.controls.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         self.controls.accepted.connect(self.save)
         self.controls.rejected.connect(self.reject)
@@ -157,17 +162,22 @@ class AssistantPanel(QWidget):
         self.messages = read_json(self.history, [])
         self.job = None
         self.last_reply = ""
-        self.bubbles = []
+        self._turns = []
+        self._live_text = None
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(60)
+        self._render_timer.timeout.connect(self._flush_stream_render)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 26, 30, 26)
-        layout.setSpacing(12)
+        layout.setContentsMargins(28, 22, 28, 18)
+        layout.setSpacing(10)
         layout.addWidget(label("AI 学习助手", "Title"))
         layout.addWidget(label("选择辅导方式，围绕当前学习内容提问。", "Muted"))
         self.task = ChoiceBox()
         self.task.setAccessibleName("辅导方式")
         for key, (name, _) in TASKS.items():
             self.task.addItem(name, key)
-        self.task.setMinimumWidth(166)
+        self.task.setMinimumWidth(168)
         self.model = label("", "Muted")
         self.model.setAccessibleName("已选模型")
         self.settings = button("模型配置", self.configure)
@@ -184,10 +194,10 @@ class AssistantPanel(QWidget):
         self.sources = label("", "Kicker")
         self.sources.hide()
         self.chat = QTextEdit(readOnly=True)
-        self.chat.setAcceptRichText(False)
+        self.chat.setAcceptRichText(True)
         self.chat.setObjectName("ChatTranscript")
         self.chat.setAccessibleName("学习对话")
-        self.chat.document().setDocumentMargin(17)
+        self.chat.document().setDocumentMargin(16)
         layout.addWidget(self.chat, 1)
         layout.addWidget(self.sources)
         self.records_area, records = box("Flat", 0, 0)
@@ -195,18 +205,20 @@ class AssistantPanel(QWidget):
         layout.addLayout(toolbar(self.context, self.records_area, None, self.copy_reply, self.reset))
         self.prompt = QPlainTextEdit()
         self.prompt.setObjectName("ChatPrompt")
-        self.prompt.setMaximumHeight(92)
-        self.prompt.setMinimumHeight(64)
+        self.prompt.setMaximumHeight(86)
+        self.prompt.setMinimumHeight(54)
         self.prompt.setAccessibleName("提问内容")
         self.prompt.setPlaceholderText("输入问题，或编辑从题目带入的内容。")
         self.status = label("输入和勾选的数据会发送给所选模型。", "Muted")
         self.submit = button("发送", self.send, "Primary")
-        self.submit.setMinimumWidth(92)
+        self.submit.setMinimumWidth(90)
         self.submit.setToolTip("发送 · Ctrl+Enter")
         self.stop = button("停止生成", self.cancel_reply)
-        composer, compose = box("Card", 10, 4)
+        composer, compose = box("ComposerCard", 10, 4)
         submit_row = toolbar(self.prompt, self.stop, self.submit)
         submit_row.setStretch(0, 1)
+        submit_row.setAlignment(self.stop, Qt.AlignmentFlag.AlignBottom)
+        submit_row.setAlignment(self.submit, Qt.AlignmentFlag.AlignBottom)
         compose.addLayout(submit_row)
         layout.addWidget(composer)
         layout.addWidget(self.status)
@@ -236,6 +248,25 @@ class AssistantPanel(QWidget):
     def task_key(self):
         return self.task.currentData() or "general"
 
+    def _render_chat(self, scroll_bottom=False, keep_scroll=False):
+        colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
+        scrollbar = self.chat.verticalScrollBar()
+        old_val = scrollbar.value()
+        at_bottom = old_val >= scrollbar.maximum() - 4
+        if not self._turns and self._live_text is None:
+            self.chat.clear()
+            return
+        streaming = ("AI 学习助手", self._live_text) if self._live_text is not None else None
+        self.chat.setHtml(render_chat_document(self._turns, colors, streaming=streaming))
+        if scroll_bottom or (not keep_scroll and at_bottom):
+            scrollbar.setValue(scrollbar.maximum())
+        elif keep_scroll:
+            scrollbar.setValue(min(old_val, scrollbar.maximum()))
+
+    def _flush_stream_render(self):
+        if self._live_text is not None:
+            self._render_chat()
+
     def refresh(self):
         settings = read_json(self.config, {})
         model = settings.get("model")
@@ -243,52 +274,33 @@ class AssistantPanel(QWidget):
         self.model.setText(self.model.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 187))
         self.model.setToolTip(model or "")
         self.chat.setPlaceholderText("输入一个问题开始学习。" if model else "先配置模型，再发送你的问题。")
-        self.bubbles.clear()
-        self.chat.clear()
-        for item in self.messages:
-            user = item["role"] == "user"
-            self.add_turn("我" if user else "AI 学习助手", item["content"], user)
+        self._live_text = None
+        self._turns = [
+            {
+                "role": item["role"],
+                "title": "我" if item["role"] == "user" else "AI 学习助手",
+                "content": item["content"],
+            }
+            for item in self.messages
+        ]
+        self._render_chat(scroll_bottom=True)
         self.last_reply = next((item["content"] for item in reversed(self.messages) if item["role"] == "assistant"), "")
-        vertical = self.chat.verticalScrollBar()
-        vertical.setValue(vertical.maximum())
 
     def add_turn(self, title, text="", user=False):
-        end = QTextCursor(self.chat.document())
-        end.movePosition(QTextCursor.MoveOperation.End)
-        if end.position():
-            end.insertBlock()
-        formatting = QTextTableFormat()
-        formatting.setWidth(QTextLength(QTextLength.Type.PercentageLength, 72 if user else 83))
-        formatting.setBorder(0)
-        formatting.setCellPadding(12)
-        formatting.setBorderCollapse(False)
-        formatting.setCellSpacing(5)
-        formatting.setTopMargin(5)
-        formatting.setBottomMargin(5)
-        formatting.setAlignment(Qt.AlignmentFlag.AlignRight if user else Qt.AlignmentFlag.AlignLeft)
-        table = end.insertTable(1, 1, formatting)
-        self.bubbles.append((table, user))
-        self.color_bubble(table, user)
-        end = table.cellAt(0, 0).firstCursorPosition()
-        heading = QTextCharFormat()
-        heading.setFontWeight(QFont.Weight.DemiBold)
-        end.insertText(title, heading)
-        end.insertText("\n" + text, QTextCharFormat())
-        self.chat.setTextCursor(end)
-        self.chat.ensureCursorVisible()
-        return end
-
-    @staticmethod
-    def color_bubble(table, user):
-        colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
-        cell = table.cellAt(0, 0)
-        formatting = cell.format()
-        formatting.setBackground(QColor(colors["selected" if user else "faint"]))
-        cell.setFormat(formatting)
+        if user:
+            self._turns.append({"role": "user", "title": title, "content": text})
+            self._render_chat(scroll_bottom=True)
+            return None
+        if text:
+            self._turns.append({"role": "assistant", "title": title, "content": text})
+            self._render_chat(scroll_bottom=True)
+        else:
+            self._live_text = ""
+            self._render_chat(scroll_bottom=True)
+        return None
 
     def recolor(self):
-        for table, user in self.bubbles:
-            self.color_bubble(table, user)
+        self._render_chat(keep_scroll=True)
 
     def update_coach_controls(self):
         in_coach = self.task_key() == "coach"
@@ -315,8 +327,10 @@ class AssistantPanel(QWidget):
             return
         data = QDialog(self)
         data.setWindowTitle("可供教练使用的本机汇总")
-        data.resize(490, 320)
+        data.resize(500, 340)
         layout = QVBoxLayout(data)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(10)
         layout.addWidget(label("这些汇总仅在点击发送后，按本次提问发送给所选模型。", "Muted"))
         text = reader()
         words = self.snapshot["word_stats"]
@@ -382,7 +396,7 @@ class AssistantPanel(QWidget):
         progress = ReplySignals()
         self.refresh()
         self.add_turn(f"我 · {TASKS[task][0]}", user_text, user=True)
-        reply_cursor = self.add_turn("AI 学习助手")
+        self.add_turn("AI 学习助手")
         self.sources.hide()
         self.status.setText("正在判断需要哪些学习数据…" if snapshot else "正在等待模型回复…")
         seen = []
@@ -400,18 +414,17 @@ class AssistantPanel(QWidget):
         def append(text):
             if self.job is not job or job.stop.is_set():
                 return
-            cursor = self.chat.textCursor()
-            follow = self.chat.verticalScrollBar().value() >= self.chat.verticalScrollBar().maximum() - 2
-            reply_cursor.insertText(text, QTextCharFormat())
             seen.append(text)
-            if follow:
-                self.chat.setTextCursor(reply_cursor)
-                self.chat.ensureCursorVisible()
-            else:
-                self.chat.setTextCursor(cursor)
+            self._live_text = "".join(seen)
+            if len(seen) == 1:
+                self._render_timer.stop()
+                self._flush_stream_render()
+            elif not self._render_timer.isActive():
+                self._render_timer.start()
             self.status.setText("正在生成回复…")
 
         def done(reply):
+            self._render_timer.stop()
             if job.stop.is_set():
                 failed("已停止生成。")
                 return
@@ -426,10 +439,12 @@ class AssistantPanel(QWidget):
             self.set_busy(False)
 
         def failed(message):
+            self._render_timer.stop()
             shown = "".join(seen).strip()
             if shown:
                 self.last_reply = shown
-                reply_cursor.insertText("\n〔回复未完成，未写入历史。〕", QTextCharFormat())
+                self._live_text = shown + "\n\n〔回复未完成，未写入历史。〕"
+                self._render_chat()
             else:
                 self.refresh()
             self.status.setText(("已停止生成。" if job.stop.is_set() else message) + " 原问题保留在输入框，可再次发送。")
@@ -452,4 +467,3 @@ class AssistantPanel(QWidget):
         self.prompt.setReadOnly(busy)
         if not busy:
             self.job = None
-

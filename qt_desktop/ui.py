@@ -2,13 +2,85 @@ from pathlib import Path
 import re
 import threading
 
-from PySide6.QtCore import QObject, QRectF, QRunnable, Signal, Qt
-from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QRunnable, QSize, Signal, Qt
+from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap,
+                           QTextBlockFormat, QTextCharFormat, QTextCursor)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFrame, QHBoxLayout,
-    QLabel, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
-    QTextEdit, QVBoxLayout, QWidget)
+                               QLabel, QListView, QMenu, QMessageBox, QProgressBar, QProxyStyle, QPushButton,
+                               QScrollArea, QStyle, QStyleOptionButton, QStyledItemDelegate, QTableWidget,
+                               QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
 from runtime import Cancelled
+
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]")
+_CJK_INNER_SPACE_RE = re.compile(r"([\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])")
+_READING_HEADING_LINES = {
+    "中英对照", "参考译文", "文章段落译文", "参考范文", "范文译文", "句子精讲", "听力原文", "词库",
+}
+
+
+class AppStyle(QProxyStyle):
+    """Consistent Fusion-based style with crisp vector checkboxes and no dotted focus rects."""
+
+    def __init__(self):
+        super().__init__("Fusion")
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        if metric in (QStyle.PixelMetric.PM_IndicatorWidth, QStyle.PixelMetric.PM_IndicatorHeight):
+            return 16
+        return super().pixelMetric(metric, option, widget)
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        if element == QStyle.PrimitiveElement.PE_FrameFocusRect:
+            return
+        if element == QStyle.PrimitiveElement.PE_IndicatorCheckBox:
+            colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
+            rect = QRectF(option.rect).adjusted(0.75, 0.75, -0.75, -0.75)
+            side = min(rect.width(), rect.height())
+            box_rect = QRectF(
+                rect.center().x() - side / 2,
+                rect.center().y() - side / 2,
+                side,
+                side,
+            )
+            enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            checked = bool(option.state & QStyle.StateFlag.State_On)
+            partial = bool(option.state & QStyle.StateFlag.State_NoChange)
+
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+            if checked or partial:
+                fill = QColor(colors["accent"] if enabled else colors["disabled"])
+                border = fill
+            else:
+                fill = QColor(colors["hover_card"] if (hovered and enabled) else (colors["sheet"] if enabled else colors["faint"]))
+                border = QColor(colors["accent"] if (hovered and enabled) else (colors["border_strong"] if enabled else colors["border"]))
+
+            painter.setPen(QPen(border, 1.25))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(box_rect, 4.5, 4.5)
+
+            if checked:
+                check = QPainterPath()
+                cx, cy, s = box_rect.center().x(), box_rect.center().y(), box_rect.width()
+                check.moveTo(cx - s * 0.27, cy + s * 0.02)
+                check.lineTo(cx - s * 0.06, cy + s * 0.23)
+                check.lineTo(cx + s * 0.29, cy - s * 0.20)
+                painter.setPen(QPen(QColor(colors["on"]), 1.85, Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(check)
+            elif partial:
+                painter.setPen(QPen(QColor(colors["on"]), 1.85, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(
+                    QPoint(int(box_rect.left() + 4), int(box_rect.center().y())),
+                    QPoint(int(box_rect.right() - 4), int(box_rect.center().y())),
+                )
+            painter.restore()
+            return
+        super().drawPrimitive(element, option, painter, widget)
 
 
 def button(text, handler=None, style="Secondary"):
@@ -84,7 +156,7 @@ def metric_strip(captions):
     row.setSpacing(12)
     values = []
     for caption in captions:
-        card, body = box("Card", 16, 7)
+        card, body = box("Card", 18, 6)
         body.addWidget(label(caption, "Muted"))
         value = label("—", "Metric")
         body.addWidget(value)
@@ -97,13 +169,14 @@ def table(headers):
     widget = QTableWidget(0, len(headers))
     widget.setHorizontalHeaderLabels(headers)
     widget.verticalHeader().hide()
-    widget.verticalHeader().setDefaultSectionSize(45)
+    widget.verticalHeader().setDefaultSectionSize(46)
     widget.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     widget.horizontalHeader().setStretchLastSection(True)
     widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     widget.setShowGrid(False)
+    widget.setAlternatingRowColors(False)
     return widget
 
 
@@ -122,14 +195,16 @@ def set_rows(widget, rows):
 def highlight_column(widget, column):
     color = QColor(theme_colors(QApplication.instance().property("cetDarkTheme"))["accent"])
     for index in range(widget.rowCount()):
-        widget.item(index, column).setForeground(QBrush(color))
+        item = widget.item(index, column)
+        if item is not None:
+            item.setForeground(QBrush(color))
 
 
 def reader():
     view = QTextEdit()
     view.setReadOnly(True)
     view.setAcceptRichText(False)
-    view.document().setDocumentMargin(13)
+    view.document().setDocumentMargin(18)
     return view
 
 
@@ -139,8 +214,8 @@ def scroll_body():
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     content = QWidget()
     layout = QVBoxLayout(content)
-    layout.setContentsMargins(30, 26, 30, 26)
-    layout.setSpacing(17)
+    layout.setContentsMargins(32, 26, 32, 28)
+    layout.setSpacing(18)
     scroll.setWidget(content)
     return scroll, layout
 
@@ -150,45 +225,165 @@ def choose(parent, text, title="英语研习室"):
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
 
+class _ChoiceItemDelegate(QStyledItemDelegate):
+    """Custom-painted popup menu rows: rounded pill highlight, zero harsh native blue."""
+
+    def __init__(self, combo):
+        super().__init__(combo)
+        self.combo = combo
+
+    def sizeHint(self, option, index):
+        base = super().sizeHint(option, index)
+        return QSize(base.width() + 28, 36)
+
+    def paint(self, painter, option, index):
+        colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
+        enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected) or (index.row() == self.combo.currentIndex())
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pill = QRectF(option.rect).adjusted(2, 1.5, -2, -1.5)
+
+        if selected and enabled:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors["selected"]))
+            painter.drawRoundedRect(pill, 6, 6)
+        elif hovered and enabled:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors["hover"]))
+            painter.drawRoundedRect(pill, 6, 6)
+
+        font = QFont(option.font)
+        font.setWeight(QFont.Weight.Bold if selected else QFont.Weight.Normal)
+        painter.setFont(font)
+        text_color = colors["accent"] if (selected and enabled) else (colors["ink"] if enabled else colors["disabled"])
+        painter.setPen(QColor(text_color))
+
+        text_rect = pill.adjusted(10, 0, -26 if selected else -10, 0)
+        text = painter.fontMetrics().elidedText(str(index.data() or ""), Qt.TextElideMode.ElideRight, int(text_rect.width()))
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+
+        if selected and enabled:
+            cx, cy = pill.right() - 14, pill.center().y()
+            check = QPainterPath()
+            check.moveTo(cx - 4.2, cy + 0.3)
+            check.lineTo(cx - 1.2, cy + 3.3)
+            check.lineTo(cx + 4.3, cy - 3.0)
+            painter.setPen(QPen(QColor(colors["accent"]), 1.75, Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(check)
+        painter.restore()
+
+
 class ChoiceBox(QComboBox):
-    """Paint a single field while keeping Qt's selection, popup and keyboard behavior."""
+    """Custom-painted dropdown selector with a polished rounded popup menu."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._popup_open = False
+        self.setMinimumHeight(36)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        view = QListView(self)
+        view.setObjectName("ChoicePopupList")
+        view.setMouseTracking(True)
+        view.setFrameShape(QFrame.Shape.NoFrame)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        view.setSpacing(1)
+        self.setView(view)
+        self.setItemDelegate(_ChoiceItemDelegate(self))
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        return QSize(hint.width() + 18, max(36, hint.height()))
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        return QSize(hint.width() + 18, max(36, hint.height()))
+
+    def showPopup(self):
+        self._popup_open = True
+        view = self.view()
+        metrics = self.fontMetrics()
+        max_w = self.width()
+        for idx in range(self.count()):
+            max_w = max(max_w, metrics.horizontalAdvance(self.itemText(idx)) + 52)
+        view.setMinimumWidth(max_w)
+        container = view.parentWidget()
+        if container is not None and container is not self:
+            container.setObjectName("ChoicePopupContainer")
+            container.setWindowFlags(
+                Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
+            )
+            container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.update()
+        super().showPopup()
+        if container is not None and container is not self:
+            pos = self.mapToGlobal(QPoint(0, self.height() + 4))
+            screen = self.screen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                if pos.y() + container.height() > avail.bottom():
+                    pos.setY(max(avail.top(), self.mapToGlobal(QPoint(0, 0)).y() - container.height() - 4))
+                if pos.x() + container.width() > avail.right():
+                    pos.setX(max(avail.left(), avail.right() - container.width()))
+            container.move(pos)
+
+    def hidePopup(self):
+        super().hidePopup()
+        self._popup_open = False
+        self.update()
 
     def paintEvent(self, _event):
-        colors = theme_colors(QApplication.instance().property("cetDarkTheme"))
+        colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        border = "accent" if self.hasFocus() and self.isEnabled() else "border"
-        painter.setPen(QColor(colors[border]))
-        fill = "faint" if not self.isEnabled() else "hover" if self.underMouse() else "sheet"
+
+        active = self._popup_open or (self.hasFocus() and self.isEnabled())
+        border = "accent" if active else "border_strong"
+        fill = "faint" if not self.isEnabled() else "hover_card" if self.underMouse() else "sheet"
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setPen(QPen(QColor(colors[border]), 1.2 if active else 1.0))
         painter.setBrush(QColor(colors[fill]))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 7, 7)
+        painter.drawRoundedRect(rect, 8, 8)
 
         painter.setFont(self.font())
         painter.setPen(QColor(colors["ink" if self.isEnabled() else "mute"]))
-        text_rect = self.rect().adjusted(10, 0, -25, 0)
+        text_rect = self.rect().adjusted(12, 0, -28, 0)
         text = self.fontMetrics().elidedText(self.currentText(), Qt.TextElideMode.ElideRight, text_rect.width())
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
-        x, y = self.width() - 14, self.height() / 2
+
+        x, y = self.width() - 15, self.height() / 2.0
         chevron = QPainterPath()
-        chevron.moveTo(x - 4, y - 2)
-        chevron.lineTo(x, y + 2)
-        chevron.lineTo(x + 4, y - 2)
-        painter.setPen(QPen(QColor(colors["mute"]), 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                            Qt.PenJoinStyle.RoundJoin))
+        if self._popup_open:
+            chevron.moveTo(x - 4, y + 1.8)
+            chevron.lineTo(x, y - 2.2)
+            chevron.lineTo(x + 4, y + 1.8)
+        else:
+            chevron.moveTo(x - 4, y - 1.8)
+            chevron.lineTo(x, y + 2.2)
+            chevron.lineTo(x + 4, y - 1.8)
+        painter.setPen(QPen(QColor(colors["accent" if active else "mute"]), 1.5, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(chevron)
 
 
-class SegmentedOptions(QWidget):
+class SegmentedOptions(QFrame):
     currentIndexChanged = Signal(int)
 
     def __init__(self, options):
         super().__init__()
+        self.setObjectName("SegmentTrack")
         self.values = tuple(value for _, value in options)
         self.group = QButtonGroup(self)
         self.index = 0
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(7)
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(2)
         for index, (caption, _) in enumerate(options):
             control = button(caption, style="Segment")
             control.setCheckable(True)
@@ -210,32 +405,87 @@ class SegmentedOptions(QWidget):
 def navigation_icon(name, active, dark):
     colors = theme_colors(dark)
     size = 18
-    pixmap = QPixmap(size, size)
+    scale = 2
+    pixmap = QPixmap(size * scale, size * scale)
+    pixmap.setDevicePixelRatio(scale)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(QColor(colors["accent" if active else "mute"]), 1.45, Qt.PenStyle.SolidLine,
+    painter.setPen(QPen(QColor(colors["accent" if active else "mute"]), 1.5, Qt.PenStyle.SolidLine,
                         Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    if name == "words":
-        painter.drawRoundedRect(QRectF(2, 3, 14, 12), 1.8, 1.8)
+    if name == "today":
+        # Calendar with a subtle checkmark
+        painter.drawRoundedRect(QRectF(2.5, 3.5, 13, 12), 2.2, 2.2)
+        painter.drawLine(QRectF(6, 2, 6, 4.5).topLeft(), QRectF(6, 2, 6, 4.5).bottomLeft())
+        painter.drawLine(QRectF(12, 2, 12, 4.5).topLeft(), QRectF(12, 2, 12, 4.5).bottomLeft())
+        painter.drawLine(QRectF(3, 7, 15, 7).topLeft(), QRectF(3, 7, 15, 7).topRight())
+        path = QPainterPath()
+        path.moveTo(6.3, 11.2)
+        path.lineTo(8.3, 13.0)
+        path.lineTo(11.9, 9.5)
+        painter.drawPath(path)
+    elif name == "words":
+        # Open book
+        painter.drawRoundedRect(QRectF(2, 3.2, 14, 11.6), 2.0, 2.0)
         painter.drawLine(9, 4, 9, 14)
+        painter.drawLine(QRectF(4.5, 6.8, 2.8, 0).topLeft(), QRectF(7.3, 6.8, 0, 0).topLeft())
+        painter.drawLine(QRectF(10.7, 6.8, 2.8, 0).topLeft(), QRectF(13.5, 6.8, 0, 0).topLeft())
     elif name == "listening":
-        painter.drawArc(QRectF(2.5, 2, 13, 14), 0, 180 * 16)
-        painter.drawRoundedRect(QRectF(2, 8, 3.8, 6), 1.5, 1.5)
-        painter.drawRoundedRect(QRectF(12.1, 8, 3.8, 6), 1.5, 1.5)
+        # Headphones
+        painter.drawArc(QRectF(2.8, 2.6, 12.4, 12.4), 0, 180 * 16)
+        painter.drawRoundedRect(QRectF(2.2, 8.5, 3.5, 5.8), 1.4, 1.4)
+        painter.drawRoundedRect(QRectF(12.3, 8.5, 3.5, 5.8), 1.4, 1.4)
+    elif name == "papers":
+        # Stacked exam paper sheets
+        painter.drawRoundedRect(QRectF(4.5, 2.2, 10.5, 13), 1.8, 1.8)
+        back = QPainterPath()
+        back.moveTo(4.5, 5.0)
+        back.lineTo(2.8, 5.0)
+        back.lineTo(2.8, 15.8)
+        back.lineTo(12.2, 15.8)
+        painter.drawPath(back)
+        painter.drawLine(7, 6.2, 12.5, 6.2)
+        painter.drawLine(7, 9.2, 12.5, 9.2)
+        painter.drawLine(7, 12.2, 10.5, 12.2)
+    elif name == "review":
+        # Bookmark ribbon
+        bookmark = QPainterPath()
+        bookmark.moveTo(4.5, 2.6)
+        bookmark.lineTo(13.5, 2.6)
+        bookmark.lineTo(13.5, 15.4)
+        bookmark.lineTo(9.0, 12.2)
+        bookmark.lineTo(4.5, 15.4)
+        bookmark.closeSubpath()
+        painter.drawPath(bookmark)
     elif name == "study":
-        for x, height in ((4, 5), (9, 9), (14, 13)):
-            painter.drawLine(x, 15, x, 15 - height)
+        # Bar chart
+        painter.drawLine(QRectF(2.5, 15.2, 13, 0).topLeft(), QRectF(15.5, 15.2, 0, 0).topLeft())
+        for x, top in ((4.8, 10.2), (9.0, 6.5), (13.2, 3.5)):
+            painter.drawLine(QRectF(x, 14.5, 0, 0).topLeft(), QRectF(x, top, 0, 0).topLeft())
+    elif name == "report":
+        # Clipboard with check lines
+        painter.drawRoundedRect(QRectF(3.2, 3.2, 11.6, 12.6), 1.8, 1.8)
+        painter.drawRoundedRect(QRectF(6.5, 1.8, 5, 2.6), 1.0, 1.0)
+        painter.drawLine(6.2, 8.2, 11.8, 8.2)
+        painter.drawLine(6.2, 11.4, 10.2, 11.4)
     elif name == "assistant":
-        painter.drawLine(9, 1, 9, 17)
-        painter.drawLine(1, 9, 17, 9)
-        painter.drawLine(4, 4, 14, 14)
-        painter.drawLine(4, 14, 14, 4)
+        # Curved 4-point sparkle
+        spark = QPainterPath()
+        spark.moveTo(9, 2.0)
+        spark.quadTo(9.5, 8.5, 16.0, 9.0)
+        spark.quadTo(9.5, 9.5, 9.0, 16.0)
+        spark.quadTo(8.5, 9.5, 2.0, 9.0)
+        spark.quadTo(8.5, 8.5, 9.0, 2.0)
+        painter.drawPath(spark)
     elif name == "settings":
-        painter.drawEllipse(QRectF(2, 2, 14, 14))
-        painter.drawEllipse(QRectF(6, 6, 6, 6))
+        # Clean slider controls
+        for y, knob_x in ((5.2, 6.5), (9.0, 11.5), (12.8, 7.8)):
+            painter.drawLine(QRectF(2.6, y, 0, 0).topLeft(), QRectF(15.4, y, 0, 0).topLeft())
+            painter.setBrush(QColor(colors["nav"]))
+            painter.drawEllipse(QRectF(knob_x - 1.8, y - 1.8, 3.6, 3.6))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
     else:
-        painter.drawRoundedRect(QRectF(3, 2, 12, 14), 1.6, 1.6)
+        painter.drawRoundedRect(QRectF(3, 2, 12, 14), 1.8, 1.8)
         painter.drawLine(6, 7, 12, 7)
         painter.drawLine(6, 11, 12, 11)
     painter.end()
@@ -267,12 +517,65 @@ class Job(QRunnable):
 
 
 def theme_colors(dark):
-    return (dict(bg="#171c27", sheet="#202736", faint="#252e40", border="#3b4960", ink="#edf3ff",
-                 mute="#aebbd3", accent="#91b5ff", on="#121e3b", nav="#1b2331", selected="#2b3e64",
-                 hover="#2c374d", press="#7aa4f5", focus="#7598d9", disabled="#8391a9", weak="#e1af55")
-            if dark else dict(bg="#f5f6f8", sheet="#ffffff", faint="#f0f3f7", border="#dbe2ed", ink="#192437",
-                              mute="#59697f", accent="#245fe5", on="#ffffff", nav="#eef1f5", selected="#e8efff",
-                              hover="#eef3ff", press="#194fc8", focus="#245fe5", disabled="#73849b", weak="#a46409"))
+    if dark:
+        return dict(
+            bg="#16181D",
+            nav="#1B1E25",
+            sheet="#20242C",
+            faint="#272C36",
+            border="#323846",
+            border_strong="#434B5D",
+            ink="#ECEEF3",
+            ink_soft="#D5D9E2",
+            mute="#939BAD",
+            disabled="#677084",
+            accent="#7BA5EC",
+            accent_hover="#90B5F2",
+            press="#6492E3",
+            on="#111827",
+            selected="#26354E",
+            selected_border="#3D5580",
+            hover="#2A303C",
+            hover_card="#282D38",
+            focus="#7BA5EC",
+            weak="#E0A54B",
+            success="#52B788",
+            success_bg="#1D352B",
+            danger="#E07070",
+            danger_bg="#3B2226",
+            mark_bg="#5E4E1F",
+            mark_ink="#FAF3D7",
+            code_bg="#2E3442",
+        )
+    return dict(
+        bg="#F6F4EE",
+        nav="#EFECE4",
+        sheet="#FFFFFF",
+        faint="#F3F0E8",
+        border="#E3DDD1",
+        border_strong="#CFC7B8",
+        ink="#1F232C",
+        ink_soft="#363D4B",
+        mute="#6B717E",
+        disabled="#9AA0AC",
+        accent="#254D8E",
+        accent_hover="#1E427C",
+        press="#183666",
+        on="#FFFFFF",
+        selected="#E8EFFA",
+        selected_border="#B7CBEB",
+        hover="#EBE6DB",
+        hover_card="#FAF8F4",
+        focus="#3B6CB7",
+        weak="#C27816",
+        success="#237A57",
+        success_bg="#E9F5EF",
+        danger="#B83B3B",
+        danger_bg="#FCEEEE",
+        mark_bg="#F7E5A8",
+        mark_ink="#26231B",
+        code_bg="#EAE6DC",
+    )
 
 
 def stylesheet(dark):
@@ -281,83 +584,166 @@ def stylesheet(dark):
     QMainWindow, QDialog, QScrollArea {{ background:{bg}; }}
     QFrame#Sidebar {{ background:{nav}; border:0; border-right:1px solid {border}; }}
     QFrame#Flat {{ background:transparent; border:0; }}
-    QFrame#Card, QFrame#Panel, QFrame#SidePanel, QFrame#FocusPanel, QFrame#Flashcard, QFrame#AudioShelf {{
-        background:{sheet}; border:1px solid {border}; border-radius:8px;
+    QFrame#Card, QFrame#Panel, QFrame#SidePanel, QFrame#FocusPanel, QFrame#Flashcard {{
+        background:{sheet}; border:1px solid {border}; border-radius:12px;
+    }}
+    QFrame#AudioShelf {{
+        background:{faint}; border:1px solid {border}; border-radius:12px;
+    }}
+    QFrame#ComposerCard {{
+        background:{sheet}; border:1px solid {border_strong}; border-radius:12px;
+    }}
+    QFrame#SegmentTrack {{
+        background:{faint}; border:1px solid {border}; border-radius:10px;
     }}
     QFrame#Divider {{ background:{border}; border:0; }}
     QLabel {{ background:transparent; }}
-    QLabel#Brand {{ font-size:21px; font-weight:750; }}
-    QLabel#Title {{ font-size:32px; font-weight:750; }}
-    QLabel#FocusTitle {{ font-size:23px; font-weight:730; }}
-    QLabel#Heading {{ font-size:18px; font-weight:700; }}
-    QLabel#Display {{ font-size:39px; font-weight:730; }}
-    QLabel#VocabularyWord {{ font-size:52px; font-weight:750; }}
-    QLabel#Metric {{ font-size:28px; font-weight:750; }}
-    QLabel#QuestionStem {{ font-size:16px; font-weight:650; }}
-    QLabel#NavGroup {{ color:{mute}; font-size:12px; font-weight:650; padding-left:10px; }}
+    QLabel#Brand {{ font-size:19px; font-weight:700; color:{ink}; }}
+    QLabel#BrandSub {{ font-size:12px; color:{mute}; }}
+    QLabel#Title {{ font-size:28px; font-weight:700; color:{ink}; }}
+    QLabel#FocusTitle {{ font-size:21px; font-weight:700; color:{ink}; }}
+    QLabel#Heading {{ font-size:17px; font-weight:700; color:{ink}; }}
+    QLabel#RowTitle {{ font-size:15px; font-weight:700; color:{ink}; }}
+    QLabel#Display {{ font-size:36px; font-weight:700; color:{ink}; }}
+    QLabel#VocabularyWord {{ font-family:"Georgia","Cambria","Segoe UI","Microsoft YaHei UI"; font-size:46px; font-weight:700; color:{ink}; }}
+    QLabel#Metric {{ font-size:26px; font-weight:700; color:{ink}; }}
+    QLabel#QuestionStem {{ font-size:16px; font-weight:700; color:{ink}; }}
+    QLabel#NavGroup {{ color:{mute}; font-size:11px; font-weight:700; padding-left:10px; }}
     QLabel#Muted {{ color:{mute}; font-size:13px; }}
     QLabel#Kicker {{ color:{accent}; font-size:13px; font-weight:700; }}
-    QPushButton {{ border:1px solid {border}; background:{sheet}; border-radius:7px; padding:7px 12px; min-height:17px; font-weight:600; }}
-    QPushButton:hover {{ background:{hover}; }}
+    QLabel#ContextQuote {{
+        background:{faint}; border:1px solid {border}; border-radius:8px;
+        padding:10px 14px; color:{ink_soft}; font-size:13.5px;
+    }}
+    QLabel#MonoLabel {{
+        font-family:"Cascadia Mono","Consolas","Microsoft YaHei UI",monospace;
+        font-size:13px; color:{mute};
+    }}
+
+    QPushButton {{
+        border:1px solid {border_strong}; background:{sheet}; color:{ink};
+        border-radius:8px; padding:7px 15px; min-height:20px; font-weight:400;
+    }}
+    QPushButton:hover {{ background:{hover_card}; border-color:{border_strong}; }}
     QPushButton:focus {{ border-color:{focus}; }}
-    QPushButton:pressed {{ background:{selected}; border-color:{focus}; }}
-    QPushButton:disabled {{ color:{mute}; background:{faint}; }}
-    QPushButton#Primary {{ color:{on}; background:{accent}; border-color:{accent}; }}
-    QPushButton#Primary:hover, QPushButton#Primary:pressed {{ background:{press}; border-color:{press}; }}
-    QPushButton#Primary:focus {{ border-color:{ink}; }}
-    QPushButton#Primary:disabled {{ color:{mute}; background:{faint}; border-color:{border}; }}
-    QPushButton#Segment:checked {{ color:{on}; background:{accent}; border-color:{accent}; }}
-    QPushButton#Segment:focus {{ border-color:{ink}; }}
-    QPushButton#AccentSoft {{ color:{accent}; background:{selected}; }}
-    QPushButton#AccentSoft:hover {{ border-color:{accent}; }}
-    QPushButton#AccentSoft:disabled {{ color:{mute}; background:{faint}; }}
-    QPushButton#Quiet {{ color:{accent}; background:transparent; border-color:transparent; }}
+    QPushButton:pressed {{ background:{hover}; border-color:{focus}; }}
+    QPushButton:disabled {{ color:{disabled}; background:{faint}; border-color:{border}; }}
+
+    QPushButton#Primary {{
+        color:{on}; background:{accent}; border-color:{accent}; font-weight:700;
+    }}
+    QPushButton#Primary:hover {{ background:{accent_hover}; border-color:{accent_hover}; }}
+    QPushButton#Primary:pressed {{ background:{press}; border-color:{press}; }}
+    QPushButton#Primary:focus {{ border-color:{focus}; }}
+    QPushButton#Primary:disabled {{ color:{disabled}; background:{faint}; border-color:{border}; }}
+
+    QPushButton#Segment {{
+        background:transparent; border:1px solid transparent; border-radius:7px;
+        padding:5px 14px; min-height:18px; color:{mute}; font-weight:400;
+    }}
+    QPushButton#Segment:hover {{ color:{ink}; background:{hover}; }}
+    QPushButton#Segment:checked {{
+        color:{ink}; background:{sheet}; border-color:{border}; font-weight:700;
+    }}
+    QPushButton#Segment:focus {{ border-color:{focus}; }}
+
+    QPushButton#AccentSoft {{
+        color:{accent}; background:{selected}; border:1px solid {selected_border}; font-weight:700;
+    }}
+    QPushButton#AccentSoft:hover {{ background:{hover}; border-color:{accent}; }}
+    QPushButton#AccentSoft:disabled {{ color:{disabled}; background:{faint}; border-color:{border}; }}
+
+    QPushButton#Quiet {{
+        color:{accent}; background:transparent; border-color:transparent; font-weight:400;
+        padding:6px 12px;
+    }}
     QPushButton#Quiet:hover {{ background:{hover}; }}
     QPushButton#Quiet:focus {{ border-color:{focus}; }}
     QPushButton#Quiet:disabled {{ color:{disabled}; background:transparent; }}
-    QPushButton#Nav {{ text-align:left; border:1px solid transparent; border-left:3px solid transparent; padding:7px 10px; background:transparent; }}
-    QPushButton#Nav:hover {{ background:{hover}; }}
-    QPushButton#Nav:focus {{ border-color:{focus}; }}
-    QPushButton#Nav[active="true"] {{ color:{accent}; background:{selected}; border-left-color:{accent}; }}
-    QPushButton::menu-indicator {{ image:none; width:0; }}
-    QLineEdit, QTextEdit, QPlainTextEdit, QListWidget, QTableWidget, QComboBox, QSpinBox {{
-        background:{sheet}; border:1px solid {border}; border-radius:7px; padding:6px; selection-background-color:{accent}; selection-color:{on};
+
+    QPushButton#Nav {{
+        text-align:left; border:1px solid transparent; border-radius:8px;
+        padding:8px 11px; min-height:18px; background:transparent; color:{ink_soft}; font-weight:400;
     }}
-    QTextEdit#ChatTranscript {{ background:{sheet}; border-radius:8px; padding:0; }}
-    QPlainTextEdit#ChatPrompt {{ border:0; background:{sheet}; }}
-    QTextEdit#CardMeaning {{ background:transparent; border:0; padding:4px; font-size:17px; }}
+    QPushButton#Nav:hover {{ background:{hover}; color:{ink}; }}
+    QPushButton#Nav:focus {{ border-color:{focus}; }}
+    QPushButton#Nav[active="true"] {{
+        color:{accent}; background:{selected}; border-color:{selected_border}; font-weight:700;
+    }}
+    QPushButton::menu-indicator {{ image:none; width:0; }}
+
+    QMenu {{
+        background:{sheet}; border:1px solid {border_strong}; border-radius:10px; padding:5px;
+    }}
+    QMenu::item {{
+        padding:7px 22px 7px 14px; border-radius:6px; color:{ink};
+    }}
+    QMenu::item:selected {{ background:{selected}; color:{accent}; }}
+    QMenu::item:disabled {{ color:{disabled}; }}
+    QMenu::separator {{ height:1px; background:{border}; margin:4px 8px; }}
+
+    QLineEdit, QTextEdit, QPlainTextEdit, QListWidget, QTableWidget, QSpinBox {{
+        background:{sheet}; border:1px solid {border_strong}; border-radius:8px; padding:7px 10px;
+        color:{ink}; selection-background-color:{selected}; selection-color:{ink};
+    }}
+    QTextEdit#ChatTranscript {{
+        background:{sheet}; border:1px solid {border}; border-radius:12px; padding:0;
+    }}
+    QPlainTextEdit#ChatPrompt {{
+        border:0; background:transparent; padding:4px;
+    }}
+    QTextEdit#CardMeaning {{
+        background:transparent; border:0; padding:4px; font-size:17px; color:{ink_soft};
+    }}
+    QFrame#ChoicePopupContainer {{ background:transparent; }}
+    QListView#ChoicePopupList {{
+        background:{sheet}; border:1px solid {border_strong}; border-radius:10px; padding:4px; outline:0;
+    }}
     QScrollArea#AnswerOptions, QWidget#AnswerContent, QRadioButton {{ background:{sheet}; }}
-    QFrame#AnswerChoice {{ background:{sheet}; border:1px solid {border}; border-radius:7px; }}
-    QFrame#AnswerChoice:hover {{ border-color:{focus}; }}
-    QFrame#AnswerChoice[chosen="true"] {{ background:{selected}; border-color:{accent}; }}
-    QRadioButton#OptionLetter {{ background:transparent; padding:5px; font-weight:700; }}
+    QFrame#AnswerChoice {{
+        background:{sheet}; border:1px solid {border}; border-radius:9px;
+    }}
+    QFrame#AnswerChoice:hover {{ background:{hover_card}; border-color:{border_strong}; }}
+    QFrame#AnswerChoice[chosen="true"] {{
+        background:{selected}; border-color:{accent};
+    }}
+    QRadioButton#OptionLetter {{
+        background:transparent; padding:3px 6px; font-weight:700; color:{accent};
+    }}
     QRadioButton#OptionLetter::indicator {{ image:none; width:0; height:0; border:0; }}
     QRadioButton#OptionLetter:focus {{ color:{accent}; }}
-    QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border-color:{accent}; }}
-    QComboBox {{ padding-right:24px; }}
-    QComboBox QAbstractItemView {{ background:{sheet}; border:1px solid {border}; padding:4px;
-         selection-background-color:{selected}; selection-color:{ink}; outline:0; }}
-    QCheckBox {{ background:transparent; spacing:7px; }}
+    QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QSpinBox:focus {{ border-color:{accent}; }}
+    QPlainTextEdit#ChatPrompt:focus {{ border:0; }}
+
+    QCheckBox {{ background:transparent; spacing:8px; color:{ink}; }}
     QCheckBox:disabled {{ color:{disabled}; }}
-    QCheckBox::indicator {{ width:13px; height:13px; border:1px solid {mute}; border-radius:4px; background:{sheet}; }}
-    QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color:{accent}; }}
-    QCheckBox::indicator:checked {{ border-color:{accent}; background:{accent}; }}
-    QCheckBox::indicator:disabled {{ border-color:{border}; background:{faint}; }}
-    QCheckBox::indicator:checked:disabled {{ border-color:{focus}; background:{focus}; }}
-    QTableWidget {{ gridline-color:{border}; }}
-    QTableWidget::item {{ border-bottom:1px solid {border}; padding:4px 8px; }}
+
+    QTableWidget {{ gridline-color:{border}; border-radius:10px; padding:0; }}
+    QTableWidget::item {{ border-bottom:1px solid {border}; padding:5px 10px; }}
     QTableWidget::item:selected {{ background:{selected}; color:{ink}; }}
-    QHeaderView::section {{ background:{faint}; color:{mute}; font-weight:650; padding:9px; border:0; border-bottom:1px solid {border}; }}
+    QHeaderView::section {{
+        background:{faint}; color:{mute}; font-weight:700; font-size:12.5px;
+        padding:10px; border:0; border-bottom:1px solid {border};
+    }}
+
     QTabWidget::pane {{ border:0; border-top:1px solid {border}; background:{bg}; }}
-    QTabBar::tab {{ background:transparent; color:{mute}; border:0; border-bottom:2px solid transparent; padding:9px 15px; }}
-    QTabBar::tab:hover {{ background:{hover}; }}
+    QTabBar::tab {{
+        background:transparent; color:{mute}; border:0; border-bottom:2px solid transparent;
+        padding:10px 16px; font-weight:400;
+    }}
+    QTabBar::tab:hover {{ color:{ink}; background:{hover}; }}
     QTabBar::tab:focus {{ border-bottom-color:{focus}; }}
     QTabBar::tab:selected {{ border-bottom-color:{accent}; color:{accent}; font-weight:700; }}
+
     QListWidget::item {{ padding:7px 9px; border-radius:6px; }}
-    QListWidget::item:selected {{ background:{accent}; color:{on}; }}
+    QListWidget::item:selected {{ background:{selected}; color:{accent}; }}
     QListWidget#AnswerGrid {{ border:0; padding:1px; background:{sheet}; }}
-    QListWidget#AnswerGrid::item {{ padding:2px; margin:2px; border:1px solid {border}; border-radius:5px; }}
-    QListWidget#AnswerGrid::item:selected {{ color:{accent}; border-color:{accent}; background:{selected}; }}
+    QListWidget#AnswerGrid::item {{
+        padding:2px; margin:2px; border:1px solid {border}; border-radius:6px; color:{ink};
+    }}
+    QListWidget#AnswerGrid::item:selected {{
+        color:{accent}; border-color:{accent}; background:{selected}; font-weight:700;
+    }}
     QRadioButton {{ padding:9px 5px; }}
     QProgressBar {{ border:0; background:{border}; height:7px; border-radius:3px; color:{ink}; }}
     QProgressBar::chunk {{ background:{accent}; border-radius:3px; }}
@@ -365,29 +751,120 @@ def stylesheet(dark):
     QSlider {{ background:transparent; }}
     QSlider::groove:horizontal {{ border:0; height:5px; background:{border}; border-radius:2px; }}
     QSlider::sub-page:horizontal {{ background:{accent}; border-radius:2px; }}
-    QSlider::handle:horizontal {{ margin:-5px 0; width:15px; background:{accent}; border-radius:7px; }}
-    QScrollBar:vertical {{ background:{sheet}; width:9px; margin:2px 0; }}
-    QScrollBar::handle:vertical {{ background:{border}; min-height:22px; border-radius:4px; }}
-    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
+    QSlider::handle:horizontal {{ margin:-5px 0; width:14px; height:14px; background:{accent}; border-radius:7px; }}
+    QScrollBar:vertical {{ background:transparent; width:8px; margin:4px 0; }}
+    QScrollBar::handle:vertical {{ background:{border_strong}; min-height:24px; border-radius:4px; }}
+    QScrollBar::handle:vertical:hover {{ background:{mute}; }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:transparent; height:0; }}
     QSplitter::handle {{ background:{bg}; width:8px; }}
     """.format(**theme_colors(dark))
 
 
-def block_text(value):
+def clean_cjk_spaces(text):
+    if not isinstance(text, str):
+        return ""
+    return _CJK_INNER_SPACE_RE.sub(r"\1", text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
+def join_pdf_lines(text):
+    """Reflow PDF-wrapped line endings within a single paragraph block."""
+    lines = [line.strip() for line in clean_cjk_spaces(text).split("\n") if line.strip()]
+    result = ""
+    for line in lines:
+        if not result:
+            result = line
+            continue
+        prev = result[-1]
+        nxt = line[0]
+        if prev == "-":
+            result += line
+        elif _CJK_CHAR_RE.search(prev) and _CJK_CHAR_RE.search(nxt):
+            result += line
+        else:
+            result += " " + line
+    return _CJK_INNER_SPACE_RE.sub(r"\1", result)
+
+
+def reflow_prose(text):
+    """Reflow paragraphs separated by blank lines while preserving paragraph labels."""
+    if not isinstance(text, str):
+        return ""
+    normalized = clean_cjk_spaces(text)
+    paragraphs = []
+    for raw_block in re.split(r"\n\s*\n", normalized):
+        stripped = raw_block.strip()
+        if not stripped:
+            continue
+        lines = stripped.splitlines()
+        # Keep short standalone paragraph labels (e.g. "[A]", "P1") on their own line if present
+        if len(lines) >= 2 and re.match(r"^(?:\[[A-Za-z0-9]+\]|P\d+)$", lines[0].strip()):
+            head = lines[0].strip()
+            body = join_pdf_lines("\n".join(lines[1:]))
+            paragraphs.append(f"{head}\n{body}" if body else head)
+        else:
+            paragraphs.append(join_pdf_lines(stripped))
+    return "\n\n".join(paragraphs)
+
+
+def format_subjective_prompt(text, section):
+    """Split paper source tag, Directions instructions, and body prose cleanly."""
+    if not isinstance(text, str):
+        return ""
+    lines = clean_cjk_spaces(text).split("\n")
+    parts = []
+    if lines and re.match(r"^\s*真题卷", lines[0]):
+        source = lines.pop(0).strip()
+        if source:
+            parts.append(source)
+    if section == "translation":
+        body_start = next(
+            (idx for idx, line in enumerate(lines) if re.match(r'^[\s“「（(《]*[\u3400-\u9fff]', line)),
+            -1,
+        )
+        if body_start > 0:
+            instr = reflow_prose("\n".join(lines[:body_start]))
+            body = reflow_prose("\n".join(lines[body_start:]))
+            if instr:
+                parts.append(instr)
+            if body:
+                parts.append(body)
+            return "\n\n".join(parts)
+    rest = reflow_prose("\n".join(lines))
+    if rest:
+        parts.append(rest)
+    return "\n\n".join(parts)
+
+
+def block_text(value, reflow=False, section=""):
     if value is None:
         return ""
     if isinstance(value, str):
-        return value.strip()
+        stripped = value.strip()
+        if not stripped:
+            return ""
+        if reflow:
+            if section in {"writing", "translation"}:
+                return format_subjective_prompt(stripped, section)
+            return reflow_prose(stripped)
+        return clean_cjk_spaces(stripped)
     if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, list):
-        return "\n".join(filter(None, map(block_text, value)))
+        sep = "\n\n" if reflow else "\n"
+        return sep.join(filter(None, (block_text(item, reflow=reflow, section=section) for item in value)))
     if isinstance(value, dict):
         if any(k in value for k in ("en", "cn", "text")):
             prefix = " · ".join(str(value[k]) for k in ("speaker", "label") if value.get(k))
-            body = "\n".join(str(value[k]) for k in ("text", "en", "cn") if value.get(k))
+            body = "\n".join(
+                clean_cjk_spaces(str(value[k]).strip()) if not reflow else reflow_prose(str(value[k]))
+                for k in ("text", "en", "cn") if value.get(k)
+            )
             return (prefix + "\n" + body).strip() if prefix else body
-        return "\n".join(block_text(item) for item in value.values() if isinstance(item, (str, list, dict)))
+        return "\n".join(
+            block_text(item, reflow=reflow, section=section)
+            for item in value.values() if isinstance(item, (str, list, dict))
+        )
     return ""
 
 
@@ -427,7 +904,10 @@ def aligned_translation(text):
 
 def material_text(material, section, references=False):
     content = material.get("content") or {}
-    blocks = [block_text(material.get("directions")), block_text(content.get("title"))]
+    blocks = [
+        block_text(material.get("directions"), reflow=True),
+        block_text(content.get("title")),
+    ]
     if section == "listening":
         groups = content.get("groups") or []
         if not references:
@@ -439,10 +919,11 @@ def material_text(material, section, references=False):
             if references:
                 blocks.append(block_text(group.get("lines")))
     else:
+        prose_fields = ("prompt", "passage", "passage2", "passages", "paragraphs", "texts", "instructions", "prose")
         for name in ("prompt", "passage", "passage2", "passages", "paragraphs", "texts", "sentences",
                      "instructions", "prose", "options"):
             if content.get(name):
-                blocks.append(block_text(content[name]))
+                blocks.append(block_text(content[name], reflow=(name in prose_fields), section=section))
         word_bank = content.get("word_bank") or []
         if word_bank:
             blocks.append("词库\n" + "   ".join(f"{word.get('key', '')}  {word.get('text', '')}" for word in word_bank))
@@ -458,6 +939,91 @@ def material_text(material, section, references=False):
         if section == "listening" and content.get("transcript"):
             blocks.append("听力原文\n" + block_text(content["transcript"]))
     return re.sub(r"__\((\d+)\)__", r"〔\1〕", "\n\n".join(filter(None, blocks))) or "本题暂无附加材料。"
+
+
+def set_reading_document(editor, text, dark=None):
+    """Populate a QTextEdit with editorial reading typography while keeping exact character offsets."""
+    if dark is None:
+        app = QApplication.instance()
+        dark = bool(app.property("cetDarkTheme")) if app is not None else False
+    colors = theme_colors(dark)
+
+    doc = editor.document()
+    doc.clear()
+    doc.setDocumentMargin(20)
+    cursor = QTextCursor(doc)
+
+    base_font = QFont("Segoe UI", 11)
+    base_font.setFamilies(["Segoe UI", "Microsoft YaHei UI"])
+    base_font.setPixelSize(15)
+
+    body_char = QTextCharFormat()
+    body_char.setFont(base_font)
+    body_char.setForeground(QColor(colors["ink"]))
+
+    meta_char = QTextCharFormat()
+    meta_font = QFont(base_font)
+    meta_font.setPixelSize(13)
+    meta_char.setFont(meta_font)
+    meta_char.setForeground(QColor(colors["mute"]))
+
+    dir_char = QTextCharFormat()
+    dir_font = QFont(base_font)
+    dir_font.setPixelSize(13)
+    dir_font.setItalic(True)
+    dir_char.setFont(dir_font)
+    dir_char.setForeground(QColor(colors["mute"]))
+
+    heading_char = QTextCharFormat()
+    heading_font = QFont(base_font)
+    heading_font.setPixelSize(15)
+    heading_font.setWeight(QFont.Weight.Bold)
+    heading_char.setFont(heading_font)
+    heading_char.setForeground(QColor(colors["accent"]))
+
+    lines = (text or "").split("\n")
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        is_meta = idx == 0 and stripped.startswith("真题卷")
+        is_directions = stripped.startswith("Directions:")
+        is_heading = (
+            stripped in _READING_HEADING_LINES
+            or bool(re.match(r"^(?:第\s+\d+\s+段|篇目\s+\d+\s+·\s+)", stripped))
+        )
+
+        block_fmt = QTextBlockFormat()
+        if not stripped:
+            block_fmt.setLineHeight(90, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setTopMargin(0)
+            block_fmt.setBottomMargin(0)
+        elif is_meta:
+            block_fmt.setLineHeight(150, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setTopMargin(0)
+            block_fmt.setBottomMargin(2)
+        elif is_directions:
+            block_fmt.setLineHeight(155, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setTopMargin(0)
+            block_fmt.setBottomMargin(4)
+        elif is_heading:
+            block_fmt.setLineHeight(150, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setTopMargin(8 if idx > 0 else 0)
+            block_fmt.setBottomMargin(3)
+        else:
+            block_fmt.setLineHeight(172, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setTopMargin(0)
+            block_fmt.setBottomMargin(4)
+
+        if idx == 0:
+            cursor.setBlockFormat(block_fmt)
+        else:
+            cursor.insertBlock(block_fmt)
+
+        fmt = meta_char if is_meta else dir_char if is_directions else heading_char if is_heading else body_char
+        if line:
+            cursor.insertText(line, fmt)
+
+    cursor.movePosition(QTextCursor.MoveOperation.Start)
+    editor.setTextCursor(cursor)
 
 
 def question_options(question, material):

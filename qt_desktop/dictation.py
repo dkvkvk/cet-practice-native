@@ -4,7 +4,7 @@ from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import QCheckBox, QDialog, QVBoxLayout
 
 from runtime import paper_title, read_json, write_json
-from ui import box, button, label, reader, toolbar
+from ui import box, button, label, reader, set_reading_document, toolbar
 
 
 def timestamp(milliseconds):
@@ -31,7 +31,7 @@ class DictationDialog(QDialog):
         player, tools = box("AudioShelf", 14, 8)
         tools.addWidget(audio)
         self.loop = QCheckBox("循环 A–B")
-        self.range = label("", "Kicker")
+        self.range = label("", "MonoLabel")
         self.set_a = button("设 A 点", lambda: self.set_marker(True))
         self.set_b = button("设 B 点", lambda: self.set_marker(False))
         tools.addLayout(toolbar(self.set_a, self.set_b, button("清除区间", self.clear_markers), self.loop, None, self.range))
@@ -47,7 +47,7 @@ class DictationDialog(QDialog):
         body.addWidget(draft_panel, 1)
         self.transcript = reader()
         self.transcript.setMinimumHeight(122)
-        self.transcript.setPlainText(references)
+        set_reading_document(self.transcript, references)
         reference_panel, reference_layout = box("Card", 12, 9)
         self.reveal = button("展开原文", self.toggle_reference)
         reference_layout.addLayout(toolbar(label("原文核对", "Heading"), None, self.reveal))

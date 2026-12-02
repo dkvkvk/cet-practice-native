@@ -1,0 +1,275 @@
+"""Zero-dependency Markdown-to-HTML renderer for the AI learning assistant."""
+import html
+import re
+
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+_BOLD_ITALIC_RE = re.compile(r"\*\*\*([^\n*]+?)\*\*\*")
+_BOLD_RE = re.compile(r"\*\*([^\n*]+?)\*\*|__([^\n_]+?)__")
+_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*]+?)\*(?!\*)")
+_ORDERED_RE = re.compile(r"^\s*\d+[.)]\s+(.*)$")
+_UNORDERED_RE = re.compile(r"^\s*[-*•]\s+(.*)$")
+_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
+_HR_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
+
+
+def _split_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
+
+
+def _format_inline(text: str, colors: dict) -> str:
+    escaped = html.escape(text, quote=True)
+    tokens: list[str] = []
+
+    def stash(fragment: str) -> str:
+        idx = len(tokens)
+        tokens.append(fragment)
+        return f"\x00TOK{idx}\x00"
+
+    def replace_code(match: re.Match) -> str:
+        code = match.group(1)
+        style = (
+            f"background-color:{colors['code_bg']}; color:{colors['ink']}; "
+            f"font-family:'Cascadia Mono','Consolas',monospace; font-size:13px; "
+            f"padding:1px 5px; border-radius:4px;"
+        )
+        return stash(f"<code style=\"{style}\">{code}</code>")
+
+    def replace_link(match: re.Match) -> str:
+        label_text, url = match.group(1), match.group(2)
+        return stash(
+            f"<a href=\"{url}\" style=\"color:{colors['accent']}; text-decoration:none; font-weight:600;\">{label_text}</a>"
+        )
+
+    escaped = _INLINE_CODE_RE.sub(replace_code, escaped)
+    escaped = _LINK_RE.sub(replace_link, escaped)
+    escaped = _BOLD_ITALIC_RE.sub(lambda m: f"<b><i>{m.group(1)}</i></b>", escaped)
+    escaped = _BOLD_RE.sub(lambda m: f"<b>{m.group(1) or m.group(2)}</b>", escaped)
+    escaped = _ITALIC_RE.sub(lambda m: f"<i>{m.group(1)}</i>", escaped)
+    for idx, fragment in enumerate(tokens):
+        escaped = escaped.replace(f"\x00TOK{idx}\x00", fragment)
+    return escaped
+
+
+def render_markdown_html(text: str, colors: dict) -> str:
+    """Convert Markdown text to clean, theme-aware HTML suitable for QTextEdit."""
+    if not text:
+        return ""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+
+        if not stripped:
+            i += 1
+            continue
+
+        # Fenced code block
+        if stripped.startswith("```"):
+            lang = stripped[3:].strip()
+            i += 1
+            code_lines: list[str] = []
+            while i < n and not lines[i].strip().startswith("```"):
+                code_lines.append(html.escape(lines[i]))
+                i += 1
+            if i < n:
+                i += 1
+            code_html = "<br/>".join(line_html.replace("  ", "&nbsp;&nbsp;") for line_html in code_lines)
+            lang_badge = (
+                f"<div style=\"font-size:11px; color:{colors['mute']}; margin-bottom:4px;\">{html.escape(lang)}</div>"
+                if lang else ""
+            )
+            out.append(
+                f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"10\" "
+                f"style=\"margin:6px 0 8px 0; background-color:{colors['code_bg']}; "
+                f"border:1px solid {colors['border']}; border-radius:8px;\">"
+                f"<tr><td style=\"font-family:'Cascadia Mono','Consolas',monospace; font-size:13px; "
+                f"line-height:1.5; color:{colors['ink']};\">{lang_badge}{code_html}</td></tr></table>"
+            )
+            continue
+
+        # Horizontal rule
+        if _HR_RE.match(line):
+            out.append(
+                f"<hr style=\"border:0; border-top:1px solid {colors['border']}; margin:10px 0;\"/>"
+            )
+            i += 1
+            continue
+
+        # Heading
+        heading = _HEADING_RE.match(stripped)
+        if heading:
+            level = len(heading.group(1))
+            sizes = {1: "17px", 2: "15.5px", 3: "14.5px", 4: "14px"}
+            top = "12px" if out else "4px"
+            content = _format_inline(heading.group(2).strip(), colors)
+            out.append(
+                f"<div style=\"font-size:{sizes[level]}; font-weight:700; color:{colors['ink']}; "
+                f"margin:{top} 0 5px 0; line-height:1.4;\">{content}</div>"
+            )
+            i += 1
+            continue
+
+        # GFM table
+        if "|" in line and i + 1 < n and _TABLE_SEP_RE.match(lines[i + 1]):
+            headers = _split_table_row(line)
+            i += 2
+            body_rows: list[list[str]] = []
+            while i < n and "|" in lines[i] and lines[i].strip():
+                body_rows.append(_split_table_row(lines[i]))
+                i += 1
+            col_count = max([len(headers), *(len(r) for r in body_rows)], default=1)
+            th_cells = "".join(
+                f"<th align=\"left\" style=\"background-color:{colors['sheet']}; color:{colors['ink']}; "
+                f"font-weight:700; font-size:13px; padding:6px 10px; "
+                f"border-bottom:1px solid {colors['border_strong']}; border-right:1px solid {colors['border']};\">"
+                f"{_format_inline(headers[c] if c < len(headers) else '', colors)}</th>"
+                for c in range(col_count)
+            )
+            tr_html = [f"<tr>{th_cells}</tr>"]
+            for row_idx, row in enumerate(body_rows):
+                row_bg = colors["faint"] if row_idx % 2 else colors["sheet"]
+                tds = "".join(
+                    f"<td style=\"background-color:{row_bg}; color:{colors['ink_soft']}; "
+                    f"font-size:13.5px; padding:6px 10px; line-height:1.5; "
+                    f"border-top:1px solid {colors['border']}; border-right:1px solid {colors['border']};\">"
+                    f"{_format_inline(row[c] if c < len(row) else '', colors)}</td>"
+                    for c in range(col_count)
+                )
+                tr_html.append(f"<tr>{tds}</tr>")
+            out.append(
+                f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
+                f"style=\"margin:6px 0 10px 0; border-collapse:collapse; border:1px solid {colors['border']};\">"
+                f"{''.join(tr_html)}</table>"
+            )
+            continue
+
+        # Blockquote
+        if stripped.startswith(">"):
+            quote_lines: list[str] = []
+            while i < n and lines[i].strip().startswith(">"):
+                quote_lines.append(_format_inline(lines[i].strip().lstrip(">").strip(), colors))
+                i += 1
+            out.append(
+                f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
+                f"style=\"margin:6px 0 8px 0; background-color:{colors['sheet']}; "
+                f"border-left:3px solid {colors['accent']};\">"
+                f"<tr><td style=\"padding:6px 12px; color:{colors['ink_soft']}; font-size:13.5px; line-height:1.6;\">"
+                f"{'<br/>'.join(quote_lines)}</td></tr></table>"
+            )
+            continue
+
+        # Unordered list
+        if _UNORDERED_RE.match(line):
+            items: list[str] = []
+            while i < n:
+                match = _UNORDERED_RE.match(lines[i])
+                if not match:
+                    break
+                items.append(
+                    f"<li style=\"margin:2px 0; line-height:1.6;\">{_format_inline(match.group(1), colors)}</li>"
+                )
+                i += 1
+            out.append(
+                f"<ul style=\"margin:4px 0 8px 0; padding-left:20px; color:{colors['ink']};\">{''.join(items)}</ul>"
+            )
+            continue
+
+        # Ordered list
+        if _ORDERED_RE.match(line):
+            items = []
+            while i < n:
+                match = _ORDERED_RE.match(lines[i])
+                if not match:
+                    break
+                items.append(
+                    f"<li style=\"margin:2px 0; line-height:1.6;\">{_format_inline(match.group(1), colors)}</li>"
+                )
+                i += 1
+            out.append(
+                f"<ol style=\"margin:4px 0 8px 0; padding-left:22px; color:{colors['ink']};\">{''.join(items)}</ol>"
+            )
+            continue
+
+        # Paragraph
+        para_lines: list[str] = []
+        while i < n:
+            cur = lines[i]
+            cur_stripped = cur.strip()
+            if (
+                not cur_stripped
+                or cur_stripped.startswith("```")
+                or cur_stripped.startswith(">")
+                or _HEADING_RE.match(cur_stripped)
+                or _HR_RE.match(cur)
+                or _UNORDERED_RE.match(cur)
+                or _ORDERED_RE.match(cur)
+                or ("|" in cur and i + 1 < n and _TABLE_SEP_RE.match(lines[i + 1]))
+            ):
+                break
+            para_lines.append(_format_inline(cur.lstrip(), colors))
+            i += 1
+        if para_lines:
+            out.append(
+                f"<p style=\"margin:4px 0 8px 0; line-height:1.65; color:{colors['ink']};\">{'<br/>'.join(para_lines)}</p>"
+            )
+
+    return "".join(out)
+
+
+def _format_user_text(text: str, colors: dict) -> str:
+    escaped = html.escape(text, quote=True).replace("\n", "<br/>")
+    return f"<div style=\"line-height:1.6; color:{colors['ink']}; font-size:14px;\">{escaped}</div>"
+
+
+def render_chat_document(
+    messages: list[dict],
+    colors: dict,
+    streaming: tuple[str, str] | None = None,
+) -> str:
+    """Render full chat transcript HTML with user and assistant bubbles."""
+    turns: list[tuple[str, str, bool]] = []
+    for item in messages:
+        is_user = item.get("role") == "user"
+        title = item.get("title") or ("我" if is_user else "AI 学习助手")
+        turns.append((title, item.get("content", ""), is_user))
+    if streaming is not None:
+        turns.append(("AI 学习助手", streaming[1] if isinstance(streaming, tuple) else str(streaming), False))
+
+    blocks: list[str] = []
+    for title, content, is_user in turns:
+        align = "right" if is_user else "left"
+        width = "74%" if is_user else "90%"
+        bg = colors["selected"] if is_user else colors["faint"]
+        border = colors["selected_border"] if is_user else colors["border"]
+        body_html = _format_user_text(content, colors) if is_user else render_markdown_html(content, colors)
+        if not body_html:
+            body_html = f"<span style=\"color:{colors['mute']};\">…</span>"
+        blocks.append(
+            f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"margin:0 0 12px 0;\">"
+            f"<tr><td align=\"{align}\">"
+            f"<table width=\"{width}\" cellspacing=\"0\" cellpadding=\"0\" "
+            f"style=\"background-color:{bg}; border:1px solid {border}; border-radius:10px;\">"
+            f"<tr><td style=\"padding:11px 15px;\">"
+            f"<div style=\"font-size:12px; font-weight:700; color:{colors['accent']}; margin-bottom:5px;\">"
+            f"{html.escape(title)}</div>"
+            f"{body_html}"
+            f"</td></tr></table>"
+            f"</td></tr></table>"
+        )
+
+    return (
+        "<html><body style=\"margin:0; padding:0; font-family:'Microsoft YaHei UI','Segoe UI',sans-serif; "
+        f"font-size:14px; color:{colors['ink']};\">"
+        f"{''.join(blocks)}</body></html>"
+    )

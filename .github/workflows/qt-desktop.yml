@@ -73,7 +73,7 @@ jobs:
             '--exclude-module','PySide6.QtWebEngineCore','--exclude-module','PySide6.QtWebEngineWidgets',
             '--exclude-module','PySide6.QtWebEngineQuick','--exclude-module','PySide6.QtWebChannel'
           )
-          foreach ($asset in @('app.ico','content-index.json','upstream-index.json','words.tsv','cet4ListeningCues.json','cet6ListeningCues.json','CETStudySans.ttf','OFL-NotoSansSC.txt')) {
+          foreach ($asset in @('app.ico','content-index.json','upstream-index.json','words.tsv','cet4ListeningCues.json','cet6ListeningCues.json','CETStudySans.ttf','CETStudySans-Bold.ttf','OFL-NotoSansSC.txt')) {
             $opts += '--add-data', ((Join-Path $assets $asset) + ':assets')
           }
           python -m PyInstaller @opts qt_desktop/desktop_main.py

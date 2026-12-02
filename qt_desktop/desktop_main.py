@@ -8,7 +8,7 @@ import sys
 import threading
 
 from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon, QRawFont
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QSizePolicy,
     QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
@@ -17,7 +17,7 @@ from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage
 from assistant import AssistantPanel
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
-from ui import (ChoiceBox, Job, box, button, choose, divider, highlight_column, label, menu_button, metric_strip,
+from ui import (AppStyle, ChoiceBox, Job, box, button, choose, divider, highlight_column, label, menu_button, metric_strip,
                 navigation_icon, opened_file, reader, scroll_body, set_rows, stylesheet, table, toolbar)
 from tools_dialogs import LanDialog, UpdateDialog
 from study_plans import MockSetup, StudyReport, TodayPage, coach_snapshot
@@ -668,10 +668,12 @@ class Preferences(QWidget):
         self.pdf_folder = ""
         self.pdf = label("", "Muted")
         pdf_button = button("选择目录…", self.choose_pdf)
-        for title, control in (("外观主题", self.theme_choice), ("考试范围", self.exam_choice), ("原卷 PDF 目录", pdf_button)):
+        pdf_rows = (("外观主题", self.theme_choice), ("考试范围", self.exam_choice), ("原卷 PDF 目录", pdf_button))
+        for idx, (title, control) in enumerate(pdf_rows):
             control.setFixedWidth(208)
             content.addLayout(toolbar(label(title), None, control))
-            content.addWidget(divider())
+            if idx < len(pdf_rows) - 1:
+                content.addWidget(divider())
         content.addWidget(self.pdf)
         body.addWidget(settings)
         self.saved = label("", "Muted")
@@ -805,10 +807,13 @@ class Window(QMainWindow):
         shell = QHBoxLayout(main)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
-        sidebar, sidebar_body = box("Sidebar", 14, 4)
-        sidebar.setFixedWidth(214)
-        sidebar_body.addWidget(label("CET Practice", "Brand"))
-        sidebar_body.addSpacing(13)
+        sidebar, sidebar_body = box("Sidebar", 16, 4)
+        sidebar.setFixedWidth(226)
+        brand_box, brand_layout = box("Flat", 4, 2)
+        brand_layout.addWidget(label("英语研习室", "Brand"))
+        brand_layout.addWidget(label("CET Practice", "BrandSub"))
+        sidebar_body.addWidget(brand_box)
+        sidebar_body.addSpacing(10)
         sidebar_body.addWidget(label("考试范围", "NavGroup"))
         self.selector = ChoiceBox()
         self.selector.setAccessibleName("考试类别")
@@ -855,6 +860,7 @@ class Window(QMainWindow):
         self.setCentralWidget(main)
         self.set_theme(self.prefs.get("dark", False), save=False)
         self.go("today")
+        QTimer.singleShot(0, self.setFocus)
         if self.content.bank_ready():
             QTimer.singleShot(50, self.prepare)
         elif self.content.database.is_file():
@@ -1114,11 +1120,20 @@ def create_application():
     app = QApplication(sys.argv)
     app.setApplicationName("CET Practice")
     app.setApplicationVersion(VERSION)
-    app.setStyle("Fusion")
-    font = ASSETS / "CETStudySans.ttf"
-    font_id = QFontDatabase.addApplicationFont(str(font)) if font.is_file() else -1
-    names = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-    app.setFont(QFont(names[0] if names else "Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif", 10))
+    app.setStyle(AppStyle())
+    for filename in ("CETStudySans.ttf", "CETStudySans-Bold.ttf"):
+        font_file = ASSETS / filename
+        if font_file.is_file():
+            QFontDatabase.addApplicationFont(str(font_file))
+    family = "Microsoft YaHei UI" if sys.platform == "win32" else "Sans Serif"
+    probe = QRawFont.fromFont(QFont(family, 10))
+    if not (probe.isValid() and probe.supportsCharacter(ord("研"))):
+        if "CET Study Sans" in QFontDatabase.families():
+            family = "CET Study Sans"
+    app_font = QFont(family, 10)
+    app_font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
+    app_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    app.setFont(app_font)
     icon = ASSETS / "app.ico"
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
