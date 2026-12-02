@@ -653,6 +653,14 @@ def stylesheet(dark):
     QPushButton#AccentSoft:hover {{ background:{hover}; border-color:{accent}; }}
     QPushButton#AccentSoft:disabled {{ color:{disabled}; background:{faint}; border-color:{border}; }}
 
+    QPushButton#MiniAction {{
+        color:{accent}; background:{sheet}; border:1px solid {selected_border};
+        border-radius:8px; padding:6px 11px; min-height:20px; font-size:13px; font-weight:600;
+    }}
+    QPushButton#MiniAction:hover {{ background:{selected}; border-color:{accent}; }}
+    QPushButton#MiniAction:pressed {{ background:{hover}; border-color:{focus}; }}
+    QPushButton#MiniAction:disabled {{ color:{disabled}; background:{faint}; border-color:{border}; }}
+
     QPushButton#Quiet {{
         color:{accent}; background:transparent; border-color:transparent; font-weight:400;
         padding:6px 12px;

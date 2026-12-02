@@ -10,7 +10,7 @@ from PySide6.QtCore import QEvent, QSize, QThreadPool, QTimer, QUrl, Qt
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
-    QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMessageBox, QRadioButton, QScrollArea, QSlider, QSplitter,
+    QInputDialog, QLabel, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QRadioButton, QScrollArea, QSlider, QSplitter,
     QTextEdit, QVBoxLayout, QWidget)
 
 from runtime import ASSETS, exam_of, paper_title, read_json, section_title
@@ -463,6 +463,12 @@ class Practice(QDialog):
         self.verdict = label("", "Kicker")
         self.detail_button = button("解析与笔记", self.details, "Quiet")
         self.ask = button("问 AI", self.ask_assistant, "AccentSoft")
+        self.ask_more = button("更多 AI ▾", style="MiniAction")
+        self.ask_more.setAccessibleName("更多 AI 功能")
+        self.ask_more.setToolTip("针对当前题目或选中文本选择专项 AI 功能")
+        self.ask_menu = QMenu(self.ask_more)
+        self.ask_menu.aboutToShow.connect(self._populate_ai_menu)
+        self.ask_more.setMenu(self.ask_menu)
         self.prev = button("← 上一题", lambda: self.step(-1))
         self.next = button("下一题 →", lambda: self.step(1))
         question_bar = toolbar(self.question_title, self.shuffle)
@@ -489,7 +495,7 @@ class Practice(QDialog):
         self.choice_layout = choice_layout
         choice_scroll.setWidget(choice_content)
         answer_body.addWidget(choice_scroll, 1)
-        answer_body.addLayout(toolbar(self.detail_button, self.ask, None, button("清除答案", self.clear_answer, "Quiet")))
+        answer_body.addLayout(toolbar(self.detail_button, self.ask, self.ask_more, None, button("清除答案", self.clear_answer, "Quiet")))
         columns.addWidget(answer)
         columns.addWidget(nav)
         columns.setSizes([440, 410, 195])
@@ -658,6 +664,7 @@ class Practice(QDialog):
         self.translation.setEnabled(self.reviewing)
         self.detail_button.setEnabled(not testing and (not self.listening or self.reviewing))
         self.ask.setEnabled(not testing)
+        self.ask_more.setEnabled(not testing)
         self.pdf_button.setEnabled(not testing)
         self.star.setEnabled(True)
         self.prev.setEnabled(self.navigation.currentRow() > 0)
@@ -683,6 +690,86 @@ class Practice(QDialog):
         set_reading_document(self.material, material_text(self.material_data, q["section"], self.reviewing and self.translation.isChecked()))
         self.apply_marks()
         self.image.setVisible(self.image_key() is not None)
+
+    def _question_context_draft(self, mode, allow_write=False):
+        selected, sentence = selected_sentence(self.material.textCursor())
+        question = self.current
+        subjective = question.get("qtype") in {"essay", "translation"}
+        material_excerpt = self.material.toPlainText()[:12000].strip()
+
+        if mode in {"sentence", "vocabulary"}:
+            if selected:
+                return f"选中的内容\n{selected}\n\n所在原句\n{sentence}"
+            target_label = "重点词汇、短语及容易混淆的用法" if mode == "vocabulary" else "关键长难句的主干结构与修饰关系"
+            focus_text = material_excerpt[:9000] if subjective else (self.stem.text().strip() or material_excerpt[:4000])
+            return f"请分析下面这段题目材料中的{target_label}：\n\n{focus_text}\n\n参考材料\n{material_excerpt[:6000]}"
+
+        if mode in {"polish", "composition"}:
+            draft_text = self.draft.toPlainText().strip() or "（当前尚未填写草稿，请先结合题目要求给出破题思路、得分要点与参考范文。）"
+            return f"题目\n{material_excerpt[:9000]}\n\n我的草稿\n{draft_text}"
+
+        if mode == "keywords":
+            action_note = (
+                "请提炼 5-8 个高频核心词与常考同义替换，并调用工具将最值得复习的重点词直接加入我的单词本。"
+                if allow_write
+                else "请从下面材料中提炼 5-8 个高频核心词、短语及阅读/听力常考同义替换。"
+            )
+            return f"{action_note}\n\n题干\n{self.stem.text()}\n\n材料\n{material_excerpt}"
+
+        if mode == "diagnosis":
+            return (
+                f"请读取我近期的作答统计与待复盘错题，重点诊断「{section_title(question)}」"
+                f"（第 {question.get('q_no', '—')} 题，{paper_title(self.paper)}）同类题型的常见失分原因，"
+                f"并给出未来 3 天的针对性练习建议。\n\n当前题目预览\n{self.stem.text()[:600]}"
+            )
+
+        options = self.display_options(question)
+        rendered = "\n".join(f"{caption}. {text}" for caption, _, text in options)
+        choices = {key: caption for caption, key, _ in options}
+        answer = self.answers.get(question["uid"])
+        result = ((self.session.get("result") or {}).get("detail") or {}).get(question["uid"], {})
+        response = f"\n我的作答 {choices.get(answer, answer)}" if answer else ""
+        key = result.get("answer") if self.reviewing else None
+        reference = f"\n参考答案 {choices.get(key, key)}" if key else ""
+        return f"题目\n{self.stem.text()}\n{rendered}{response}{reference}\n\n材料\n{material_excerpt}"
+
+    def ask_assistant_mode(self, mode, *, read_records=False, allow_write=False):
+        draft = self._question_context_draft(mode, allow_write=allow_write)
+        self.app.show_assistant(draft[:24000], self, task=mode, read_records=read_records, allow_write=allow_write)
+
+    def _populate_ai_menu(self):
+        self.ask_menu.clear()
+        subjective = self.current.get("qtype") in {"essay", "translation"}
+        if subjective:
+            groups = (
+                ("评分与高分润色", "polish", False, False),
+                ("逐句语法与表达点评", "composition", False, False),
+                ("提炼亮点词并加入单词本", "keywords", False, True),
+                None,
+                ("长难句拆解", "sentence", False, False),
+                ("划词语境精讲", "vocabulary", False, False),
+            )
+        else:
+            groups = (
+                ("解题思路提示（不剧透）", "hint", False, False),
+                ("逐项精讲与干扰项排除", "options", False, False),
+                None,
+                ("长难句拆解", "sentence", False, False),
+                ("划词语境精讲", "vocabulary", False, False),
+                ("高频词与同义替换提炼", "keywords", False, False),
+                ("提炼高频词并加入单词本", "keywords", False, True),
+            )
+        groups = (*groups, None, ("结合本机错题做归因诊断", "diagnosis", True, False))
+        for item in groups:
+            if item is None:
+                self.ask_menu.addSeparator()
+                continue
+            caption, mode, read_records, allow_write = item
+            action = self.ask_menu.addAction(caption)
+            action.triggered.connect(
+                lambda _=False, m=mode, r=read_records, w=allow_write:
+                self.ask_assistant_mode(m, read_records=r, allow_write=w)
+            )
 
     def ask_assistant(self):
         selected, sentence = selected_sentence(self.material.textCursor())

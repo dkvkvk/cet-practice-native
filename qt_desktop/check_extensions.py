@@ -95,6 +95,10 @@ def verify_esq(window, app, temporary, report):
     practice = Practice(window, sid)
     practice.show()
     app.processEvents()
+    assert practice.ask_more.isVisible() and practice.ask_more.isEnabled()
+    practice._populate_ai_menu()
+    menu_labels = [a.text() for a in practice.ask_menu.actions() if not a.isSeparator()]
+    assert len(menu_labels) >= 6 and any("高频词" in t for t in menu_labels) and any("错题" in t for t in menu_labels)
     assert practice.image_key() and window.content.esq_asset(practice.image_key()).is_file()
     assert "They practice after class." not in practice.material.toPlainText()
     practice.audio.output.setMuted(True)
@@ -337,6 +341,12 @@ def verify_assistant(window, app, report):
         coach.send()
         until(app, lambda: coach.job is None)
         assert "已结合本机汇总" in coach.chat.toPlainText() and "词卡进度" in coach.sources.text(), diag()
+        assert coach.quick_actions.isVisible() and len([a for a in coach.quick_menu.actions() if not a.isSeparator()]) >= 6
+        diagnosis_action = next(a for a in coach.quick_menu.actions() if "错题归因诊断" in a.text())
+        diagnosis_action.trigger()
+        assert coach.task_key() == "diagnosis" and coach.use_records.isChecked() and "待复盘错题" in coach.prompt.toPlainText()
+        coach.prompt.clear()
+        coach.use_records.setChecked(False)
         window.go("review")
         visited = []
         def visit_context(dialog_window):

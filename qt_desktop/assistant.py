@@ -6,7 +6,7 @@ import os
 from PySide6.QtCore import QObject, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QLineEdit, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout,
+                               QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QTextEdit, QVBoxLayout,
                                QWidget)
 
 from assistant_client import TASKS, ask_model, chat_endpoint
@@ -169,6 +169,7 @@ class AssistantPanel(QWidget):
         self._live_text = None
         self._live_tools = []
         self._committed_words = []
+        self._last_template = ""
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(60)
@@ -183,11 +184,16 @@ class AssistantPanel(QWidget):
         for key, (name, _) in TASKS.items():
             self.task.addItem(name, key)
         self.task.setMinimumWidth(168)
+        self.quick_actions = button("快捷功能 ▾", style="MiniAction")
+        self.quick_actions.setAccessibleName("更多 AI 快捷功能")
+        self.quick_actions.setToolTip("一键填充高频 AI 学习任务模板")
+        self.quick_menu = self._build_quick_menu()
+        self.quick_actions.setMenu(self.quick_menu)
         self.model = label("", "Muted")
         self.model.setAccessibleName("已选模型")
         self.settings = button("模型配置", self.configure)
         self.reset = button("清空对话", self.clear, "Quiet")
-        layout.addLayout(toolbar(self.task, None, self.model, self.settings))
+        layout.addLayout(toolbar(self.task, self.quick_actions, None, self.model, self.settings))
 
         self.copy_reply = button("复制回复", self.copy_latest, "Quiet")
         self.context = QCheckBox("带上近期对话")
@@ -235,7 +241,104 @@ class AssistantPanel(QWidget):
         self.refresh()
         self.set_busy(False)
 
-    def prepare(self, draft, task):
+    def _build_quick_menu(self):
+        menu = QMenu(self.quick_actions)
+        items = (
+            (
+                "错题归因诊断（读取本机错题）",
+                "diagnosis",
+                "请读取我近期的作答统计与待复盘错题，分析主要薄弱题型和重复出错原因，并给出未来 3 天的针对性纠错清单。",
+                True,
+                False,
+                False,
+            ),
+            (
+                "个性化今日复习计划（读取学习汇总）",
+                "coach",
+                "请结合我当前的到期词卡数量和近期各题型正确率，为我安排一份今日 30 分钟按优先级排序的复习计划。",
+                True,
+                False,
+                False,
+            ),
+            (
+                "到期词卡串联精讲（读取到期词卡）",
+                "vocabulary",
+                "请读取我当前到期的词卡列表，挑出最容易混淆的核心词汇，用词根或语境对比帮我串联记忆一遍。",
+                True,
+                False,
+                False,
+            ),
+            None,
+            (
+                "写作 / 翻译评分与高分润色",
+                "polish",
+                "请按四六级/考研评分标准为下面的写作或翻译估分、逐句批改并给出高分升格范文：\n\n【题目要求】\n\n【我的草稿】\n",
+                False,
+                False,
+                True,
+            ),
+            (
+                "高频词提炼并加入单词本",
+                "keywords",
+                "请从下面这段阅读或听力材料中提炼 5-8 个高频核心词与常考同义替换，并将最值得复习的重点词直接加入我的单词本：",
+                False,
+                True,
+                True,
+            ),
+            (
+                "长难句拆解与语境精讲",
+                "sentence",
+                "请拆解下面这个长难句的主干、从句和修饰关系，给出自然译文，并讲解其中的重点词与搭配：",
+                False,
+                False,
+                True,
+            ),
+        )
+        for spec in items:
+            if spec is None:
+                menu.addSeparator()
+                continue
+            caption, task, template, read_records, allow_write, wrap_existing = spec
+            action = menu.addAction(caption)
+            action.triggered.connect(
+                lambda _=False, t=task, p=template, r=read_records, w=allow_write, we=wrap_existing:
+                self.apply_quick_action(t, p, read_records=r, allow_write=w, wrap_existing=we)
+            )
+        return menu
+
+    def apply_quick_action(self, task, template, *, read_records=False, allow_write=False, wrap_existing=False):
+        if self.job is not None:
+            return
+        idx = self.task.findData(task)
+        if idx >= 0:
+            self.task.setCurrentIndex(idx)
+        self.context.setChecked(False)
+        can_read = self.snapshot_provider is not None
+        can_write = self.on_words_added is not None or can_read
+        self.use_records.setChecked(bool(read_records and can_read))
+        self.allow_write.setChecked(bool(allow_write and can_write))
+        self.sources.hide()
+        existing = self.prompt.toPlainText().strip()
+        if wrap_existing and existing and existing != self._last_template.strip():
+            new_text = f"{template.rstrip()}\n\n{existing}"
+        else:
+            new_text = template
+        self._last_template = new_text
+        self.prompt.setPlainText(new_text)
+        cursor = self.prompt.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.prompt.setTextCursor(cursor)
+        self.prompt.setFocus()
+        flags = []
+        if self.use_records.isChecked():
+            flags.append("读取学习数据")
+        if self.allow_write.isChecked():
+            flags.append("允许添加词卡")
+        mode_name = TASKS.get(self.task_key(), ("学习助手",))[0]
+        extra = f"，已开启{'与'.join(flags)}" if flags else ""
+        self.status.setText(f"已套用「{mode_name}」模板{extra}，确认或补充内容后点击发送。")
+
+    def prepare(self, draft, task, *, read_records=False, allow_write=False):
         if not draft:
             return
         if self.job is not None:
@@ -244,13 +347,25 @@ class AssistantPanel(QWidget):
         previous = self.prompt.toPlainText().strip()
         if previous and previous != draft.strip() and not choose(self, "用这次的内容替换未发送的问题？", "AI 学习助手"):
             return
-        self.task.setCurrentIndex(self.task.findData(task))
+        idx = self.task.findData(task)
+        if idx >= 0:
+            self.task.setCurrentIndex(idx)
         self.context.setChecked(False)
-        self.use_records.setChecked(False)
-        self.allow_write.setChecked(False)
+        can_read = self.snapshot_provider is not None
+        can_write = self.on_words_added is not None or can_read
+        self.use_records.setChecked(bool(read_records and can_read))
+        self.allow_write.setChecked(bool(allow_write and can_write))
         self.sources.hide()
+        self._last_template = draft.strip()
         self.prompt.setPlainText(draft)
         self.prompt.setFocus()
+        if self.use_records.isChecked() or self.allow_write.isChecked():
+            flags = []
+            if self.use_records.isChecked():
+                flags.append("读取学习数据")
+            if self.allow_write.isChecked():
+                flags.append("允许添加词卡")
+            self.status.setText(f"已带入题目内容并勾选{'与'.join(flags)}，确认后点击发送。")
 
     def task_key(self):
         return self.task.currentData() or "general"
@@ -531,7 +646,7 @@ class AssistantPanel(QWidget):
         QThreadPool.globalInstance().start(job)
 
     def set_busy(self, busy):
-        for control in (self.submit, self.settings, self.task, self.context, self.use_records, self.allow_write):
+        for control in (self.submit, self.settings, self.task, self.quick_actions, self.context, self.use_records, self.allow_write):
             control.setEnabled(not busy)
         self.reset.setEnabled(bool(self.messages) and not busy)
         self.preview_records.setEnabled(not busy and bool(self.snapshot))

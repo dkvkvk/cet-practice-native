@@ -890,11 +890,11 @@ class Window(QMainWindow):
         self.study_action(self.today.refresh)
         return added
 
-    def show_assistant(self, draft="", parent=None, task="general"):
+    def show_assistant(self, draft="", parent=None, task="general", *, read_records=False, allow_write=False):
         panel = self.assistant_panel()
         if not isinstance(parent, QDialog):
             self.go("assistant")
-            panel.prepare(draft, task)
+            panel.prepare(draft, task, read_records=read_records, allow_write=allow_write)
             return
         if panel.job is not None:
             QMessageBox.information(parent, "AI 学习助手", "已有一条回复正在生成，稍后可再打开这道题提问。")
@@ -906,7 +906,7 @@ class Window(QMainWindow):
         dialog_layout.setContentsMargins(0, 0, 0, 0)
         dialog_layout.addWidget(panel)
         try:
-            panel.prepare(draft, task)
+            panel.prepare(draft, task, read_records=read_records, allow_write=allow_write)
             dialog.exec()
         finally:
             panel.cancel_reply()

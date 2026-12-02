@@ -127,7 +127,8 @@ def verify(application, output):
         application.processEvents()
         panel = window.assistant
         assert panel.task_key() == "coach" and not panel.use_records.isChecked()
-        assert visible_inside(panel.submit) and visible_inside(panel.preview_records)
+        assert visible_inside(panel.submit) and visible_inside(panel.preview_records) and visible_inside(panel.quick_actions)
+        assert len([a for a in panel.quick_menu.actions() if not a.isSeparator()]) >= 6
         assert window.grab().save(str(output / "installed-assistant.png"))
         window.close()
         application.processEvents()
