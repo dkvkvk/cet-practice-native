@@ -76,17 +76,18 @@ def trusted_url(url):
 
 
 @contextmanager
-def release_response(client, url, stop, *, method="GET"):
+def release_response(client, url, stop, *, method="GET", headers=None, ok_statuses=(200,)):
+    extra = {**REQUEST_HEADERS, **(headers or {})}
     for _ in range(5):
         trusted_url(url)
         if stop.is_set():
             raise Cancelled()
-        with client.stream(method, url, headers=REQUEST_HEADERS) as response:
+        with client.stream(method, url, headers=extra) as response:
             redirect = response.headers.get("Location")
             if response.is_redirect and redirect:
                 url = urljoin(url, redirect)
                 continue
-            if response.status_code != 200:
+            if response.status_code not in ok_statuses:
                 raise UpdateHTTPError(response.status_code)
             yield response
             return
@@ -168,15 +169,41 @@ def fetch_installer(update, directory, progress, stop, transport=None):
     target = directory / update.filename
     temp = directory / f".{uuid4().hex}.partial"
     digest = hashlib.sha256()
+    consumed = 0
     try:
-        with httpx.Client(timeout=30, transport=transport) as client, temp.open("wb") as out:
-            consumed = 0
-            for block in response_bytes(client, update.url, update.size, progress, stop):
-                if not consumed and block[:2] != b"MZ":
-                    raise RuntimeError("下载的文件不是 Windows 安装程序。")
-                consumed += len(block)
-                digest.update(block)
-                out.write(block)
+        with temp.open("wb") as out:
+            for attempt in range(4):
+                if stop.is_set():
+                    raise Cancelled()
+                req_headers = {"Range": f"bytes={consumed}-"} if consumed > 0 else None
+                ok_statuses = (200, 206) if consumed > 0 else (200,)
+                try:
+                    with httpx.Client(timeout=45, transport=transport) as client:
+                        with release_response(client, update.url, stop, headers=req_headers, ok_statuses=ok_statuses) as response:
+                            if consumed > 0:
+                                content_range = response.headers.get("Content-Range", "")
+                                if response.status_code != 206 or not content_range.startswith(f"bytes {consumed}-"):
+                                    out.seek(0)
+                                    out.truncate(0)
+                                    consumed = 0
+                                    digest = hashlib.sha256()
+                            for block in response.iter_bytes(16384):
+                                if stop.is_set():
+                                    raise Cancelled()
+                                if not consumed and block[:2] != b"MZ":
+                                    raise RuntimeError("下载的文件不是 Windows 安装程序。")
+                                consumed += len(block)
+                                if consumed > update.size:
+                                    raise RuntimeError("更新文件超出预期大小。")
+                                digest.update(block)
+                                out.write(block)
+                                progress(int(consumed * 100 / update.size))
+                    break
+                except (httpx.RequestError, httpx.StreamError, OSError) as error:
+                    if attempt == 3:
+                        raise RuntimeError("下载过程中网络连接中断，请重试「下载更新」或点击「打开 Releases」用浏览器下载。") from error
+                    if stop.wait(1.0 * (attempt + 1)):
+                        raise Cancelled()
         if consumed != update.size or digest.hexdigest() != update.digest:
             raise RuntimeError("安装包未通过大小和 SHA-256 校验。")
         if stop.is_set():
