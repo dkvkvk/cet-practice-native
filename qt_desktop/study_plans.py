@@ -283,7 +283,7 @@ class StudyReport(QWidget):
                 tile.setToolTip(detail)
                 tile.setAccessibleName(detail)
                 tile.setStyleSheet(f"background: {fills[level]}; color: {colors['ink']};"
-                                   f"border: 1px solid {colors['border']}; border-radius: 5px;")
+                                   f"border: 1px solid {colors['border']}; border-radius: 9px;")
         mistakes = top_missed_letters(study)
         self.spelling_mistakes.setText("    ".join(f"{index}  {key} × {hits}" for index, (key, hits) in enumerate(mistakes, 1))
                                        if mistakes else "暂无错按字母。")

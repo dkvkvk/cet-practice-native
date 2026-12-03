@@ -12,8 +12,9 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
 
 from assistant_client import TASKS, ask_model, chat_endpoint
 from markdown_view import render_chat_document
+from prompts import TASK_GROUPS, VISIBLE_TASKS
 from runtime import read_json, write_json
-from ui import ChoiceBox, Job, box, button, choose, label, reader, theme_colors, toolbar
+from ui import ChoiceBox, Job, box, button, choose, label, reader, rounded_menu, theme_colors, toolbar
 
 GENERAL_THREAD = "general"
 GENERAL_TITLE = "总对话（随时询问）"
@@ -259,13 +260,29 @@ class _ChatViewMixin:
         self._committed_words = []
         self._context_one_shot = False
         self._shutting_down = False
+        self._active_task = "general"
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(60)
         self._render_timer.timeout.connect(self._flush_stream_render)
 
     def task_key(self):
-        return self.task.currentData() or "general"
+        return self._active_task or "general"
+
+    def set_active_task(self, task):
+        key = task if task in TASKS else "general"
+        self._active_task = key
+        if hasattr(self, "task"):
+            shown = key if key in VISIBLE_TASKS else TASK_GROUPS.get(key, "general")
+            idx = self.task.findData(shown)
+            if idx >= 0:
+                self.task.blockSignals(True)
+                self.task.setCurrentIndex(idx)
+                self.task.blockSignals(False)
+        if hasattr(self, "mode_badge"):
+            self.mode_badge.setText(TASKS[key][0])
+        if hasattr(self, "update_coach_controls"):
+            self.update_coach_controls()
 
     def _render_chat(self, scroll_bottom=False, keep_scroll=False):
         colors = theme_colors(bool(QApplication.instance().property("cetDarkTheme")))
@@ -544,12 +561,13 @@ class AssistantPanel(_ChatViewMixin, QWidget):
         layout.addWidget(label("按试卷号自动归档对话，也可切到「总对话」随时提问；Agent 支持按需查询本机学习数据。", "Muted"))
         self.task = ChoiceBox()
         self.task.setAccessibleName("辅导方式")
-        for key, (name, _) in TASKS.items():
-            self.task.addItem(name, key)
-        self.task.setMinimumWidth(168)
-        self.quick_actions = button("快捷功能 ▾", style="MiniAction")
+        for key in VISIBLE_TASKS:
+            self.task.addItem(TASKS[key][0], key)
+        self.task.activated.connect(lambda idx: self.set_active_task(self.task.itemData(idx)))
+        self.task.setMinimumWidth(148)
+        self.quick_actions = button("快捷模板 ▾", style="MiniAction")
         self.quick_actions.setAccessibleName("更多 AI 快捷功能")
-        self.quick_actions.setToolTip("一键填充高频 AI 学习任务模板")
+        self.quick_actions.setToolTip("一键填充常用学习模板")
         self.quick_menu = self._build_quick_menu()
         self.quick_actions.setMenu(self.quick_menu)
         self.model = label("", "Muted")
@@ -758,10 +776,10 @@ class AssistantPanel(_ChatViewMixin, QWidget):
         self.status.setText("已删除该试卷对话并切回总对话。")
 
     def _build_quick_menu(self):
-        menu = QMenu(self.quick_actions)
+        menu = rounded_menu(self.quick_actions)
         items = (
             (
-                "错题归因诊断（读取本机错题）",
+                "错题归因诊断",
                 "diagnosis",
                 "请读取我近期的作答统计与待复盘错题：\n1. 按题型归纳主要薄弱点与重复出错原因；\n2. 给出未来 3 天的针对性练习量与复盘纠错清单。",
                 True,
@@ -769,24 +787,16 @@ class AssistantPanel(_ChatViewMixin, QWidget):
                 False,
             ),
             (
-                "个性化今日复习计划（读取学习汇总）",
+                "今日复习计划",
                 "coach",
                 "请读取我当前的到期词卡与近期各题型正确率，为我安排一份今日 30 分钟按优先级排序的复习计划（精确到分钟与具体任务）。",
                 True,
                 False,
                 False,
             ),
-            (
-                "到期词卡串联精讲（读取到期词卡）",
-                "vocabulary",
-                "请读取我当前到期的词卡列表，筛选 5-8 个最容易混淆的核心词汇，按词根/主题或语境对比帮我串联记忆一遍。",
-                True,
-                False,
-                False,
-            ),
             None,
             (
-                "写作 / 翻译评分与高分润色",
+                "作文 / 翻译润色",
                 "polish",
                 "【提问目标】\n请按对应考试评分标准为我的写作/翻译估分、逐句批改并给出两档高分润色范文。\n\n【题目要求】\n（在这里粘贴题目要求）\n\n【我的草稿】\n",
                 False,
@@ -794,19 +804,11 @@ class AssistantPanel(_ChatViewMixin, QWidget):
                 True,
             ),
             (
-                "高频词提炼并加入单词本",
+                "提炼高频词入词本",
                 "keywords",
                 "【提问目标】\n请从下面材料中提炼 5-8 个高频核心词与常考同义替换，并调用工具将最值得复习的重点词直接加入我的单词本。\n\n【原文材料】\n",
                 False,
                 True,
-                True,
-            ),
-            (
-                "长难句拆解与语境精讲",
-                "sentence",
-                "【提问目标】\n请拆解下面这个长难句的主干、从句和修饰关系，给出自然中文译文，并讲解核心重点词与仿写句式。\n\n【选中句子】\n",
-                False,
-                False,
                 True,
             ),
         )
@@ -825,9 +827,7 @@ class AssistantPanel(_ChatViewMixin, QWidget):
     def apply_quick_action(self, task, template, *, read_records=False, allow_write=False, wrap_existing=False):
         if self.job is not None:
             return
-        idx = self.task.findData(task)
-        if idx >= 0:
-            self.task.setCurrentIndex(idx)
+        self.set_active_task(task)
         self.context.setChecked(False)
         self._context_one_shot = True
         can_read = self.snapshot_provider is not None
@@ -865,9 +865,7 @@ class AssistantPanel(_ChatViewMixin, QWidget):
         previous = self.prompt.toPlainText().strip()
         if previous and previous != draft.strip() and not choose(self, "用这次的内容替换未发送的问题？", "AI 学习助手"):
             return
-        idx = self.task.findData(task)
-        if idx >= 0:
-            self.task.setCurrentIndex(idx)
+        self.set_active_task(task)
         self.context.setChecked(False)
         self._context_one_shot = True
         can_read = self.snapshot_provider is not None
@@ -1002,45 +1000,40 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
         self._pending_read_records = False
         self._pending_allow_write = False
         self._collapsed = False
-        self._expanded_size = (400, 520)
+        self._expanded_size = (448, 550)
         self._placing = False
         self._user_moved = False
         self._shutting_down = False
         self.setModal(False)
-        self.setWindowTitle("AI 伴学小窗")
-        self.setMinimumSize(330, 120)
+        self.setWindowTitle("AI 伴学")
+        self.setMinimumSize(340, 120)
         self.resize(*self._expanded_size)
         if parent is not None and hasattr(parent, "finished"):
             parent.finished.connect(self.shutdown)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 11, 14, 11)
-        outer.setSpacing(8)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(9)
 
-        self.header_title = label("AI 伴学小窗", "RowTitle")
+        self.header_title = label("AI 伴学", "RowTitle")
         self.header_title.setWordWrap(False)
-        self.thread_badge = label("", "Muted")
-        self.thread_badge.setWordWrap(False)
+        self.mode_badge = label(TASKS["general"][0], "PillBadge")
+        self.mode_badge.setWordWrap(False)
+        self.copy_reply = button("复制", self.copy_latest, "Quiet")
+        self.reset = button("清空", self.clear, "Quiet")
         self.settings_btn = button("配置模型", self.configure, "Quiet")
         self.collapse_btn = button("收起", self.toggle_collapse, "Quiet")
-        head = toolbar(self.header_title, self.thread_badge, None, self.settings_btn, self.collapse_btn)
+        head = toolbar(self.header_title, self.mode_badge, None, self.copy_reply, self.reset,
+                       self.settings_btn, self.collapse_btn)
+        head.setSpacing(4)
         outer.addLayout(head)
 
         self.body_widget, body = box("Flat", 0, 8)
         outer.addWidget(self.body_widget, 1)
 
-        self.task = ChoiceBox()
-        self.task.setAccessibleName("小窗辅导方式")
-        for key, (name, _) in TASKS.items():
-            self.task.addItem(name, key)
-        self.task.setMinimumWidth(124)
-        self.context = QCheckBox("带上对话")
+        self.context = QCheckBox(self)
         self.context.setChecked(True)
-        self.context.clicked.connect(lambda _: setattr(self, "_context_one_shot", False))
-        self.copy_reply = button("复制", self.copy_latest, "Quiet")
-        self.reset = button("清空", self.clear, "Quiet")
-        mode_row = toolbar(self.task, self.context, None, self.copy_reply, self.reset)
-        body.addLayout(mode_row)
+        self.context.hide()
 
         self.chat = QTextEdit(readOnly=True)
         self.chat.setAcceptRichText(True)
@@ -1111,17 +1104,14 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
         self.current_thread = tid
         self.messages = list(self.store.thread_messages(tid, self._threads))
         short_title = thread_title.strip() or ("总对话" if tid == GENERAL_THREAD else tid)
-        self.thread_badge.setText(self.thread_badge.fontMetrics().elidedText(short_title, Qt.TextElideMode.ElideRight, 150))
-        self.thread_badge.setToolTip(short_title)
+        self.setWindowTitle(f"AI 伴学 · {short_title}")
 
         if self.job is not None:
             self.status.setText("上一条回复仍在生成中，请稍候。")
             self.refresh()
             return
 
-        idx = self.task.findData(task)
-        if idx >= 0:
-            self.task.setCurrentIndex(idx)
+        self.set_active_task(task)
         self.context.setChecked(False)
         self._context_one_shot = True
         self._pending_read_records = bool(read_records and self.snapshot_provider)
@@ -1174,8 +1164,8 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
             self._expanded_size = (self.width(), self.height())
             self.body_widget.hide()
             self.collapse_btn.setText("展开")
-            self.setMinimumHeight(48)
-            self.resize(min(self.width(), 340), 54)
+            self.setMinimumHeight(52)
+            self.resize(max(360, min(self.width(), 448)), 56)
         else:
             self.body_widget.show()
             self.collapse_btn.setText("收起")
@@ -1258,7 +1248,7 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
         self._run_send(user_text, snapshot=snapshot, allow_write=allow_write, on_complete=cleared)
 
     def set_busy(self, busy):
-        for control in (self.submit, self.settings_btn, self.task, self.context):
+        for control in (self.submit, self.settings_btn):
             control.setEnabled(not busy)
         self.reset.setEnabled((bool(self.messages) or bool(self._ephemeral_turns.get(self.current_thread))) and not busy)
         self.stop.setVisible(busy)

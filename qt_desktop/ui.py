@@ -60,7 +60,7 @@ class AppStyle(QProxyStyle):
 
             painter.setPen(QPen(border, 1.25))
             painter.setBrush(fill)
-            painter.drawRoundedRect(box_rect, 4.5, 4.5)
+            painter.drawRoundedRect(box_rect, 5.5, 5.5)
 
             if checked:
                 check = QPainterPath()
@@ -93,9 +93,18 @@ def button(text, handler=None, style="Secondary"):
     return control
 
 
+def rounded_menu(parent=None):
+    menu = QMenu(parent)
+    menu.setWindowFlags(
+        Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
+    )
+    menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+    return menu
+
+
 def menu_button(text, entries, style="Secondary"):
     control = button(text, style=style)
-    menu = QMenu(control)
+    menu = rounded_menu(control)
     for caption, handler in entries:
         action = menu.addAction(caption)
         action.setEnabled(handler is not None)
@@ -249,11 +258,11 @@ class _ChoiceItemDelegate(QStyledItemDelegate):
         if selected and enabled:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(colors["selected"]))
-            painter.drawRoundedRect(pill, 6, 6)
+            painter.drawRoundedRect(pill, 9, 9)
         elif hovered and enabled:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(colors["hover"]))
-            painter.drawRoundedRect(pill, 6, 6)
+            painter.drawRoundedRect(pill, 9, 9)
 
         font = QFont(option.font)
         font.setWeight(QFont.Weight.Bold if selected else QFont.Weight.Normal)
@@ -292,7 +301,8 @@ class ChoiceBox(QComboBox):
         view.setFrameShape(QFrame.Shape.NoFrame)
         view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        view.setSpacing(1)
+        view.setSpacing(2)
+        view.viewport().setAutoFillBackground(False)
         self.setView(view)
         self.setItemDelegate(_ChoiceItemDelegate(self))
 
@@ -315,10 +325,15 @@ class ChoiceBox(QComboBox):
         container = view.parentWidget()
         if container is not None and container is not self:
             container.setObjectName("ChoicePopupContainer")
+            if isinstance(container, QFrame):
+                container.setFrameShape(QFrame.Shape.NoFrame)
+                container.setLineWidth(0)
             container.setWindowFlags(
                 Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
             )
             container.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            container.setAutoFillBackground(False)
+            container.setStyleSheet("QFrame#ChoicePopupContainer { background: transparent; border: 0; }")
         self.update()
         super().showPopup()
         if container is not None and container is not self:
@@ -348,7 +363,7 @@ class ChoiceBox(QComboBox):
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         painter.setPen(QPen(QColor(colors[border]), 1.2 if active else 1.0))
         painter.setBrush(QColor(colors[fill]))
-        painter.drawRoundedRect(rect, 8, 8)
+        painter.drawRoundedRect(rect, 11, 11)
 
         painter.setFont(self.font())
         painter.setPen(QColor(colors["ink" if self.isEnabled() else "mute"]))
@@ -792,16 +807,16 @@ def stylesheet(dark, preset=None, fonts=None):
     QFrame#Sidebar {{ background:{nav}; border:0; border-right:1px solid {border}; }}
     QFrame#Flat {{ background:transparent; border:0; }}
     QFrame#Card, QFrame#Panel, QFrame#SidePanel, QFrame#FocusPanel, QFrame#Flashcard {{
-        background:{sheet}; border:1px solid {border}; border-radius:12px;
+        background:{sheet}; border:1px solid {border}; border-radius:16px;
     }}
     QFrame#AudioShelf {{
-        background:{faint}; border:1px solid {border}; border-radius:12px;
+        background:{faint}; border:1px solid {border}; border-radius:14px;
     }}
     QFrame#ComposerCard {{
-        background:{sheet}; border:1px solid {border_strong}; border-radius:12px;
+        background:{sheet}; border:1px solid {border_strong}; border-radius:18px;
     }}
     QFrame#SegmentTrack {{
-        background:{faint}; border:1px solid {border}; border-radius:10px;
+        background:{faint}; border:1px solid {border}; border-radius:14px;
     }}
     QFrame#Divider {{ background:{border}; border:0; }}
     QLabel {{ background:transparent; }}
@@ -818,8 +833,12 @@ def stylesheet(dark, preset=None, fonts=None):
     QLabel#NavGroup {{ color:{mute}; font-size:11px; font-weight:700; padding-left:10px; }}
     QLabel#Muted {{ color:{mute}; font-size:13px; }}
     QLabel#Kicker {{ color:{accent}; font-size:13px; font-weight:700; }}
+    QLabel#PillBadge {{
+        color:{accent}; background:{selected}; border:1px solid {selected_border};
+        border-radius:11px; padding:3px 10px; font-size:12px; font-weight:600;
+    }}
     QLabel#ContextQuote {{
-        font-family:{font_reading}; background:{faint}; border:1px solid {border}; border-radius:8px;
+        font-family:{font_reading}; background:{faint}; border:1px solid {border}; border-radius:12px;
         padding:10px 14px; color:{ink_soft}; font-size:14px;
     }}
     QLabel#MonoLabel {{
@@ -828,7 +847,7 @@ def stylesheet(dark, preset=None, fonts=None):
 
     QPushButton {{
         border:1px solid {border_strong}; background:{sheet}; color:{ink};
-        border-radius:8px; padding:7px 15px; min-height:20px; font-weight:400;
+        border-radius:11px; padding:7px 15px; min-height:20px; font-weight:400;
     }}
     QPushButton:hover {{ background:{hover_card}; border-color:{border_strong}; }}
     QPushButton:focus {{ border-color:{focus}; }}
@@ -844,7 +863,7 @@ def stylesheet(dark, preset=None, fonts=None):
     QPushButton#Primary:disabled {{ color:{disabled}; background:{faint}; border-color:{border}; }}
 
     QPushButton#Segment {{
-        background:transparent; border:1px solid transparent; border-radius:7px;
+        background:transparent; border:1px solid transparent; border-radius:11px;
         padding:5px 14px; min-height:18px; color:{mute}; font-weight:400;
     }}
     QPushButton#Segment:hover {{ color:{ink}; background:{hover}; }}
@@ -861,14 +880,14 @@ def stylesheet(dark, preset=None, fonts=None):
 
     QPushButton#MiniAction {{
         color:{accent}; background:{sheet}; border:1px solid {selected_border};
-        border-radius:8px; padding:6px 11px; min-height:20px; font-size:13px; font-weight:600;
+        border-radius:11px; padding:6px 12px; min-height:20px; font-size:13px; font-weight:600;
     }}
     QPushButton#MiniAction:hover {{ background:{selected}; border-color:{accent}; }}
     QPushButton#MiniAction:pressed {{ background:{hover}; border-color:{focus}; }}
     QPushButton#MiniAction:disabled {{ color:{disabled}; background:{faint}; border-color:{border}; }}
 
     QPushButton#Quiet {{
-        color:{accent}; background:transparent; border-color:transparent; font-weight:400;
+        color:{accent}; background:transparent; border-color:transparent; border-radius:11px; font-weight:400;
         padding:6px 12px;
     }}
     QPushButton#Quiet:hover {{ background:{hover}; }}
@@ -876,8 +895,8 @@ def stylesheet(dark, preset=None, fonts=None):
     QPushButton#Quiet:disabled {{ color:{disabled}; background:transparent; }}
 
     QPushButton#Nav {{
-        text-align:left; border:1px solid transparent; border-radius:8px;
-        padding:8px 11px; min-height:18px; background:transparent; color:{ink_soft}; font-weight:400;
+        text-align:left; border:1px solid transparent; border-radius:11px;
+        padding:8px 12px; min-height:18px; background:transparent; color:{ink_soft}; font-weight:400;
     }}
     QPushButton#Nav:hover {{ background:{hover}; color:{ink}; }}
     QPushButton#Nav:focus {{ border-color:{focus}; }}
@@ -887,21 +906,21 @@ def stylesheet(dark, preset=None, fonts=None):
     QPushButton::menu-indicator {{ image:none; width:0; }}
 
     QMenu {{
-        background:{sheet}; border:1px solid {border_strong}; border-radius:10px; padding:5px;
+        background:{sheet}; border:1px solid {border_strong}; border-radius:14px; padding:6px;
     }}
     QMenu::item {{
-        padding:7px 22px 7px 14px; border-radius:6px; color:{ink};
+        padding:8px 20px 8px 14px; border-radius:9px; color:{ink};
     }}
     QMenu::item:selected {{ background:{selected}; color:{accent}; }}
     QMenu::item:disabled {{ color:{disabled}; }}
     QMenu::separator {{ height:1px; background:{border}; margin:4px 8px; }}
 
     QLineEdit, QTextEdit, QPlainTextEdit, QListWidget, QTableWidget, QSpinBox {{
-        background:{sheet}; border:1px solid {border_strong}; border-radius:8px; padding:7px 10px;
+        background:{sheet}; border:1px solid {border_strong}; border-radius:12px; padding:7px 11px;
         color:{ink}; selection-background-color:{selected}; selection-color:{ink};
     }}
     QTextEdit#ChatTranscript {{
-        background:{sheet}; border:1px solid {border}; border-radius:12px; padding:0;
+        background:{sheet}; border:1px solid {border}; border-radius:16px; padding:0;
     }}
     QPlainTextEdit#ChatPrompt {{
         border:0; background:transparent; padding:4px;
@@ -909,13 +928,13 @@ def stylesheet(dark, preset=None, fonts=None):
     QTextEdit#CardMeaning {{
         font-family:{font_reading}; background:transparent; border:0; padding:4px; font-size:17px; color:{ink_soft};
     }}
-    QFrame#ChoicePopupContainer {{ background:transparent; }}
+    QFrame#ChoicePopupContainer {{ background:transparent; border:0; }}
     QListView#ChoicePopupList {{
-        background:{sheet}; border:1px solid {border_strong}; border-radius:10px; padding:4px; outline:0;
+        background:{sheet}; border:1px solid {border_strong}; border-radius:14px; padding:6px; outline:0;
     }}
     QScrollArea#AnswerOptions, QWidget#AnswerContent, QRadioButton {{ background:{sheet}; }}
     QFrame#AnswerChoice {{
-        background:{sheet}; border:1px solid {border}; border-radius:9px;
+        background:{sheet}; border:1px solid {border}; border-radius:13px;
     }}
     QFrame#AnswerChoice:hover {{ background:{hover_card}; border-color:{border_strong}; }}
     QFrame#AnswerChoice[chosen="true"] {{
@@ -932,7 +951,7 @@ def stylesheet(dark, preset=None, fonts=None):
     QCheckBox {{ background:transparent; spacing:8px; color:{ink}; }}
     QCheckBox:disabled {{ color:{disabled}; }}
 
-    QTableWidget {{ gridline-color:{border}; border-radius:10px; padding:0; }}
+    QTableWidget {{ gridline-color:{border}; border-radius:14px; padding:0; }}
     QTableWidget::item {{ border-bottom:1px solid {border}; padding:5px 10px; }}
     QTableWidget::item:selected {{ background:{selected}; color:{ink}; }}
     QHeaderView::section {{
@@ -949,18 +968,18 @@ def stylesheet(dark, preset=None, fonts=None):
     QTabBar::tab:focus {{ border-bottom-color:{focus}; }}
     QTabBar::tab:selected {{ border-bottom-color:{accent}; color:{accent}; font-weight:700; }}
 
-    QListWidget::item {{ padding:7px 9px; border-radius:6px; }}
+    QListWidget::item {{ padding:7px 10px; border-radius:9px; }}
     QListWidget::item:selected {{ background:{selected}; color:{accent}; }}
     QListWidget#AnswerGrid {{ font-family:{font_mono}; border:0; padding:1px; background:{sheet}; }}
     QListWidget#AnswerGrid::item {{
-        padding:2px; margin:2px; border:1px solid {border}; border-radius:6px; color:{ink};
+        padding:2px; margin:2px; border:1px solid {border}; border-radius:9px; color:{ink};
     }}
     QListWidget#AnswerGrid::item:selected {{
         color:{accent}; border-color:{accent}; background:{selected}; font-weight:700;
     }}
     QRadioButton {{ padding:9px 5px; }}
-    QProgressBar {{ border:0; background:{border}; height:7px; border-radius:3px; color:{ink}; }}
-    QProgressBar::chunk {{ background:{accent}; border-radius:3px; }}
+    QProgressBar {{ border:0; background:{border}; height:8px; border-radius:4px; color:{ink}; }}
+    QProgressBar::chunk {{ background:{accent}; border-radius:4px; }}
     QProgressBar#WeakBar::chunk {{ background:{weak}; }}
     QSlider {{ background:transparent; }}
     QSlider::groove:horizontal {{ border:0; height:5px; background:{border}; border-radius:2px; }}

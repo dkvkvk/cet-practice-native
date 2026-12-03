@@ -397,7 +397,7 @@ def verify_assistant(window, app, report):
         coach.send()
         until(app, lambda: coach.job is None)
         assert "已结合本机汇总" in coach.chat.toPlainText() and "词卡进度" in coach.sources.text(), diag()
-        assert coach.quick_actions.isVisible() and len([a for a in coach.quick_menu.actions() if not a.isSeparator()]) >= 6
+        assert coach.quick_actions.isVisible() and len([a for a in coach.quick_menu.actions() if not a.isSeparator()]) >= 4
         window.apply_appearance(dark=False, preset="modern", fonts={"reading": "literata_noto"}, save=False)
         window.go("today")
         app.processEvents()

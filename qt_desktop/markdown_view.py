@@ -39,7 +39,7 @@ def _format_inline(text: str, colors: dict, mono_css: str) -> str:
         style = (
             f"background-color:{colors['code_bg']}; color:{colors['ink']}; "
             f"font-family:{mono_css}; font-size:13px; "
-            f"padding:1px 5px; border-radius:4px;"
+            f"padding:1px 6px; border-radius:6px;"
         )
         return stash(f"<code style=\"{style}\">{code}</code>")
 
@@ -97,7 +97,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
             out.append(
                 f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"10\" "
                 f"style=\"margin:6px 0 8px 0; background-color:{colors['code_bg']}; "
-                f"border:1px solid {colors['border']}; border-radius:8px;\">"
+                f"border:1px solid {colors['border']}; border-radius:12px;\">"
                 f"<tr><td style=\"font-family:{mono_css}; font-size:13px; "
                 f"line-height:1.5; color:{colors['ink']};\">{lang_badge}{code_html}</td></tr></table>"
             )
@@ -137,7 +137,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
             col_count = max([len(headers), *(len(r) for r in body_rows)], default=1)
             th_cells = "".join(
                 f"<th align=\"left\" style=\"background-color:{colors['sheet']}; color:{colors['ink']}; "
-                f"font-weight:700; font-size:13px; padding:6px 10px; "
+                f"font-weight:700; font-size:12.5px; padding:5px 7px; "
                 f"border-bottom:1px solid {colors['border_strong']}; border-right:1px solid {colors['border']};\">"
                 f"{_format_inline(headers[c] if c < len(headers) else '', colors, mono_css)}</th>"
                 for c in range(col_count)
@@ -147,7 +147,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
                 row_bg = colors["faint"] if row_idx % 2 else colors["sheet"]
                 tds = "".join(
                     f"<td style=\"background-color:{row_bg}; color:{colors['ink_soft']}; "
-                    f"font-size:13.5px; padding:6px 10px; line-height:1.5; "
+                    f"font-size:12.5px; padding:5px 7px; line-height:1.45; "
                     f"border-top:1px solid {colors['border']}; border-right:1px solid {colors['border']};\">"
                     f"{_format_inline(row[c] if c < len(row) else '', colors, mono_css)}</td>"
                     for c in range(col_count)
@@ -155,7 +155,7 @@ def render_markdown_html(text: str, colors: dict) -> str:
                 tr_html.append(f"<tr>{tds}</tr>")
             out.append(
                 f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" "
-                f"style=\"margin:6px 0 10px 0; border-collapse:collapse; border:1px solid {colors['border']};\">"
+                f"style=\"margin:6px 0 10px 0; border-collapse:collapse; border:1px solid {colors['border']}; border-radius:10px;\">"
                 f"{''.join(tr_html)}</table>"
             )
             continue
@@ -317,7 +317,7 @@ def render_chat_document(
     blocks: list[str] = []
     for title, content, is_user, tools in turns:
         align = "right" if is_user else "left"
-        width = "74%" if is_user else "90%"
+        width = "78%" if is_user else "94%"
         bg = colors["selected"] if is_user else colors["faint"]
         border = colors["selected_border"] if is_user else colors["border"]
         tool_html = "" if is_user else _render_tool_trace(tools, colors)
@@ -328,8 +328,8 @@ def render_chat_document(
             f"<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"margin:0 0 12px 0;\">"
             f"<tr><td align=\"{align}\">"
             f"<table width=\"{width}\" cellspacing=\"0\" cellpadding=\"0\" "
-            f"style=\"background-color:{bg}; border:1px solid {border}; border-radius:10px;\">"
-            f"<tr><td style=\"padding:11px 15px;\">"
+            f"style=\"background-color:{bg}; border:0;\">"
+            f"<tr><td style=\"padding:12px 15px;\">"
             f"<div style=\"font-size:12px; font-weight:700; color:{colors['accent']}; margin-bottom:5px;\">"
             f"{html.escape(title)}</div>"
             f"{tool_html}{body_html}"

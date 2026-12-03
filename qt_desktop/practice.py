@@ -18,7 +18,7 @@ from runtime import ASSETS, EXAMS, exam_of, paper_title, read_json, section_titl
 from dictation import DictationDialog
 from mock_exam import MockClock, MockReport
 from ui import (ChoiceBox, Job, block_text, box, button, choose, join_pdf_lines, label, material_for, material_text,
-                progress_bar, question_options, reader, set_reading_document, theme_colors, toolbar)
+                progress_bar, question_options, reader, rounded_menu, set_reading_document, theme_colors, toolbar)
 from vocabulary import selected_sentence
 
 
@@ -531,7 +531,7 @@ class Practice(QDialog):
         self.ask_more = button("更多 AI ▾", style="MiniAction")
         self.ask_more.setAccessibleName("更多 AI 功能")
         self.ask_more.setToolTip("针对当前题目或选中文本选择专项 AI 功能")
-        self.ask_menu = QMenu(self.ask_more)
+        self.ask_menu = rounded_menu(self.ask_more)
         self.ask_menu.aboutToShow.connect(self._populate_ai_menu)
         self.ask_more.setMenu(self.ask_menu)
         self.prev = button("← 上一题", lambda: self.step(-1))
@@ -851,36 +851,31 @@ class Practice(QDialog):
             if not self.listening_references()[0]:
                 return
             groups = (
-                ("听力长难句拆解", "sentence", False, False),
-                ("划词语境精讲", "vocabulary", False, False),
-                ("高频词与同义替换提炼", "keywords", False, False),
-                ("提炼高频词并加入单词本", "keywords", False, True),
+                ("长难句拆解", "sentence", False, False),
+                ("提炼高频词入词本", "keywords", False, True),
+                ("错题归因诊断", "diagnosis", True, False),
             )
         elif subjective:
             groups = (
                 ("评分与高分润色", "polish", False, False),
-                ("逐句语法与表达点评", "composition", False, False),
-                ("提炼亮点词并加入单词本", "keywords", False, True),
-                None,
                 ("长难句拆解", "sentence", False, False),
-                ("划词语境精讲", "vocabulary", False, False),
+                ("提炼亮点词入词本", "keywords", False, True),
+            )
+        elif self.reviewing:
+            groups = (
+                ("长难句拆解", "sentence", False, False),
+                ("划词精讲", "vocabulary", False, False),
+                ("提炼高频词入词本", "keywords", False, True),
+                ("错题归因诊断", "diagnosis", True, False),
             )
         else:
             groups = (
-                ("解题思路提示（不剧透）", "hint", False, False),
-                ("逐项精讲与干扰项排除", "options", False, False),
-                None,
+                ("逐项精讲", "options", False, False),
                 ("长难句拆解", "sentence", False, False),
-                ("划词语境精讲", "vocabulary", False, False),
-                ("高频词与同义替换提炼", "keywords", False, False),
-                ("提炼高频词并加入单词本", "keywords", False, True),
+                ("提炼高频词入词本", "keywords", False, True),
+                ("错题归因诊断", "diagnosis", True, False),
             )
-        groups = (*groups, None, ("结合本机错题做归因诊断", "diagnosis", True, False))
-        for item in groups:
-            if item is None:
-                self.ask_menu.addSeparator()
-                continue
-            caption, mode, read_records, allow_write = item
+        for caption, mode, read_records, allow_write in groups:
             action = self.ask_menu.addAction(caption)
             action.triggered.connect(
                 lambda _=False, m=mode, r=read_records, w=allow_write:

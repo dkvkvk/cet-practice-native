@@ -25,10 +25,9 @@
   };
 
   const AI_MODES = {
-    general: ["学习问答", "先给直接结论，再列核心考点与 2 个精简例句。"],
+    general: ["自由问答", "先给直接结论，再列核心考点与 2 个精简例句。"],
     hint: ["解题提示", "严禁直接透露正确答案！只给 2~3 条定位线索与排错提问。"],
-    wrong: ["错因复盘", "分析错误选项常见陷阱、定位原文依据并给出举一反三检验。"],
-    passage: ["真题精讲", "拆解长难句、核心词汇与篇章结构逻辑。"],
+    passage: ["题目与真题精讲", "定位原文依据、拆解长难句并排雷主要干扰项。"],
     grade: ["译写批改", "按四六级/考研 15 分制点评切题度、表达亮点与升级修改版。"],
     vocab: ["词汇速记", "给出词根词缀联想、熟词僻义、典型搭配与记忆口诀。"],
   };
@@ -720,7 +719,7 @@
                         }</div>`
                     )
                     .join("")
-                : `<div class="muted">当前对话为空。当前辅导模式：<strong>${AI_MODES[state.ai.mode][0]}</strong> — ${AI_MODES[state.ai.mode][1]}</div>`
+                : `<div class="muted">当前对话为空。当前辅导模式：<strong>${(AI_MODES[state.ai.mode] || AI_MODES.general)[0]}</strong> — ${(AI_MODES[state.ai.mode] || AI_MODES.general)[1]}</div>`
             }
           </div>
           <div class="card">
