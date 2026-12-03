@@ -1,6 +1,6 @@
-# 英语研习室 · CET Practice 桌面版
+# 素笺研习 · Verba Folio 桌面版
 
-在 [GitHub Releases](https://github.com/dkvkvk/cet-practice-native/releases/latest) 下载 Windows x64 安装程序，双击安装后从开始菜单打开「英语研习室」。
+在 [GitHub Releases](https://github.com/dkvkvk/cet-practice-native/releases/latest) 下载 Windows x64 安装程序，双击安装后从开始菜单打开「素笺研习」。
 
 ## 学习流程
 
@@ -41,6 +41,10 @@
 - 在试卷库或「设置与备份」点「选择本地素材包」，直接选择 ZIP。可以分别选择题库和听力包。保留 ZIP 在原位置，程序会离线读取需要的资料并缓存。
 
 ## 存储和构建
+
+v2.9.0 在「书斋设置 → 备份与同步」提供兼容网页版的本地学习档案 JSON。词汇页支持按当前生词本筛选范围或试卷导出 Anki TSV 和 Markdown，错词集中营也可导出。错题拾遗按试卷重练时可即时查看作答结果和标记已掌握，交卷后显示本轮攻克率。
+
+「真题文库 → 导入试卷 → 导入试卷 JSON」会校验字段并把试卷加入「我的 ESQ 题库」。从真题记录恢复完整档案前，请先在本机准备对应题库。 [通用试卷格式与示例](../README.md#自定义试卷-json)
 
 学习记录和下载资料默认在 %LOCALAPPDATA%\CETPracticeQt。覆盖安装可继续使用已有题库、听力缓存及学习记录。Windows 安装程序可卸载应用，用户数据目录独立。
 

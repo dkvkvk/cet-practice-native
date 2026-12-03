@@ -13,18 +13,21 @@ from urllib.parse import parse_qs, urlparse
 import wave
 
 import httpx
-from PySide6.QtCore import QCoreApplication, QEvent, QLocale, QObject, Signal, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QLocale, QObject, Signal, Qt, QUrl
 from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtNetwork import QNetworkReply
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from cloud_sync import apply_remote_payload, build_sync_payload, pull_remote, push_remote
+from cloud_sync import (apply_remote_payload, build_sync_payload, export_local_backup, import_local_backup,
+                        loaded_web_records, merge_web_records, pull_remote, push_remote, review_mastery, set_review_mastery)
 from desktop_main import Window
 from lan import FORMAT, current_snapshot, merge_snapshot, pack, unpack
-from practice import Audio
+from esq import JsonPaperPackage
+from practice import Audio, Practice
 from runtime import write_json
 from study_plans import StudyReport
+from study_tools import mistake_export, normalize_paper, word_export
 from tools_dialogs import CloudSyncDialog
 from vocab_audio import AudioCache, KeySoundPlayer, Pronunciation
 from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words,
@@ -32,7 +35,7 @@ from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words,
 from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, cloze_parts, cloze_sentence, masked_letters, pronunciation_url,
                             score, speech_term, spelling_answer)
 from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, all_missed_letters, daily_summary, error_words,
-                         merge_study, normalize_study, spelling_days, study_streak, top_missed_letters, word_mistakes)
+                         goal_calendar, merge_study, normalize_study, spelling_days, study_streak, top_missed_letters, word_mistakes)
 from vocab_widgets import ErrorBookDialog, VocabularyDirectory, WordListDialog
 from vocabulary import VocabularyPage, WordBook
 
@@ -51,6 +54,113 @@ class VocabChecks(TestCase):
         folder = TemporaryDirectory(prefix="verba-vocab-check-")
         self.addCleanup(folder.cleanup)
         self.profile = Path(folder.name)
+
+    def test_full_backups_roundtrip_between_web_and_qt_and_reject_malformed(self):
+        book = WordBook(self.profile)
+        book.merge([{"term": "desktop", "meaning": "桌面"}])
+        book.study.set_setting("theme_mode", "dark")
+        window = SimpleNamespace(book=book, api=SimpleNamespace(client=None))
+        source = self.profile / "desktop.json"
+        export_local_backup(window, source)
+        bridge = r"""
+const fs = require("node:fs");
+global.window = globalThis;
+for (const part of ["vocab-core", "vocab-study", "sync"]) require("./web/" + part + ".js");
+const old = VerbaSync.parseBackup(fs.readFileSync(0, "utf8"));
+const other = VerbaSync.buildPayload({vocabulary: [{term:"browser", meaning:"网页"}]}, {
+  attempts: [{uid:"q", chosen:"B", is_correct:0, submitted_at:20}],
+  mastery: [{uid:"q", resolved:true, updated_at:22}],
+}, "");
+const merged = VerbaSync.mergeState(old.snapshot, old.web_records, other);
+process.stdout.write(JSON.stringify(VerbaSync.buildPayload(merged.snapshot, merged.web_records, "")));
+"""
+        result = subprocess.run(["node", "-e", bridge], cwd=ROOT, input=source.read_text(encoding="utf-8"),
+                                text=True, encoding="utf-8", check=True, capture_output=True)
+        receive = self.profile / "web.json"
+        receive.write_text(result.stdout, encoding="utf-8")
+        self.assertEqual(import_local_backup(window, receive)["web_attempts"], 1)
+        self.assertEqual(import_local_backup(window, receive)["vocab_changed"], 0)
+        self.assertEqual({"desktop", "browser"} & book.items.keys(), {"desktop", "browser"})
+        self.assertEqual(loaded_web_records(window)["mastery"], [{"uid": "q", "resolved": True, "updated_at": 22}])
+        before = build_sync_payload(window)["snapshot"]
+        for bad in ("{", "{}", json.dumps({**json.loads(result.stdout), "web_records": {"mastery": [1]}})):
+            receive.write_text(bad, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                import_local_backup(window, receive)
+            self.assertEqual(build_sync_payload(window)["snapshot"], before)
+
+    def test_anki_markdown_and_paper_schema_match_web_format(self):
+        row = {"term": "echo", "meaning": "<语义>*\t出声\n演示", "usphone": "ekoʊ", "wrong_count": 2,
+               "contexts": [{"paper_key": "p", "title": "第一套", "sentence": "They hear ECHOES."}]}
+        paper = {"paper_key": "sample-A", "exam": "cet4", "title": "样卷", "passage": "An echo.",
+                 "questions": [{"q_no": 2, "stem": "What was heard?", "options": ["A. An echo", "B. A bell"], "answer": "A"}]}
+        script = r"""
+require("./web/vocab-core.js"); require("./web/study-tools.js");
+const [row,paper] = JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+process.stdout.write(JSON.stringify([VerbaStudyTools.wordExport([row],"tsv","p"),
+  VerbaStudyTools.wordExport([row],"md","p"), VerbaStudyTools.normalizePaper(paper)]));
+"""
+        response = subprocess.run(["node", "-e", script], cwd=ROOT, input=json.dumps([row, paper]), text=True,
+                                  encoding="utf-8", check=True, capture_output=True)
+        self.assertEqual(json.loads(response.stdout), [word_export([row], "tsv", "p"),
+                                                       word_export([row], "md", "p"), normalize_paper(paper)])
+        self.assertIn("They hear ________.", word_export([row], "tsv", "p"))
+        self.assertIn("&lt;语义&gt;", word_export([row], "md"))
+        with self.assertRaisesRegex(ValueError, "audio_url"):
+            normalize_paper(dict(paper, audio_url="http://example.net/a.mp3"))
+        with self.assertRaisesRegex(ValueError, r"questions\[0\]\.answer"):
+            normalize_paper(dict(paper, questions=[dict(paper["questions"][0], answer="X")]))
+
+    def test_theme_goal_calendar_and_mastery_restore(self):
+        progress = normalize_study({"settings": {"theme_mode": {"value": "dark", "at": 1}, "daily_goal": {"value": 5, "at": 1}},
+                                    "daily_stats": {"2025-12-31": {"dev": {"words": 5}}, "2026-01-01": {"dev": {"words": 7}},
+                                                    "2026-01-02": {"dev": {"reviews": 1}}}}, strict=True)
+        result = goal_calendar(progress, 4, date(2026, 1, 2))
+        self.assertEqual([item["status"] for item in result["entries"]], ["none", "met", "met", "active"])
+        self.assertEqual([result[key] for key in ("attained", "rate", "current", "longest")], [2, 50, 2, 2])
+        self.assertEqual(VocabStudy(self.profile).setting("theme_mode"), "system")
+        with self.assertRaises(ValueError):
+            normalize_study({"settings": {"theme_mode": {"value": True}}}, strict=True)
+        previous = {"mastery": [{"uid": "q", "resolved": True, "updated_at": 5}]}
+        newer = {"mastery": [{"uid": "q", "resolved": False, "updated_at": 6}]}
+        self.assertEqual(merge_web_records(previous, newer)["mastery"], newer["mastery"])
+        self.assertEqual(merge_web_records(newer, previous)["mastery"], newer["mastery"])
+
+    def test_qt_custom_json_wrong_book_filter_and_redo(self):
+        window = Window(self.profile)
+        self.addCleanup(window.close)
+        path = self.profile / "sample.json"
+        write_json(path, {"id": "release-test", "title": "测试试卷", "level": "cet4", "passages": ["An echo."],
+                          "questions": [{"stem": "Echo in the hallway?", "options": ["Yes", "No"], "answer": "A"}]})
+        package = JsonPaperPackage.read(path)
+        from threading import Event
+        self.assertEqual(window.api.import_esq(package, Event()), (1, 0))
+        self.assertEqual(window.api.import_esq(package, Event()), (0, 1))
+        window.selector.setCurrentIndex(window.selector.findData("esq"))
+        uid = "custom-release-test:1"
+        detail = window.api.request(f"questions/{uid}")
+        self.assertEqual(detail["answer"], "A")
+        self.assertIn("答案：A", mistake_export([detail]))
+        set_review_mastery(window, uid, False)
+        window.review.reload()
+        window.review.paper_filter.setCurrentIndex(window.review.paper_filter.findData("custom-release-test"))
+        window.review.boards[0][1].setText("hallway")
+        self.assertEqual([row["uid"] for row in window.review.rows], [uid])
+        sid = window.api.request("sessions/redo", "POST", data={"uids": [uid], "mode": "wrong_redo"})["session_id"]
+        dialog = Practice(window, sid)
+        self.addCleanup(dialog.close)
+        dialog.set_answer(uid, "A")
+        self.assertEqual(dialog.verdict.text(), "回答正确")
+        dialog.mark_redone()
+        wrong = window.api.request("review/wrong")["wrong"]
+        self.assertTrue(review_mastery(window, wrong)[uid])
+        window.review.reload()
+        self.assertEqual(window.review.rows, [])
+        dialog.submit_now()
+        self.assertIn("本轮攻克率 100.0%", dialog.result.text())
+        set_review_mastery(window, uid, False)
+        window.review.reload()
+        self.assertEqual([row["uid"] for row in window.review.rows], [uid])
 
     def test_cloze_cases_keep_original_spans(self):
         cases = [
@@ -149,13 +259,13 @@ class VocabChecks(TestCase):
         self.addCleanup(audio.close_media)
         audio.select("test", "listening.wav")
         audio.output.setMuted(True)
-        audio.play()
+        # Check real media metadata and seeking without starting a device output stream.
+        audio.player.setSource(QUrl.fromLocalFile(str(recording)))
         for _ in range(80):
             if audio.forward.isEnabled():
                 break
             QTest.qWait(50)
         self.assertTrue(audio.forward.isEnabled())
-        audio.player.pause()
         audio.speed.setCurrentIndex(audio.speed.findData(1.25))
         self.assertEqual(audio.player.playbackRate(), 1.25)
         audio.player.setPosition(0)

@@ -5,13 +5,86 @@ const path = require("node:path");
 const { createHash, webcrypto } = require("node:crypto");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "vocab-study", "vocab-audio", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
+for (const file of ["vocab-core", "study-tools", "vocab-study", "vocab-audio", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
 const core = VerbaVocabCore;
 const study = VerbaVocabStudy;
 const sync = VerbaSync;
 const dicts = VerbaDicts;
 const page = VerbaVocabPage;
+const tools = VerbaStudyTools;
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test("local backups are strict, accept legacy Qt files and merge native runs and Web review states", () => {
+  const native = (uid, id) => ({ format: "cet6-backup", version: 1, sessions: [{ id, paper_key: "p", session_key: uid }],
+    wrong_book: [{ uid, session_id: id, wrong_count: 1, resolved: 0 }], favorites: [], notes: [], text_marks: [], manual_fixes: [] });
+  const payload = (uid) => sync.buildPayload({ study: native(uid, 1), vocabulary: [{ term: uid }] },
+    { mastery: [{ uid: "q", resolved: uid === "one", updated_at: uid === "one" ? 3 : 5 }] }, "");
+  const left = sync.parseBackup(JSON.stringify(payload("one")));
+  const right = sync.parseBackup(JSON.stringify(payload("two")));
+  const merged = sync.mergeState(left.snapshot, left.web_records, right);
+  assert.equal(merged.snapshot.vocabulary.length, 2);
+  assert.deepEqual(merged.snapshot.study.sessions.map((row) => row.session_key), ["one", "two"]);
+  assert.deepEqual(merged.snapshot.study.wrong_book.map((row) => row.session_id), [1, 2]);
+  assert.equal(merged.web_records.mastery[0].resolved, false);
+  assert.deepEqual(sync.mergeState(merged.snapshot, merged.web_records, left), merged);
+  assert.equal(sync.parseBackup(JSON.stringify({ ...left.snapshot, format: "cet-practice-qt-backup" })).format, sync.LAN_FORMAT);
+  for (const backup of ["{", "{}", JSON.stringify({ ...left, web_records: { mastery: [{ uid: "q", resolved: "yes", updated_at: 1 }] } }),
+    JSON.stringify({ ...left, snapshot: { ...left.snapshot, vocabulary: [null] } })]) {
+    assert.throws(() => sync.parseBackup(backup), /JSON|格式|无效/);
+  }
+});
+
+test("Anki and Markdown preserve the selected paper and escape imported content", () => {
+  const row = { term: "echo", meaning: "<语义>*\t出声\n演示", usphone: "ekoʊ", wrong_count: 2,
+    contexts: [{ paper_key: "p", title: "第一套", sentence: "They hear ECHOES." }] };
+  const lines = tools.wordExport([row], "tsv", "p").trimEnd().split("\n");
+  assert.deepEqual(lines[0].split("\t"), ["Word", "Phonetic", "Meaning", "ClozeSentence", "SourcePaper", "Tags"]);
+  assert.deepEqual(lines[1].split("\t"), ["echo", "US /ekoʊ/", "<语义>* 出声 演示", "They hear ________.", "第一套", "verba-folio mistakes"]);
+  assert.match(tools.wordExport([row], "md", "p"), /&lt;语义&gt;\\\*/);
+  assert.match(tools.mistakeExport([{ paper_key: "p", q_no: 1, stem: "<script>*", options: ["A. Yes"], answer: "A" }]), /&lt;script&gt;/);
+});
+
+test("review filters, LWW restores and round grading retain unanswered questions", () => {
+  const records = sync.normalizeWebRecords({
+    bookmarks: [{ uid: "b" }], attempts: [{ uid: "a", chosen: "B", is_correct: 0 }],
+    mastery: [{ uid: "a", resolved: true, updated_at: 6 }],
+  });
+  const questions = new Map([["a", { paper_key: "p", stem: "Find echo", answer: "A" }],
+    ["b", { paper_key: "q", stem: "Choose", answer: "B" }]]);
+  assert.equal(tools.mistakeRows(records, questions, { kind: "wrong", paper: "p", pending: true }).length, 0);
+  records.mastery = sync.mergeMastery(records.mastery, [{ uid: "a", resolved: false, updated_at: 7 }]);
+  const rows = tools.mistakeRows(records, questions, { kind: "wrong", query: "ECHO", pending: true });
+  assert.deepEqual(rows.map((row) => row.uid), ["a"]);
+  assert.deepEqual(tools.mistakeRows(records, questions, { kind: "favorite" }).map((row) => row.uid), ["b"]);
+  const result = tools.gradeRound([...rows, { uid: "b", answer: "B" }], { a: "A" }, 5000);
+  assert.deepEqual([result.correct, result.answered, result.accuracy, result.averageMs], [1, 1, 50, 2500]);
+  assert.equal(tools.selectionSentence("One test. An echo lasted!", 13, 17), "An echo lasted!");
+});
+
+test("theme mode validation and goal calendar include review-only days and a current streak", () => {
+  const history = study.normalize({ settings: { theme_mode: { value: "dark", at: 1 }, daily_goal: { value: 5, at: 1 } },
+    daily_stats: { "2025-12-31": { dev: { words: 5 } }, "2026-01-01": { dev: { words: 7 } },
+      "2026-01-02": { dev: { reviews: 1 } } } }, true);
+  assert.equal(study.setting(study.normalize({}), "theme_mode"), "system");
+  assert.equal(study.setting(history, "theme_mode"), "dark");
+  assert.throws(() => study.normalize({ settings: { theme_mode: { value: true, at: 1 } } }, true));
+  const view = study.goalCalendar(history, 4, new Date(2026, 0, 2));
+  assert.deepEqual(view.entries.map((row) => row.status), ["none", "met", "met", "active"]);
+  assert.deepEqual([view.attained, view.rate, view.current, view.longest], [2, 50, 2, 2]);
+});
+
+test("custom paper supports built-in aliases and reports field errors", () => {
+  const sample = { paper_key: "sample-A", exam: "cet4", title: "样卷", passage: "An echo.",
+    questions: [{ q_no: 2, stem: "What was heard?", options: ["A. An echo", "B. A bell"], answer: "A" }] };
+  const paper = tools.normalizePaper(sample);
+  assert.equal(paper.paper_key, "custom-sample-a");
+  assert.equal(paper.questions[0].uid, "custom-sample-a:2");
+  assert.deepEqual(paper.questions[0].options, sample.questions[0].options);
+  assert.throws(() => tools.normalizePaper({ ...sample, audio_url: "javascript:alert(0)" }), /audio_url/);
+  assert.throws(() => tools.normalizePaper({ ...sample, questions: [{ ...sample.questions[0], answer: "C" }] }), /questions\[0\]\.answer/);
+  assert.throws(() => tools.normalizePaper({ ...sample, questions: [...sample.questions, ...sample.questions] }), /questions\[1\]\.q_no/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(__dirname, "../web/paper.schema.json"))).type, "object");
+});
 
 test("mastery survives older error counters and a newer restore survives replay", () => {
   const old = study.normalize({});

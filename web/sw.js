@@ -1,11 +1,11 @@
 /* Pages stamps SHELL_REVISION with a digest of the deployed assets. */
-const SHELL_REVISION = "2.8.0-dev";
+const SHELL_REVISION = "2.9.0-dev";
 const scope = self.registration.scope;
 const cachePrefix = "verba-folio-shell:" + scope + ":";
 const cacheName = cachePrefix + SHELL_REVISION;
 const shellFiles = [
   "index.html", "styles.css", "favicon.svg", "manifest.webmanifest", "pwa-icon-192.png", "pwa-icon-512.png",
-  "sample-papers.js", "vocab-core.js", "vocab-study.js", "dicts-store.js", "dicts-catalog.json",
+  "sample-papers.js", "paper.schema.json", "vocab-core.js", "study-tools.js", "vocab-study.js", "dicts-store.js", "dicts-catalog.json",
   "vocab-audio.js", "sync.js", "vocab-page.js", "guide.js", "app.js",
 ];
 const urlFor = (path) => new URL(path, scope).href;

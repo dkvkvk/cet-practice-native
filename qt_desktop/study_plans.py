@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QDialog, QFormLayout, QGridLayo
 
 from runtime import EXAMS, exam_of, paper_title, section_title
 from ui import SegmentedOptions, box, button, divider, label, progress_bar, scroll_body, set_rows, table, theme_colors, toolbar
-from vocab_study import all_missed_letters, daily_summary, spelling_days, study_streak, top_missed_letters
+from vocab_study import all_missed_letters, daily_summary, goal_calendar, spelling_days, study_streak, top_missed_letters
+from cloud_sync import review_mastery
 
 
 def duration(seconds):
@@ -20,8 +21,10 @@ def duration(seconds):
 def ranked_errors(window, section=None):
     if not window.api.client:
         return []
-    eligible = (row for row in window.api.request("review/wrong")["wrong"]
-                if not row.get("resolved") and exam_of(row) == window.exam
+    rows = window.api.request("review/wrong")["wrong"]
+    mastered = review_mastery(window, rows)
+    eligible = (row for row in rows
+                if not mastered.get(row["uid"], row.get("resolved")) and exam_of(row) == window.exam
                 and (section is None or row["section"] == section))
     return sorted(eligible, key=lambda row: (row["wrong_count"], row.get("last_wrong_at") or ""), reverse=True)
 
@@ -226,6 +229,24 @@ class StudyReport(QWidget):
         self.period.setAccessibleName("统计时间范围")
         self.period.currentIndexChanged.connect(lambda _: window.study_action(self.refresh))
         layout.addLayout(toolbar(label("学情析微", "Title"), None, self.period))
+        calendar, calendar_body = box("Card", 18, 10)
+        self.goal_period = SegmentedOptions((("近 14 天", 14), ("近 30 天", 30)))
+        self.goal_period.setAccessibleName("目标统计时间范围")
+        self.goal_period.currentIndexChanged.connect(lambda _: self.refresh_calendar())
+        calendar_body.addLayout(toolbar(label("每日目标达成日历", "Heading"), None, self.goal_period))
+        self.goal_summary = label("", "RowTitle")
+        calendar_body.addWidget(self.goal_summary)
+        calendar_grid = QGridLayout()
+        calendar_grid.setSpacing(5)
+        self.goal_tiles = [label("") for _ in range(30)]
+        for index, tile in enumerate(self.goal_tiles):
+            tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tile.setMinimumHeight(29)
+            calendar_grid.addWidget(tile, index // 7, index % 7)
+        calendar_body.addLayout(calendar_grid)
+        self.goal_legend = [label(name) for name in ("未练习", "进行中", "已达标")]
+        calendar_body.addLayout(toolbar(*self.goal_legend, None))
+        layout.addWidget(calendar)
         spelling, spelling_body = box("Card", 18, 10)
         self.spelling_period = SegmentedOptions((("近 14 天", 14), ("近 30 天", 30)))
         self.spelling_period.setAccessibleName("拼写统计时间范围")
@@ -297,6 +318,7 @@ class StudyReport(QWidget):
 
     def refresh_spelling(self):
         study = self.window.book.study.data
+        self.refresh_calendar()
         days = self.spelling_period.currentData()
         metrics = daily_summary(study, days)
         accuracy = f"{metrics['accuracy']}%" if metrics["accuracy"] is not None else "—"
@@ -341,6 +363,34 @@ class StudyReport(QWidget):
             border = colors["danger"] if lvl >= 2 else colors["border"]
             keycap.setStyleSheet(f"background: {key_fills[lvl]}; color: {colors['ink']};"
                                  f"border: 1px solid {border}; border-radius: 8px; font-size: 11px;")
+
+    def refresh_calendar(self):
+        days = self.goal_period.currentData()
+        result = goal_calendar(self.window.book.study.data, days)
+        self.goal_summary.setText(f"每天 {result['goal']} 词 · 达标 {result['attained']} 天（{result['rate']}%）"
+                                  f" · 当前连续 {result['current']} 天 · 最长连续 {result['longest']} 天")
+        colors = theme_colors()
+        options = {"none": ("未练习", colors["faint"], colors["border"]),
+                   "active": ("进行中", colors["faint"], colors["accent"]),
+                   "met": ("已达标", colors["success_bg"], colors["success"])}
+        def paint(widget, status):
+            _, fill, border = options[status]
+            widget.setStyleSheet(f"background:{fill}; color:{colors['ink']}; border:1px solid {border};"
+                                 "border-radius:11px; padding:2px 6px;")
+        for status, label_widget in zip(options, self.goal_legend):
+            paint(label_widget, status)
+        for index, tile in enumerate(self.goal_tiles):
+            tile.setVisible(index < days)
+            if index >= days:
+                continue
+            entry = result["entries"][index]
+            day, status = entry["day"], entry["status"]
+            name = options[status][0]
+            detail = f"{day} · {name} · {entry['words']} / {result['goal']} 词"
+            tile.setText(day[5:].replace("-", "/"))
+            tile.setAccessibleName(detail)
+            tile.setToolTip(detail)
+            paint(tile, status)
 
     def refresh(self):
         self.refresh_spelling()

@@ -1,13 +1,17 @@
 """Bidirectional GitHub Gist and Private Repository cloud sync shared with the Web Edition."""
 import base64
 import json
+import math
 import re
 import time
+from datetime import datetime
 from urllib.parse import quote
 
 import httpx
 
-from lan import FORMAT as LAN_FORMAT, current_snapshot, merge_snapshot
+from lan import FORMAT as LAN_FORMAT, current_snapshot, merge_snapshot, unpack
+from runtime import read_json, write_json
+from study_tools import read_json_document
 from updater import VERSION
 from vocab_study import check_sync_study, merge_study, normalize_study
 
@@ -18,6 +22,8 @@ DEFAULT_REPO_PATH = "verba-folio-sync.json"
 DEFAULT_GIST_DESC = "Verba Folio Cloud Sync (素笺研习云端同步)"
 PAGES_URL = "https://dkvkvk.github.io/cet-practice-native/"
 MAX_CLOUD_BYTES = 9 * 1024 * 1024
+MAX_BACKUP_BYTES = 32 * 1024 * 1024
+NATIVE_TABLES = ("sessions", "wrong_book", "favorites", "notes", "text_marks", "manual_fixes")
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -325,9 +331,145 @@ def normalize_snapshot(raw_snapshot):
     return result
 
 
-def build_sync_payload(window, *, user_login="", existing_remote=None):
+def normalize_web_records(raw=None, *, strict=False):
+    if strict and not isinstance(raw, dict):
+        raise ValueError("web_records 应为对象。")
+    raw = raw if isinstance(raw, dict) else {}
+    def identifier(value):
+        return isinstance(value, str) and 0 < len(value) <= 300
+    def stamp(value):
+        return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 4102444800
+    def target(row):
+        return identifier(row.get("uid")) or identifier(row.get("paper_key"))
+    validators = {
+        "bookmarks": lambda row: target(row) and stamp(row.get("updated_at", 0)),
+        "notes": lambda row: target(row) and isinstance(row.get("note"), str) and stamp(row.get("updated_at", 0)),
+        "attempts": lambda row: identifier(row.get("uid")) and isinstance(row.get("chosen"), str)
+        and stamp(row.get("submitted_at", 0)) and type(row.get("is_correct")) in (bool, int) and row["is_correct"] in (0, 1),
+        "mastery": lambda row: identifier(row.get("uid")) and type(row.get("resolved")) is bool and stamp(row.get("updated_at")),
+    }
+    result = {}
+    for field, valid in validators.items():
+        rows = raw.get(field, [])
+        selected = [row for row in rows if isinstance(row, dict) and valid(row)] if isinstance(rows, list) else []
+        if strict and (not isinstance(rows, list) or len(selected) != len(rows)):
+            raise ValueError(f"web_records.{field} 含无效记录。")
+        result[field] = selected
+    result["mastery"] = [{key: row[key] for key in ("uid", "resolved", "updated_at")} for row in result["mastery"]]
+    return result
+
+
+def merge_web_records(left, right):
+    left, right = normalize_web_records(left), normalize_web_records(right)
+    def index(field, row):
+        uid = row.get("uid") or row.get("paper_key")
+        return (uid, row.get("submitted_at", 0), row["chosen"]) if field == "attempts" else uid
+    result = {}
+    for field in left:
+        rows = {}
+        for row in left[field] + right[field]:
+            key = index(field, row)
+            previous = rows.get(key, {})
+            stamp = row.get("updated_at", row.get("submitted_at", 0))
+            prior = previous.get("updated_at", previous.get("submitted_at", 0))
+            if not previous or stamp > prior or (stamp == prior and (field != "mastery" or row["resolved"])):
+                rows[key] = {**previous, **row}
+        result[field] = [rows[key] for key in sorted(rows)] if field == "mastery" else list(rows.values())
+    return result
+
+
+def web_records_path(window):
+    return window.book.path.parent / "web-records.json"
+
+
+def loaded_web_records(window):
+    return normalize_web_records(read_json(web_records_path(window), {}))
+
+
+def native_mastery(snapshot):
+    records = []
+    for row in (snapshot.get("study") or {}).get("wrong_book", []):
+        value = row.get("updated_at") or row.get("last_wrong_at")
+        if value:
+            try:
+                records.append({"uid": row["uid"], "resolved": bool(row["resolved"]),
+                                "updated_at": datetime.fromisoformat(value).timestamp()})
+            except (ValueError, OverflowError, OSError):
+                continue
+    return records
+
+
+def review_mastery(window, wrong):
+    merged = merge_web_records(loaded_web_records(window), {"mastery": native_mastery({"study": {"wrong_book": wrong}})})
+    return {row["uid"]: row["resolved"] for row in merged["mastery"]}
+
+
+def set_review_mastery(window, uid, resolved):
+    current = loaded_web_records(window)
+    prior = next((row["updated_at"] for row in current["mastery"] if row["uid"] == uid), 0)
+    record = window.api.request(f"review/wrong/{uid}/mastery", "PUT", data={"resolved": resolved})
+    record["updated_at"] = max(record["updated_at"], prior + 0.001)
+    write_json(web_records_path(window), merge_web_records(current, {"mastery": [record]}))
+
+
+def read_local_backup(path):
+    raw = read_json_document(path, MAX_BACKUP_BYTES)
+    if isinstance(raw, dict) and raw.get("format") == "cet6-backup":
+        raw = {"format": LAN_FORMAT, "study": raw, "vocabulary": []}
+    elif isinstance(raw, dict) and raw.get("format") == "cet-practice-qt-backup":
+        raw = {**raw, "format": LAN_FORMAT}
+    if not isinstance(raw, dict) or raw.get("format") not in (LAN_FORMAT, SYNC_FORMAT):
+        raise ValueError("无法识别学习档案格式。")
+    snapshot = raw.get("snapshot") if raw["format"] == SYNC_FORMAT else raw
+    if not isinstance(snapshot, dict) or snapshot.get("format") != LAN_FORMAT or not isinstance(snapshot.get("vocabulary"), list):
+        raise ValueError("学习档案缺少有效的 snapshot 或 vocabulary。")
+    if "vocab_study" not in snapshot and "vocab_study" in raw:
+        snapshot = {**snapshot, "vocab_study": raw["vocab_study"]}
+    # Use the LAN validator for vocabulary and synced settings, with the file backup size limit.
+    normalized = unpack(json.dumps(snapshot, ensure_ascii=False, allow_nan=False).encode("utf-8"), max_bytes=MAX_BACKUP_BYTES)
+    for index, row in enumerate(snapshot["vocabulary"]):
+        if not row["term"].strip() or ("contexts" in row and (not isinstance(row["contexts"], list)
+                or any(not isinstance(context, dict) or any(not isinstance(context.get(key), str) or not context[key].strip()
+                    for key in ("paper_key", "uid", "sentence")) for context in row["contexts"]))):
+            raise ValueError(f"vocabulary[{index}] 格式无效。")
+    study = normalized["study"]
+    if study is not None:
+        validate_native_archive(study)
+    result = {"format": SYNC_FORMAT, "snapshot": normalized,
+              "web_records": normalize_web_records(raw.get("web_records", {}), strict=True)}
+    return result
+
+
+def validate_native_archive(study):
+    if study.get("format") != "cet6-backup" or type(study.get("version")) is not int or study["version"] != 1:
+        raise ValueError("桌面练习记录 study 格式无效。")
+    for field in NATIVE_TABLES:
+        if field == "text_marks" and field not in study:
+            continue
+        rows = study.get(field)
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"桌面练习记录 study.{field} 格式无效。")
+        if field == "sessions":
+            if any(type(row.get("id")) is not int or row["id"] < 1 or not isinstance(row.get("paper_key"), str) for row in rows):
+                raise ValueError("桌面练习会话的编号或试卷格式无效。")
+        elif field != "text_marks" and any(not isinstance(row.get("uid"), str) or not row["uid"] for row in rows):
+            raise ValueError(f"桌面练习记录 study.{field} 含无效题目标识。")
+
+
+def export_local_backup(window, path):
+    write_json(path, build_sync_payload(window, include_manual_fixes=True))
+
+
+def import_local_backup(window, path):
+    payload = read_local_backup(path)
+    if payload["snapshot"]["study"] and not window.api.client:
+        raise ValueError("请先打开对应题库，再合并完整学习档案。")
+    return apply_remote_payload(window, payload, include_manual_fixes=True)
+
+
+def build_sync_payload(window, *, user_login="", existing_remote=None, include_manual_fixes=False):
     """Build full bidirectional sync envelope on the UI thread, preserving web fields."""
-    snapshot = current_snapshot(window)
+    snapshot = current_snapshot(window, include_manual_fixes=include_manual_fixes)
     payload = {
         "format": SYNC_FORMAT,
         "lan_format": LAN_FORMAT,
@@ -337,6 +479,7 @@ def build_sync_payload(window, *, user_login="", existing_remote=None):
         "version": VERSION,
         "snapshot": snapshot,
     }
+    records = merge_web_records(loaded_web_records(window), {"mastery": native_mastery(snapshot)})
     if isinstance(existing_remote, dict):
         remote = _payload_snapshot(existing_remote)
         if snapshot["study"] is None:
@@ -344,9 +487,10 @@ def build_sync_payload(window, *, user_login="", existing_remote=None):
         study = merge_study(snapshot.get("vocab_study", {}), remote.get("vocab_study", {}))
         if any(study.values()):
             snapshot["vocab_study"] = study
-        for extra_key in ("web_records", "ai_threads"):
-            if existing_remote.get(extra_key):
-                payload[extra_key] = existing_remote[extra_key]
+        records = merge_web_records(records, existing_remote.get("web_records"))
+        if existing_remote.get("ai_threads"):
+            payload["ai_threads"] = existing_remote["ai_threads"]
+    payload["web_records"] = records
     return payload
 
 
@@ -357,16 +501,25 @@ def _payload_snapshot(payload):
     return normalize_snapshot(raw)
 
 
-def apply_remote_payload(window, remote_payload):
+def apply_remote_payload(window, remote_payload, *, include_manual_fixes=False):
     """Merge remote sync payload into local SQLite + WordBook on the UI thread."""
     if not remote_payload:
         return {"merged": False, "sessions": 0, "vocab_changed": 0, "vocab_total": 0}
     snapshot = _payload_snapshot(remote_payload)
-    sessions_count, vocab_changed = merge_snapshot(window, snapshot, allow_word_only=True)
+    previous = loaded_web_records(window)
+    records = merge_web_records(previous, remote_payload.get("web_records"))
+    sessions_count, vocab_changed = merge_snapshot(window, snapshot, allow_word_only=True,
+                                                   include_manual_fixes=include_manual_fixes)
+    if previous != records:
+        write_json(web_records_path(window), records)
+    if hasattr(window, "refresh_synced_theme"):
+        window.refresh_synced_theme()
     return {
         "merged": True,
         "sessions": int(sessions_count or 0),
         "vocab_changed": int(vocab_changed or 0),
         "vocab_total": len(snapshot["vocabulary"]),
+        "web_attempts": len(records["attempts"]),
+        "mastery": len(records["mastery"]),
         "study_pending": bool(snapshot["study"]) and not window.api.client,
     }

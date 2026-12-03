@@ -118,9 +118,9 @@ def pack(snapshot):
     return data
 
 
-def unpack(data):
-    if len(data) > MAX_BYTES:
-        raise ValueError("学习记录超过 16 MiB。")
+def unpack(data, *, max_bytes=MAX_BYTES):
+    if len(data) > max_bytes:
+        raise ValueError(f"学习记录超过 {max_bytes // (1024 * 1024)} MiB。")
     try:
         snapshot = json.loads(data)
         study, words = snapshot["study"], snapshot["vocabulary"]
@@ -146,9 +146,9 @@ def unpack(data):
     return snapshot
 
 
-def current_snapshot(window):
+def current_snapshot(window, *, include_manual_fixes=False):
     study = window.api.request("backup/export") if window.api.client else None
-    if study is not None:
+    if study is not None and not include_manual_fixes:
         study["manual_fixes"] = []
     scores = window.book.study.data
     snapshot = {"format": FORMAT, "study": study,
@@ -158,7 +158,7 @@ def current_snapshot(window):
     return snapshot
 
 
-def merge_snapshot(window, snapshot, *, allow_word_only=False):
+def merge_snapshot(window, snapshot, *, allow_word_only=False, include_manual_fixes=False):
     preview = copy(window.book)
     preview.merge(snapshot["vocabulary"], save=False, synchronize=True)
     scores = merge_study(window.book.study.data, snapshot.get("vocab_study", {}))
@@ -169,7 +169,8 @@ def merge_snapshot(window, snapshot, *, allow_word_only=False):
     if study and (window.api.client or not allow_word_only):
         if not window.api.client:
             raise RuntimeError("先在此电脑准备相同的题库，再合并练习记录。")
-        study = {**study, "manual_fixes": []}
+        if not include_manual_fixes:
+            study = {**study, "manual_fixes": []}
         result = window.api.request("backup/import", "POST", params={"merge": "true", "sync": "true"}, data={"data": study})
         count = result["imported"]["sessions"]
     scores_changed = scores != window.book.study.data

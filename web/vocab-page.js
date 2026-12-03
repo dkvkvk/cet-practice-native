@@ -300,14 +300,21 @@
       root.innerHTML = `<select id="vocab-paper" class="select-control" aria-label="真题卷面">
         <option value="">全部卷面</option>${options.map(([key, title]) =>
           `<option value="${this.escape(key)}">${this.escape(titleCounts.get(title) > 1 ? title + " · " + key : title)}</option>`).join("")}
-        </select><button id="vocab-practice-paper" class="btn-quiet" type="button">专练本卷生词</button>`;
+        </select><button id="vocab-practice-paper" class="btn-quiet" type="button">专练本卷生词</button>
+        ${this.library ? "" : this.exportMenu("vocab-paper-export")}`;
       const select = this.el("vocab-paper");
       const action = this.el("vocab-practice-paper");
       select.value = this[stateKey];
       action.hidden = !select.value;
+      const exportSelect = this.el("vocab-paper-export");
+      if (exportSelect) {
+        exportSelect.hidden = !select.value;
+        this.bindExport(exportSelect, () => this.paperRows(select.value), () => select.value);
+      }
       select.onchange = () => {
         this[stateKey] = select.value;
         action.hidden = !select.value;
+        if (exportSelect) exportSelect.hidden = !select.value;
         if (this.library) {
           this.libraryPage = 0;
           this.renderLibraryRows();
@@ -537,6 +544,7 @@
           <input id="vocab-library-search" type="search" class="input-control" aria-label="搜索生词本" placeholder="搜索英文或中文释义" />
           <button id="vocab-library-import" class="btn-secondary">导入词表</button>
           <button id="vocab-library-export" class="btn-quiet">导出 TSV</button>
+          ${this.exportMenu("vocab-library-formats")}
           <input type="file" id="vocab-library-file" accept=".txt,.tsv,.csv,.json" hidden />
         </div>
         <div id="vocab-paper-filter" class="row vocab-paper-filter" hidden></div>
@@ -622,8 +630,28 @@
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       };
+      this.bindExport(this.el("vocab-library-formats"),
+        () => searchWords(this.paperRows(this.libraryPaper), this.libraryQuery), () => this.libraryPaper);
       this.loadEditor(this.snapshot.vocabulary.find((row) => core.wordKey(row.term) === this.editing));
       this.renderLibraryRows();
+    }
+
+    exportMenu(id) {
+      return `<select class="select-control vocab-export-format" id="${id}" aria-label="导出词汇格式">
+        <option value="">导出词汇</option><option value="tsv">Anki TSV</option><option value="md">Markdown 速记单</option>
+        </select>`;
+    }
+
+    bindExport(select, rows, paper = () => "") {
+      select.onchange = () => {
+        const format = select.value;
+        select.value = "";
+        if (!format) return;
+        const chosen = rows().map((row) => scores.projectWord(this.study, row));
+        if (!chosen.length) { this.api.toast("当前筛选没有可导出的词。"); return; }
+        window.VerbaStudyTools.download(window.VerbaStudyTools.wordExport(chosen, format, paper()),
+          "verba-folio-words." + format);
+      };
     }
 
     loadEditor(card) {
@@ -889,7 +917,8 @@
       return `<details class="vocab-context">
         <summary>查看真题来源</summary>
         ${rows.map((row) => {
-          const paper = window.VERBA_SAMPLE_PAPERS.find((paper) => paper.paper_key === row.paper_key);
+          const paper = this.api.paperKnown ? this.api.paperKnown(row.paper_key)
+            : window.VERBA_SAMPLE_PAPERS.some((paper) => paper.paper_key === row.paper_key);
           return `<blockquote><p>${this.escape(row.sentence)}</p><cite>${this.escape(row.title || row.paper_key)}</cite>
             ${paper ? `<button class="btn-quiet" data-vocab-paper="${this.escape(row.paper_key)}" data-vocab-question="${this.escape(row.uid)}">打开真题</button>` : ""}</blockquote>`;
         }).join("")}
@@ -1403,10 +1432,12 @@
         </form>
         <div class="row space-between vocab-sheet-head">
           <p class="muted vocab-sheet-rule">专练中连续两遍无错按即可攻克。</p>
+          ${this.exportMenu("vocab-errorbook-export")}
           <button type="button" id="vocab-errorbook-start" class="btn-primary" ${pending.length ? "" : "disabled"}>开始专练错词</button>
         </div>
         <ul class="vocab-sheet-list">${rows}</ul>`;
       const startBtn = dialog.querySelector("#vocab-errorbook-start");
+      this.bindExport(dialog.querySelector("#vocab-errorbook-export"), () => list);
       if (startBtn) {
         startBtn.onclick = () => {
           dialog.close();

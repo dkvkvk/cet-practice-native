@@ -760,4 +760,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        main()
+    else:
+        with tempfile.TemporaryDirectory(prefix="verba-extensions-report-") as directory:
+            sys.argv.append(directory)
+            main()
+            print((Path(directory) / "extensions-check.json").read_text(encoding="utf-8"))

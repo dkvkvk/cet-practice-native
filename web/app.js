@@ -1,6 +1,9 @@
 // Verba Folio Web Edition SPA
 (function () {
   const STORAGE_KEY = "verba_folio_web_state_v1";
+  const tools = window.VerbaStudyTools;
+  const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  const themeNames = { system: "跟随系统", light: "浅色", dark: "墨砚暗色" };
 
   const FONT_ROLES = {
     ui: {
@@ -43,6 +46,7 @@
       starterPhonesVersion: 0,
       fonts: { ui: "", display: "", reading: "", mono: "" },
       activePaperKey: "cet6-2025-12-sample",
+      customPapers: [],
       snapshot: {
         format: window.VerbaSync.LAN_FORMAT,
         study: null,
@@ -52,6 +56,7 @@
         bookmarks: [],
         notes: [],
         attempts: [],
+        mastery: [],
       },
       ai: {
         baseUrl: "https://api.openai.com/v1",
@@ -77,6 +82,11 @@
   let lastSavedState = null;
   let state = loadState();
   let spellingDays = 14;
+  let goalDays = 14;
+  let mock = null;
+  let mockTimer = null;
+  let redo = null;
+  const mistakeFilters = { kind: "all", paper: "", query: "", pending: true };
   let aiBusy = false;
   let listeningPanel = null;
   const vocabularyPage = new window.VerbaVocabPage.VocabularyPage({
@@ -85,6 +95,7 @@
     save: saveState,
     mergeSavedProgress,
     toast: showToast,
+    paperKnown: (key) => allPapers().some((paper) => paper.paper_key === key),
     openPaper: (key, uid) => {
       state.activePaperKey = key;
       navigate("workbench");
@@ -109,7 +120,7 @@
       lastSavedState = raw;
       hadStoredState = true;
       const parsed = JSON.parse(raw);
-      return {
+      const saved = {
         ...base,
         ...parsed,
         fonts: { ...base.fonts, ...(parsed.fonts || {}) },
@@ -118,6 +129,14 @@
         ai: { ...base.ai, ...(parsed.ai || {}), threads: { ...base.ai.threads, ...((parsed.ai && parsed.ai.threads) || {}) } },
         cloud: { ...base.cloud, ...(parsed.cloud || {}) },
       };
+      saved.customPapers = (Array.isArray(parsed.customPapers) ? parsed.customPapers : []).flatMap((paper) => {
+        try { return [tools.normalizePaper(paper)]; } catch { return []; }
+      });
+      if (saved.dark && !saved.snapshot.vocab_study?.settings?.theme_mode) {
+        saved.snapshot.vocab_study ||= window.VerbaVocabStudy.normalize({});
+        window.VerbaVocabStudy.setSetting(saved.snapshot.vocab_study, "theme_mode", "dark");
+      }
+      return saved;
     } catch {
       return base;
     }
@@ -189,8 +208,13 @@
 
   function applyAppearance() {
     const root = document.documentElement;
+    const mode = themeMode();
     root.dataset.preset = state.preset || "oxford";
-    root.dataset.theme = state.dark ? "dark" : "light";
+    root.dataset.theme = mode === "system" ? (themeQuery.matches ? "dark" : "light") : mode;
+    document.querySelectorAll("[data-theme-toggle]").forEach((button) => {
+      button.textContent = button.closest(".mobile-bar") ? "◐" : themeNames[mode];
+      button.setAttribute("aria-label", "切换主题 · " + themeNames[mode]);
+    });
     ["ui", "display", "reading", "mono"].forEach((role) => {
       const key = state.fonts[role];
       if (key && FONT_ROLES[role][key]) {
@@ -199,6 +223,26 @@
         root.style.removeProperty(`--font-${role}`);
       }
     });
+  }
+
+  function vocabStudy() {
+    return state.snapshot.vocab_study ||= window.VerbaVocabStudy.normalize({});
+  }
+
+  function themeMode() {
+    return window.VerbaVocabStudy.setting(vocabStudy(), "theme_mode");
+  }
+
+  function setTheme(mode) {
+    mergeSavedProgress();
+    window.VerbaVocabStudy.setSetting(vocabStudy(), "theme_mode", mode);
+    state.dark = false;
+    saveState();
+    applyAppearance();
+  }
+
+  function allPapers() {
+    return [...window.VERBA_SAMPLE_PAPERS, ...state.customPapers];
   }
 
   function updateSyncBadge() {
@@ -250,17 +294,18 @@
   }
 
   function paperByKey(key) {
-    return window.VERBA_SAMPLE_PAPERS.find((p) => p.paper_key === key) || window.VERBA_SAMPLE_PAPERS[0];
+    return allPapers().find((p) => p.paper_key === key) || window.VERBA_SAMPLE_PAPERS[0];
   }
 
   function allPapersForExam() {
-    const list = window.VERBA_SAMPLE_PAPERS.filter((p) => p.exam === state.exam);
-    return list.length ? list : window.VERBA_SAMPLE_PAPERS;
+    const papers = allPapers();
+    const list = papers.filter((p) => p.exam === state.exam);
+    return list.length ? list : papers;
   }
 
   function questionLookup() {
     const map = new Map();
-    window.VERBA_SAMPLE_PAPERS.forEach((paper) => {
+    allPapers().forEach((paper) => {
       paper.questions.forEach((q) => map.set(q.uid, { ...q, paper_key: paper.paper_key, paper_title: paper.title }));
     });
     return map;
@@ -286,6 +331,7 @@
 
   function navigate(page) {
     if (state.page === "vocab" && page !== "vocab") vocabularyPage.leave();
+    if (state.page === "workbench" && page !== "workbench") pauseMock();
     state.page = page;
     saveState();
     document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -329,6 +375,7 @@
 
   function renderPage() {
     const root = document.getElementById("page-root");
+    root.onpointerup = root.ondblclick = root.onkeydown = root.scanSelection = null;
     if (state.page !== "workbench" && listeningPanel) listeningPanel.pause();
     const renderers = {
       today: renderToday,
@@ -413,9 +460,9 @@
       <div class="row">
         <button type="button" data-audio-open class="btn-secondary">打开听力音频</button>
         <input type="file" accept="audio/*,.m4a" hidden>
-        <a class="sidebar-help-btn" href="https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0"
+        ${paper.listening_file ? `<a class="sidebar-help-btn" href="https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0"
           target="_blank" rel="noopener">下载听力素材</a>
-        <span class="mono listening-file">${escapeHtml(paper.listening_file)}</span>
+        <span class="mono listening-file">${escapeHtml(paper.listening_file)}</span>` : ""}
       </div>
       <audio controls preload="metadata" aria-label="听力音频"></audio>
       <div class="row listening-controls">
@@ -431,6 +478,7 @@
       </div>
       <div role="status" data-audio-status></div>`;
     const audio = panel.querySelector("audio");
+    if (paper.audio_url) audio.src = paper.audio_url;
     const file = panel.querySelector("input");
     const rate = panel.querySelector("[data-rate]");
     const jumps = Array.from(panel.querySelectorAll("[data-seek]"));
@@ -539,9 +587,194 @@
     };
   }
 
+  function setMastery(uid, resolved) {
+    const sync = window.VerbaSync;
+    const previous = state.webRecords.mastery.find((row) => row.uid === uid);
+    const native = state.snapshot.study?.wrong_book?.find((row) => row.uid === uid);
+    const prior = previous?.updated_at ?? (Date.parse(native?.updated_at || native?.last_wrong_at) / 1000 || 0);
+    const updated_at = Math.max(Date.now() / 1000, prior + 0.001);
+    state.webRecords.mastery = sync.mergeMastery(state.webRecords.mastery, [{ uid, resolved, updated_at }]);
+  }
+
+  function recordAnswer(row, chosen) {
+    state.webRecords.attempts.push({ uid: row.uid, paper_key: row.paper_key, q_no: row.q_no,
+      chosen, answer: row.answer, is_correct: Number(chosen === row.answer), submitted_at: Date.now() / 1000 });
+    const explicit = state.webRecords.mastery.find((entry) => entry.uid === row.uid);
+    const resolved = explicit?.resolved ?? state.snapshot.study?.wrong_book?.find((entry) => entry.uid === row.uid)?.resolved;
+    if (chosen !== row.answer && resolved) {
+      setMastery(row.uid, false);
+    }
+  }
+
+  function mockElapsed() {
+    return mock.elapsed + (mock.started === null ? 0 : performance.now() - mock.started);
+  }
+
+  function pauseMock() {
+    clearInterval(mockTimer);
+    mockTimer = null;
+    if (mock && mock.started !== null) {
+      mock.elapsed = mockElapsed();
+      mock.started = null;
+    }
+  }
+
+  function elapsedLabel(ms) {
+    const seconds = Math.max(0, Math.ceil(ms / 1000));
+    return [Math.floor(seconds / 60), seconds % 60].map((n) => String(n).padStart(2, "0")).join(":");
+  }
+
+  function finishMock(paper) {
+    if (!mock || mock.report || !mock.begun) return;
+    pauseMock();
+    const rows = paper.questions.map((row) => ({ ...row, paper_key: paper.paper_key }));
+    mock.report = tools.gradeRound(rows, mock.answers, Math.min(mock.elapsed, mock.limit));
+    for (const item of mock.report.details) recordAnswer(item.row, item.chosen);
+    saveState();
+    renderPage();
+  }
+
+  function mockMarkup() {
+    if (!mock) return "";
+    const report = mock.report;
+    if (report) {
+      const missed = report.details.filter((item) => !item.correct);
+      return `<section class="card mock-timer" id="mock-report"><h2 class="card-title">模拟复盘</h2>
+        <p>总用时 ${elapsedLabel(report.elapsedMs)} · 平均每题 ${(report.averageMs / 1000).toFixed(1)} 秒 · 正确率 ${report.accuracy}%</p>
+        ${missed.length ? `<ul>${missed.map(({ row, chosen }) => `<li><a href="#paper-question-${row.q_no}">第 ${row.q_no} 题 · ${chosen ? "答错" : "未答"}</a></li>`).join("")}</ul>
+          <button class="btn-primary" id="mock-redo">将错题加入重练</button>` : ""}</section>`;
+    }
+    return `<section class="card row mock-timer" aria-label="模拟计时">
+      <label>限时 <input id="mock-minutes" class="input-control" type="number" min="1" max="180" value="${mock.limit / 60000}"
+        ${mock.begun ? "disabled" : ""}> 分钟</label>
+      <span id="mock-remaining" class="mono">剩余 ${elapsedLabel(mock.limit - mockElapsed())}</span>
+      <button id="mock-toggle" class="btn-primary">${mock.started !== null ? "暂停" : mock.begun ? "继续" : "开始"}</button>
+      <button id="mock-submit" class="btn-secondary" ${mock.begun ? "" : "disabled"}>交卷</button>
+      </section>`;
+  }
+
+  function bindMock(paper) {
+    clearInterval(mockTimer);
+    if (!mock) return;
+    if (mock.report) {
+      const button = document.getElementById("mock-redo");
+      if (button) button.onclick = () => {
+        const missed = mock.report.details.filter((item) => !item.correct);
+        startRedo(missed.map(({ row }) => row));
+      };
+      return;
+    }
+    document.getElementById("mock-toggle").onclick = () => {
+      if (mock.started !== null) pauseMock();
+      else {
+        const minutes = document.getElementById("mock-minutes");
+        if (!mock.begun && (!minutes.value || !minutes.reportValidity())) return;
+        if (!mock.begun) mock.limit = minutes.valueAsNumber * 60000;
+        mock.begun = true;
+        mock.started = performance.now();
+      }
+      renderPage();
+    };
+    document.getElementById("mock-submit").onclick = () => finishMock(paper);
+    if (mock.started !== null) mockTimer = setInterval(() => {
+      const remaining = mock.limit - mockElapsed();
+      if (remaining <= 0) finishMock(paper);
+      else document.getElementById("mock-remaining").textContent = "剩余 " + elapsedLabel(remaining);
+    }, 250);
+  }
+
+  function bindWordCollector(root, paper) {
+    const panel = root.querySelector("#workbench-collector");
+    const meaning = panel.querySelector("input");
+    let current = null;
+    let frame = 0;
+    const hide = () => { current = null; panel.hidden = true; };
+    const collect = () => {
+      const selection = window.getSelection();
+      if (!selection.rangeCount || selection.isCollapsed) {
+        if (!panel.contains(document.activeElement)) hide();
+        return;
+      }
+      const range = selection.getRangeAt(0);
+      const element = (node) => node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+      const source = element(range.startContainer).closest("[data-word-source]");
+      const term = selection.toString().replace(/\s+/g, " ").trim();
+      if (!source || !root.contains(source) || !source.contains(element(range.endContainer)) ||
+          !/^[A-Za-z][A-Za-z0-9'’ -]{0,159}$/.test(term)) return;
+      const leading = range.cloneRange();
+      leading.selectNodeContents(source);
+      leading.setEnd(range.startContainer, range.startOffset);
+      const from = leading.toString().length;
+      const question = source.closest(".question-box");
+      const context = { paper_key: paper.paper_key, title: paper.title, uid: question?.dataset.uid || paper.paper_key,
+        sentence: tools.selectionSentence(source.textContent, from, from + range.toString().length), section: paper.section };
+      if (!panel.hidden && current?.term === term && current.context.sentence === context.sentence && current.context.uid === context.uid) return;
+      const card = current = { term, context };
+      const box = range.getBoundingClientRect();
+      panel.querySelector("strong").textContent = term;
+      panel.querySelector("[data-phones]").textContent = "";
+      meaning.value = "";
+      panel.hidden = false;
+      const width = panel.offsetWidth, height = panel.offsetHeight;
+      panel.style.left = Math.max(8, Math.min(innerWidth - width - 8, box.left)) + "px";
+      panel.style.top = (box.bottom + height + 8 <= innerHeight ? box.bottom + 6 : Math.max(8, box.top - height - 6)) + "px";
+      const key = window.VerbaVocabCore.wordKey(term);
+      const local = state.snapshot.vocabulary.find((row) => window.VerbaVocabCore.wordKey(row.term) === key);
+      const fill = (entry) => {
+        if (!entry || current !== card) return;
+        card.usphone ||= entry.usphone;
+        card.ukphone ||= entry.ukphone;
+        if (!meaning.value && !card.edited) meaning.value = entry.meaning || "";
+        panel.querySelector("[data-phones]").textContent = [card.usphone && "美 /" + card.usphone + "/",
+          card.ukphone && "英 /" + card.ukphone + "/"].filter(Boolean).join(" · ");
+      };
+      fill(local);
+      if (!local?.meaning || (!local.usphone && !local.ukphone)) window.VerbaDicts.lookupCachedTerm(term).then(fill, () => {});
+    };
+    meaning.oninput = () => { if (current) current.edited = true; };
+    panel.onsubmit = (event) => {
+      event.preventDefault();
+      if (!current) return;
+      const { context, term, usphone, ukphone } = current;
+      const core = window.VerbaVocabCore;
+      const existing = state.snapshot.vocabulary.find((row) => core.wordKey(row.term) === core.wordKey(term));
+      const result = { term, meaning: meaning.value, usphone, ukphone, contexts: [context] };
+      window.VerbaVocabPage.addWords(state.snapshot.vocabulary, [result]);
+      if (existing && meaning.value.trim() !== existing.meaning) {
+        existing.meaning = meaning.value.trim();
+        existing.updated_at = Date.now() / 1000;
+      }
+      saveState();
+      hide();
+      window.getSelection().removeAllRanges();
+      showToast("已收入生词本");
+    };
+    root.onpointerup = (event) => {
+      if (panel.contains(event.target)) return;
+      if (!event.target.closest("[data-word-source]")) { hide(); return; }
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(collect);
+    };
+    root.ondblclick = (event) => {
+      if (event.target.closest("[data-word-source]")) collect();
+    };
+    root.onkeydown = (event) => {
+      if (event.key === "Escape" && !panel.hidden) {
+        hide();
+        event.stopPropagation();
+      }
+    };
+    root.querySelector("#grab-selection-btn").onclick = collect;
+    root.scanSelection = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(collect);
+    };
+  }
+
   function renderWorkbench(root) {
-    const papers = window.VERBA_SAMPLE_PAPERS;
+    const papers = allPapers();
     const paper = paperByKey(state.activePaperKey);
+    if (mock && mock.key !== paper.paper_key) { pauseMock(); mock = null; }
     const noteObj = state.webRecords.notes.find((n) => n.uid === paper.paper_key);
 
     root.innerHTML = `
@@ -551,7 +784,7 @@
           <p class="page-sub">${escapeHtml(paper.title)} · 选中文本可直收词本，做题记录可云端同步桌面端。</p>
         </div>
         <div class="row">
-          <select id="paper-picker" class="select-control">
+          <select id="paper-picker" class="select-control" aria-label="研习试卷">
             ${papers
               .map(
                 (p) =>
@@ -559,16 +792,30 @@
               )
               .join("")}
           </select>
+          <button id="import-paper-btn" class="btn-secondary">导入试卷 JSON</button>
+          <input id="import-paper-input" type="file" accept=".json,application/json" hidden />
+          ${paper.custom ? '<button id="delete-paper-btn" class="btn-quiet">删除本卷</button>' : ""}
           <button id="grab-selection-btn" class="btn-secondary">划词入本</button>
           <button id="ask-paper-ai" class="btn-primary">按本卷问 AI</button>
         </div>
       </div>
 
+      <div class="row workbench-mode" role="group" aria-label="研习模式">
+        <button id="free-study" class="btn-secondary" aria-pressed="${!mock}">自由研习</button>
+        <button id="timed-study" class="btn-secondary" aria-pressed="${Boolean(mock)}">模拟计时</button>
+      </div>
+      ${mockMarkup()}
+      <form id="workbench-collector" class="selection-card" aria-label="收入生词本" hidden>
+        <div class="row"><strong></strong><span data-phones></span></div>
+        <div class="row"><input class="input-control" aria-label="中文释义" maxlength="3000" placeholder="中文释义（可选）">
+          <button class="btn-primary" type="submit">收入生词本</button></div>
+      </form>
       <div id="workbench-listening" hidden></div>
       <div class="workbench-grid">
         <div class="card">
           <h2 class="card-title">原文精读</h2>
-          <div id="passage-area" class="passage-body">${escapeHtml(paper.passage)}</div>
+          <div id="passage-area" class="passage-body" data-word-source>${escapeHtml(paper.passage)}</div>
+          ${paper.transcript ? `<details><summary>听力原文</summary><div data-word-source class="passage-body">${escapeHtml(paper.transcript)}</div></details>` : ""}
           <hr class="divider" />
           <label class="nav-group-label" for="paper-note">随篇札记</label>
           <textarea id="paper-note" class="textarea-control" placeholder="记录句式拆解或生词搭配…">${escapeHtml(
@@ -582,22 +829,24 @@
         <div>
           ${paper.questions
             .map((q) => {
-              const latest = [...state.webRecords.attempts]
+              const latest = mock ? mock.report?.details.find((item) => item.row.uid === q.uid) : [...state.webRecords.attempts]
                 .reverse()
                 .find((a) => a.uid === q.uid);
+              const chosen = mock ? mock.answers[q.uid] : latest?.chosen;
               const bookmarked = state.webRecords.bookmarks.some((b) => b.uid === q.uid);
               return `
-                <div class="question-box" data-uid="${escapeHtml(q.uid)}">
-                  <div class="question-stem">第 ${q.q_no} 题 · ${escapeHtml(q.stem)}</div>
+                <div class="question-box" id="paper-question-${q.q_no}" data-uid="${escapeHtml(q.uid)}">
+                  <div class="question-stem">第 ${q.q_no} 题 · <span data-word-source>${escapeHtml(q.stem)}</span></div>
                   ${q.options
                     .map((opt) => {
                       const letter = opt.trim().slice(0, 1);
                       let cls = "option-btn";
                       if (latest) {
                         if (letter === q.answer) cls += " correct";
-                        else if (letter === latest.chosen) cls += " wrong";
-                      }
-                      return `<button class="${cls}" data-uid="${escapeHtml(q.uid)}" data-letter="${letter}">${escapeHtml(opt)}</button>`;
+                        else if (letter === chosen) cls += " wrong";
+                      } else if (letter === chosen) cls += " selected";
+                      return `<button class="${cls}" data-uid="${escapeHtml(q.uid)}" data-letter="${escapeHtml(letter)}"
+                        ${mock && (mock.started === null || mock.report) ? "disabled" : ""}>${escapeHtml(opt)}</button>`;
                     })
                     .join("")}
                   <div class="row space-between" style="margin-top:8px;">
@@ -605,7 +854,7 @@
                       <button class="btn-quiet bookmark-btn" data-uid="${escapeHtml(q.uid)}">${bookmarked ? "★ 已收藏" : "☆ 收藏本题"}</button>
                       <button class="btn-quiet ask-q-ai" data-uid="${escapeHtml(q.uid)}">问 AI 本题</button>
                     </div>
-                    ${latest ? `<span class="mono muted">已作答：${escapeHtml(latest.chosen)} / 答案 ${escapeHtml(q.answer)}</span>` : ""}
+                    ${latest ? `<span class="mono muted">已作答：${escapeHtml(chosen || "未答")} / 答案 ${escapeHtml(q.answer)}</span>` : ""}
                   </div>
                   ${latest ? `<div class="explain-box">${escapeHtml(q.explanation)}</div>` : ""}
                 </div>`;
@@ -617,7 +866,7 @@
 
     if (listeningPanel?.key !== paper.paper_key) {
       listeningPanel?.dispose();
-      listeningPanel = paper.listening_file ? createListeningPanel(paper) : null;
+      listeningPanel = paper.listening_file || paper.audio_url ? createListeningPanel(paper) : null;
     }
     if (listeningPanel) {
       const shelf = document.getElementById("workbench-listening");
@@ -631,25 +880,53 @@
       renderPage();
     };
 
-    document.getElementById("grab-selection-btn").onclick = () => {
-      const text = (window.getSelection && window.getSelection().toString().trim()) || "";
-      if (!text) {
-        showToast("请先用鼠标在左侧文章中划选单词或短语。");
-        return;
-      }
-      const row = window.VerbaVocabCore.normalizeWord({ term: text });
-      if (!row) {
-        showToast("请选择一条英文单词或短语。");
-        return;
-      }
-      const sentences = paper.passage.match(/[^.!?]+[.!?]?/g) || [];
-      const sentence = sentences.find((line) => line.includes(text)) || text;
-      window.VerbaVocabPage.addWords(state.snapshot.vocabulary, [{ ...row, contexts: [{
-        paper_key: paper.paper_key, uid: paper.paper_key, title: paper.title, sentence, section: "reading",
-      }] }]);
-      saveState();
-      showToast(`已将「${text}」加入拾词温故词本`);
+    bindWordCollector(root, paper);
+    const input = document.getElementById("import-paper-input");
+    document.getElementById("import-paper-btn").onclick = () => input.click();
+    input.onchange = async () => {
+      const file = input.files[0];
+      input.value = "";
+      if (!file) return;
+      try {
+        if (file.size > 4 * 1024 * 1024) throw new Error("试卷文件超过 4 MiB。");
+        let raw;
+        try { raw = JSON.parse((await file.text()).replace(/^\uFEFF/, "")); }
+        catch { throw new Error("文件不是有效的 JSON。"); }
+        const imported = tools.normalizePaper(raw);
+        if (state.customPapers.some((entry) => entry.id === imported.id)) throw new Error("id：本机已有此试卷。");
+        const prior = state.activePaperKey;
+        state.customPapers.push(imported);
+        state.activePaperKey = imported.paper_key;
+        try { saveState(); } catch (error) {
+          state.customPapers.pop();
+          state.activePaperKey = prior;
+          throw error;
+        }
+        if (state.page === "workbench") renderPage();
+        showToast("已导入试卷 · " + imported.questions.length + " 道题");
+      } catch (error) { showToast("导入失败 · " + error.message); }
     };
+    const deletePaper = document.getElementById("delete-paper-btn");
+    if (deletePaper) deletePaper.onclick = () => {
+      if (!window.confirm("删除本机试卷「" + paper.title + "」？已保存的学习记录会保留。")) return;
+      state.customPapers = state.customPapers.filter((entry) => entry.id !== paper.id);
+      state.activePaperKey = allPapersForExam()[0].paper_key;
+      saveState();
+      renderPage();
+    };
+    document.getElementById("free-study").onclick = () => {
+      if (!mock || (mock.begun && !mock.report && !window.confirm("结束本次模拟并返回自由研习？"))) return;
+      pauseMock();
+      mock = null;
+      renderPage();
+    };
+    document.getElementById("timed-study").onclick = () => {
+      if (mock && !mock.report) return;
+      mock = { key: paper.paper_key, begun: false, started: null, elapsed: 0, limit: paper.questions.length * 60000,
+        answers: Object.create(null), report: null };
+      renderPage();
+    };
+    bindMock(paper);
 
     document.getElementById("save-note-btn").onclick = () => {
       const txt = document.getElementById("paper-note").value.trim();
@@ -676,17 +953,15 @@
         const uid = btn.dataset.uid;
         const chosen = btn.dataset.letter;
         const q = paper.questions.find((item) => item.uid === uid);
-        const now = Math.floor(Date.now() / 1000);
-        state.webRecords.attempts.push({
-          uid,
-          paper_key: paper.paper_key,
-          section: paper.section,
-          q_no: q.q_no,
-          chosen,
-          answer: q.answer,
-          is_correct: chosen === q.answer ? 1 : 0,
-          submitted_at: now,
-        });
+        if (mock) {
+          if (mock.started === null || mock.report) return;
+          if (mockElapsed() >= mock.limit) { finishMock(paper); return; }
+          mock.answers[uid] = chosen;
+          btn.closest(".question-box").querySelectorAll(".option-btn").forEach((option) =>
+            option.classList.toggle("selected", option === btn));
+          return;
+        }
+        recordAnswer({ ...q, paper_key: paper.paper_key }, chosen);
         saveState();
         renderPage();
       };
@@ -724,44 +999,123 @@
     });
   }
 
-  function renderMistakes(root) {
-    const qMap = questionLookup();
-    const wrongUids = new Set(
-      state.webRecords.attempts.filter((a) => Number(a.is_correct) === 0).map((a) => a.uid)
-    );
-    const bookmarkUids = new Set(state.webRecords.bookmarks.map((b) => b.uid));
-    const combined = Array.from(new Set([...wrongUids, ...bookmarkUids]));
+  function currentMistakes() {
+    const native = state.snapshot.study?.wrong_book || [];
+    const explicit = new Set(state.webRecords.mastery.map((row) => row.uid));
+    const fromNative = native.filter((row) => !explicit.has(row.uid)).map((row) => ({
+      uid: row.uid, resolved: Boolean(row.resolved), updated_at: (Date.parse(row.updated_at || row.last_wrong_at) || 0) / 1000,
+    }));
+    const records = {
+      ...state.webRecords,
+      mastery: window.VerbaSync.mergeMastery(state.webRecords.mastery, fromNative),
+    };
+    return tools.mistakeRows(records, questionLookup(), { ...mistakeFilters, nativeWrong: native.map((row) => row.uid) });
+  }
 
+  function startRedo(rows) {
+    const playable = rows.filter((row) => row.options?.length && row.answer);
+    if (!playable.length) { showToast("当前没有可重练的题目。"); return; }
+    redo = { rows: playable, index: 0, answers: Object.create(null), started: performance.now() };
+    navigate("mistakes");
+  }
+
+  function renderRedo(root) {
+    const current = redo.rows[redo.index];
+    if (!current) {
+      const result = tools.gradeRound(redo.rows, redo.answers, performance.now() - redo.started);
+      root.innerHTML = `
+        <h1 class="page-title">错题重练</h1>
+        <section class="card"><h2 class="card-title">本轮结算</h2>
+          <p>攻克率 ${result.accuracy}% · 答对 ${result.correct} / ${result.total} 题</p>
+          <button class="btn-primary" id="redo-exit">返回错题拾遗</button></section>`;
+    } else {
+      const chosen = redo.answers[current.uid];
+      const correct = chosen === current.answer;
+      root.innerHTML = `
+        <h1 class="page-title">错题重练</h1>
+        <section class="card">
+          <h2 class="card-title">${redo.index + 1} / ${redo.rows.length} · ${escapeHtml(current.paper_title || paperByKey(current.paper_key).title)}</h2>
+          <p>${escapeHtml(current.stem)}</p>
+          ${current.options.map((option) => `<button class="option-btn ${chosen && option[0] === current.answer ? "correct" :
+            chosen === option[0] ? "wrong" : ""}" data-redo-option="${escapeHtml(option[0])}" ${chosen ? "disabled" : ""}>${escapeHtml(option)}</button>`).join("")}
+          ${chosen ? `<p role="status">${correct ? "回答正确" : "回答有误 · 正确答案 " + escapeHtml(current.answer)}</p>
+            <p>${escapeHtml(current.explanation)}</p>` : ""}
+          <div class="row">
+            ${correct ? '<button id="redo-mastered" class="btn-primary">标记为已掌握</button>' : ""}
+            ${chosen ? '<button id="redo-next" class="btn-secondary">下一题</button>' : ""}
+            <button id="redo-exit" class="btn-quiet">返回错题拾遗</button>
+          </div>
+        </section>`;
+      root.querySelectorAll("[data-redo-option]").forEach((button) => {
+        button.onclick = () => {
+          redo.answers[current.uid] = button.dataset.redoOption;
+          recordAnswer(current, button.dataset.redoOption);
+          saveState();
+          renderPage();
+        };
+      });
+      const next = () => { redo.index += 1; renderPage(); };
+      const mastered = root.querySelector("#redo-mastered");
+      if (mastered) mastered.onclick = () => { setMastery(current.uid, true); saveState(); next(); };
+      const nextButton = root.querySelector("#redo-next");
+      if (nextButton) nextButton.onclick = next;
+    }
+    root.querySelector("#redo-exit").onclick = () => { redo = null; renderPage(); };
+  }
+
+  function renderMistakes(root) {
+    if (redo) { renderRedo(root); return; }
     root.innerHTML = `
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">错题拾遗</h1>
-          <p class="page-sub">汇总错题与收藏题目（共 ${combined.length} 条记录）。</p>
-        </div>
-      </div>
-      ${
-        combined.length
-          ? combined
-              .map((uid) => {
-                const q = qMap.get(uid);
-                const tag = wrongUids.has(uid) ? "错题" : "收藏";
-                if (!q) {
-                  return `<div class="card"><strong>${escapeHtml(uid)}</strong> <span class="muted">· ${tag}</span></div>`;
-                }
-                return `
-                  <div class="card">
-                    <div class="row space-between">
-                      <strong>${escapeHtml(q.paper_title)} · 第 ${q.q_no} 题</strong>
-                      <span class="muted">${tag}</span>
-                    </div>
-                    <p style="margin:8px 0;">${escapeHtml(q.stem)}</p>
-                    <div class="explain-box">${escapeHtml(q.explanation)}</div>
-                  </div>`;
-              })
-              .join("")
-          : `<div class="card"><p class="muted">暂无错题或收藏。在研习案台做题或云端同步后，此处会自动归集。</p></div>`
-      }
-    `;
+      <div class="page-header"><h1 class="page-title">错题拾遗</h1></div>
+      <div class="card row mistake-filters">
+        <select class="select-control" id="mistake-kind" aria-label="记录类型">
+          <option value="all">全部</option><option value="wrong">错题</option><option value="favorite">收藏</option>
+        </select>
+        <select class="select-control" id="mistake-paper" aria-label="试卷筛选">
+          <option value="">全部试卷</option>${allPapers().map((paper) =>
+            `<option value="${escapeHtml(paper.paper_key)}">${escapeHtml(paper.title)}</option>`).join("")}
+        </select>
+        <input id="mistake-query" class="input-control" type="search" placeholder="搜索题目" aria-label="搜索题目">
+        <label><input id="mistake-pending" type="checkbox"> 只看待攻克</label>
+        <button id="mistake-redo" class="btn-primary">重做当前错题</button>
+        <button id="mistake-export" class="btn-secondary">导出 Markdown</button>
+      </div><div id="mistake-results"></div>`;
+    const result = root.querySelector("#mistake-results");
+    const redraw = () => {
+      const rows = currentMistakes();
+      root.querySelector("#mistake-redo").disabled = !rows.some((row) => row.wrong && row.options?.length);
+      root.querySelector("#mistake-export").disabled = !rows.length;
+      result.innerHTML = rows.length ? rows.map((row, index) => `
+        <article class="card">
+          <div class="row space-between"><strong>${escapeHtml(row.paper_title || row.uid)}
+            ${row.q_no ? " · 第 " + row.q_no + " 题" : ""}</strong>
+            <span class="muted">${row.wrong ? (row.resolved ? "已掌握" : "待攻克") : "收藏"}</span></div>
+          <p>${escapeHtml(row.stem)}</p>
+          ${row.explanation ? `<div class="explain-box">${escapeHtml(row.explanation)}</div>` : ""}
+          ${row.wrong ? `<button class="btn-quiet" data-mistake-index="${index}">${row.resolved ? "恢复" : "标记为已掌握"}</button>` : ""}
+        </article>`).join("") : '<p class="card muted">暂无符合筛选的记录。</p>';
+      result.querySelectorAll("[data-mistake-index]").forEach((button) => {
+        button.onclick = () => {
+          const row = rows[Number(button.dataset.mistakeIndex)];
+          setMastery(row.uid, !row.resolved);
+          saveState();
+          redraw();
+        };
+      });
+    };
+    for (const key of ["kind", "paper", "query", "pending"]) {
+      const input = root.querySelector("#mistake-" + key);
+      if (key === "pending") input.checked = mistakeFilters[key];
+      else input.value = mistakeFilters[key];
+      input[key === "query" ? "oninput" : "onchange"] = () => {
+        mistakeFilters[key] = key === "pending" ? input.checked : input.value;
+        redraw();
+      };
+    }
+    root.querySelector("#mistake-redo").onclick = () => startRedo(currentMistakes().filter((row) => row.wrong));
+    root.querySelector("#mistake-export").onclick = () => tools.download(tools.mistakeExport(currentMistakes()
+      .map((row) => ({ ...row, q_no: row.q_no || "—", paper_key: row.paper_key || row.uid }))), "错题整理稿.md");
+    redraw();
   }
 
   function renderAnalytics(root) {
@@ -771,6 +1125,8 @@
     const study = state.snapshot.vocab_study || skills.normalize({});
     const spelling = skills.dailySummary(study, spellingDays);
     const activity = skills.spellingDays(study, spellingDays);
+    const goals = skills.goalCalendar(study, goalDays);
+    const goalStatus = { none: "未练习", active: "进行中", met: "已达标" };
     const mistakes = skills.topMissedLetters(study);
     const allMissed = skills.allMissedLetters(study);
     const maxMissed = Math.max(0, ...Object.values(allMissed));
@@ -790,6 +1146,24 @@
         <div class="metric-card"><div class="metric-value">${reviewedCards}</div><div class="metric-label">已温故词卡</div></div>
         <div class="metric-card"><div class="metric-value">${s.desktopSessions}</div><div class="metric-label">同步到的桌面练习</div></div>
       </div>
+      <section class="card" aria-labelledby="goal-calendar-title">
+        <div class="row space-between">
+          <h2 class="card-title" id="goal-calendar-title">每日目标达成日历</h2>
+          <div class="row" role="group" aria-label="目标统计时间范围">
+            ${[14, 30].map((days) => `<button class="${days === goalDays ? "btn-primary" : "btn-quiet"}"
+              data-goal-days="${days}" aria-label="目标近 ${days} 天" aria-pressed="${days === goalDays}">近 ${days} 天</button>`).join("")}
+          </div>
+        </div>
+        <p>每天 ${goals.goal} 词 · 达标 ${goals.attained} 天（${goals.rate}%）· 当前连续 ${goals.current} 天 · 最长连续 ${goals.longest} 天</p>
+        <ul class="spelling-heatmap goal-calendar" aria-label="每日拼写目标">
+          ${goals.entries.map(({ day, words, status }) => {
+            const detail = day + " · " + goalStatus[status] + " · " + words + " / " + goals.goal + " 词";
+            return `<li data-status="${status}" title="${detail}" aria-label="${detail}">${day.slice(5).replace("-", "/")}</li>`;
+          }).join("")}
+        </ul>
+        <div class="row goal-legend">${Object.entries(goalStatus).map(([key, label]) =>
+          `<span data-status="${key}">${label}</span>`).join("")}</div>
+      </section>
       <section class="card" aria-labelledby="spelling-title">
         <div class="row space-between">
           <h2 class="card-title" id="spelling-title">词汇拼写</h2>
@@ -831,10 +1205,17 @@
         root.querySelector(`[data-spelling-days="${spellingDays}"]`).focus({ preventScroll: true });
       };
     });
+    root.querySelectorAll("[data-goal-days]").forEach((button) => {
+      button.onclick = () => {
+        goalDays = Number(button.dataset.goalDays);
+        renderAnalytics(root);
+        root.querySelector(`[data-goal-days="${goalDays}"]`).focus({ preventScroll: true });
+      };
+    });
   }
 
   function renderAssistant(root) {
-    const threadKeys = ["global", ...Array.from(new Set(window.VERBA_SAMPLE_PAPERS.map((p) => p.paper_key)))];
+    const threadKeys = ["global", ...Array.from(new Set(allPapers().map((p) => p.paper_key)))];
     const activeKey = state.ai.activeThread || "global";
     const messages = state.ai.threads[activeKey] || [];
     const draft = state.ai.pendingPrompt || "";
@@ -1068,7 +1449,7 @@
         </div>
         <p class="muted">如暂不配置 Token，也可直接导出互通 JSON 或导入 Windows 桌面端「导出备份」的 .json 文件（所有导入均为合并）。</p>
         <div class="row">
-          <button id="export-json-btn" class="btn-secondary">导出互通 JSON</button>
+          <button id="export-json-btn" class="btn-secondary">导出本地备份 JSON</button>
           <label class="btn-secondary" style="display:inline-block; cursor:pointer;">
             导入桌面端备份 JSON
             <input id="import-json-input" type="file" accept=".json" class="hidden" />
@@ -1144,6 +1525,7 @@
         const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, res.payload);
         state.snapshot = merged.snapshot;
         state.webRecords = merged.web_records;
+        applyAppearance();
         state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
         saveState();
         setStatus(`已拉取并合并：词卡 ${state.snapshot.vocabulary.length} 条 · 桌面练习 ${(state.snapshot.study && state.snapshot.study.sessions ? state.snapshot.study.sessions.length : 0)} 次。`);
@@ -1188,6 +1570,7 @@
         const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, remote.payload);
         state.snapshot = merged.snapshot;
         state.webRecords = merged.web_records;
+        applyAppearance();
         const mergedPayload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, state.cloud.user);
         const saved = state.cloud.mode === "repo"
           ? await window.VerbaSync.pushRepo(state.cloud.token, state.cloud.repo, mergedPayload, state.cloud.branch, undefined, remote.sha)
@@ -1205,13 +1588,10 @@
     };
 
     document.getElementById("export-json-btn").onclick = () => {
-      const payload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, state.cloud.user);
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `verba-folio-sync-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      showToast("已导出互通 JSON 文件");
+      const payload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, "");
+      tools.download(JSON.stringify(payload, null, 2),
+        "verba-folio-backup-" + window.VerbaVocabStudy.localDay() + ".json", "application/json");
+      showToast("已导出本地学习档案");
     };
 
     document.getElementById("import-json-input").onchange = async (e) => {
@@ -1219,12 +1599,22 @@
       e.target.value = "";
       if (!file) return;
       try {
-        const parsed = JSON.parse(await file.text());
-        const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, parsed, false);
+        if (file.size > 32 * 1024 * 1024) throw new Error("备份文件超过 32 MiB。");
+        const parsed = window.VerbaSync.parseBackup(await file.text());
+        const before = state.snapshot, records = state.webRecords;
+        const merged = window.VerbaSync.mergeState(before, records, parsed);
+        const cards = new Map(before.vocabulary.map((card) => [window.VerbaVocabCore.wordKey(card.term), JSON.stringify(card)]));
+        const changed = merged.snapshot.vocabulary.filter((card) => cards.get(window.VerbaVocabCore.wordKey(card.term)) !== JSON.stringify(card)).length;
         state.snapshot = merged.snapshot;
         state.webRecords = merged.web_records;
-        saveState();
-        setStatus(`已合并导入备份：共 ${state.snapshot.vocabulary.length} 条词卡。`);
+        try { saveState(); } catch (error) {
+          state.snapshot = before;
+          state.webRecords = records;
+          if (error.name === "QuotaExceededError") throw new Error("浏览器存储空间不足，原有学习记录已保留。");
+          throw error;
+        }
+        applyAppearance();
+        setStatus(`已合并导入备份 · 新增或更新 ${changed} 张词卡 · 桌面练习 ${state.snapshot.study?.sessions.length || 0} 次 · 网页作答 ${state.webRecords.attempts.length} 次 · 掌握状态 ${state.webRecords.mastery.length} 条`);
       } catch (err) {
         setStatus(`导入失败：${err.message}`);
       }
@@ -1252,8 +1642,7 @@
 
           <label for="set-dark">明暗模式</label>
           <select id="set-dark" class="select-control">
-            <option value="0" ${!state.dark ? "selected" : ""}>浅色纸感</option>
-            <option value="1" ${state.dark ? "selected" : ""}>深色护眼</option>
+            ${Object.entries(themeNames).map(([key, name]) => `<option value="${key}" ${themeMode() === key ? "selected" : ""}>${name}</option>`).join("")}
           </select>
         </div>
       </div>
@@ -1312,11 +1701,7 @@
       saveState();
       applyAppearance();
     };
-    document.getElementById("set-dark").onchange = (e) => {
-      state.dark = e.target.value === "1";
-      saveState();
-      applyAppearance();
-    };
+    document.getElementById("set-dark").onchange = (e) => setTheme(e.target.value);
     root.querySelectorAll(".font-picker").forEach((sel) => {
       sel.onchange = () => {
         state.fonts[sel.dataset.role] = sel.value;
@@ -1334,6 +1719,22 @@
 
   function init() {
     applyAppearance();
+    themeQuery.addEventListener("change", applyAppearance);
+    document.querySelectorAll("[data-theme-toggle]").forEach((button) => {
+      button.onclick = () => {
+        const modes = ["system", "light", "dark"];
+        setTheme(modes[(modes.indexOf(themeMode()) + 1) % modes.length]);
+        const select = document.getElementById("set-dark");
+        if (select) select.value = themeMode();
+      };
+    });
+    document.addEventListener("selectionchange", () => document.getElementById("page-root").scanSelection?.());
+    document.addEventListener("pointerdown", (event) => {
+      const collector = document.getElementById("workbench-collector");
+      if (collector && !collector.contains(event.target) && !event.target.closest?.("[data-word-source], #grab-selection-btn")) {
+        collector.hidden = true;
+      }
+    });
     updateSyncBadge();
     const examSelect = document.getElementById("exam-select");
     examSelect.value = state.exam;
@@ -1358,6 +1759,10 @@
       shortcuts.showModal();
     };
     document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        const collector = document.getElementById("workbench-collector");
+        if (collector && !collector.hidden) collector.hidden = true;
+      }
       if (event.key !== "?" || event.defaultPrevented || event.repeat || event.isComposing ||
           event.ctrlKey || event.altKey || event.metaKey || document.querySelector("dialog[open]") ||
           event.target.closest?.("input, textarea, select") || event.target.isContentEditable) return;

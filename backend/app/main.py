@@ -1142,7 +1142,7 @@ def wrong_book():
     conn = db.connect()
     try:
         rows = conn.execute(
-            "SELECT w.uid, w.wrong_count, w.first_wrong_at, w.last_wrong_at, w.resolved, "
+            "SELECT w.uid, w.wrong_count, w.first_wrong_at, w.last_wrong_at, w.updated_at, w.resolved, "
             "q.section, q.q_no, q.stem, q.paper_key, q.options_json, q.answer, q.status, q.flags_json, q.paper_id, q.group_key "
             "FROM wrong_book w JOIN questions q ON q.uid=w.uid "
             "ORDER BY w.resolved ASC, w.last_wrong_at DESC",
@@ -1153,7 +1153,7 @@ def wrong_book():
             flags = json.loads(r["flags_json"] or "[]")
             out.append(_review_row(r, {
                 "uid": r["uid"], "wrong_count": r["wrong_count"],
-                "last_wrong_at": r["last_wrong_at"], "resolved": bool(r["resolved"]),
+                "last_wrong_at": r["last_wrong_at"], "updated_at": r["updated_at"], "resolved": bool(r["resolved"]),
                 "section": r["section"], "section_cn": SECTION_CN.get(r["section"], r["section"]),
                 "q_no": r["q_no"], "stem": (r["stem"] or "")[:120],
                 "paper_key": r["paper_key"],
@@ -1162,6 +1162,30 @@ def wrong_book():
                 "status": r["status"], "flags": flags if isinstance(flags, list) else [],
             }, papers, layouts))
         return {"wrong": out}
+    finally:
+        conn.close()
+
+
+class MasteryBody(BaseModel):
+    resolved: bool
+
+
+@app.put("/api/review/wrong/{uid}/mastery")
+def set_question_mastery(uid: str, body: MasteryBody):
+    from datetime import timezone
+
+    conn = db.connect()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM questions WHERE uid=?", (uid,)).fetchone():
+                raise HTTPException(404, "本机题库中没有这道题。")
+            stamp = datetime.now(timezone.utc).isoformat()
+            conn.execute("INSERT INTO wrong_book(uid, wrong_count, first_wrong_at, last_wrong_at, resolved, updated_at) "
+                         "VALUES(?, 1, ?, ?, ?, ?) ON CONFLICT(uid) DO UPDATE SET "
+                         "resolved=excluded.resolved, updated_at=excluded.updated_at",
+                         (uid, stamp, stamp, int(body.resolved), stamp))
+        return {"uid": uid, "resolved": body.resolved, "updated_at": datetime.fromisoformat(stamp).timestamp()}
     finally:
         conn.close()
 

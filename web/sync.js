@@ -7,6 +7,7 @@
   const DEFAULT_REPO_PATH = "verba-folio-sync.json";
   const DEFAULT_GIST_DESC = "Verba Folio Cloud Sync (素笺研习云端同步)";
   const MAX_CLOUD_BYTES = 9 * 1024 * 1024;
+  const MAX_BACKUP_BYTES = 32 * 1024 * 1024;
   const skills = window.VerbaVocabStudy;
   const core = window.VerbaVocabCore;
 
@@ -226,7 +227,7 @@
     for (const key of ["usphone", "ukphone", "book_id"]) {
       if (optional[key]) card[key] = optional[key];
     }
-    return { ...card, ...skills.cardMistakes({ ...(wrong_count === undefined ? {} : { wrong_count }),
+    return { ...card, reviewed_at: Number(card.reviewed_at) || 0, ...skills.cardMistakes({ ...(wrong_count === undefined ? {} : { wrong_count }),
       ...(letter_mistakes === undefined ? {} : { letter_mistakes }) }) };
   }
 
@@ -280,13 +281,138 @@
     return Array.from(cards.values(), (card) => skills.projectWord(progress, card));
   }
 
-  function normalizeWebRecords(raw) {
-    const rec = Object.assign({}, raw || {});
-    return {
-      bookmarks: Array.isArray(rec.bookmarks) ? rec.bookmarks : [],
-      notes: Array.isArray(rec.notes) ? rec.notes : [],
-      attempts: Array.isArray(rec.attempts) ? rec.attempts : [],
+  function normalizeWebRecords(raw, strict = false) {
+    const rec = core.isObject(raw) ? raw : {};
+    if (strict && raw !== undefined && !core.isObject(raw)) throw new Error("web_records 应为对象。");
+    const list = (field, valid) => {
+      if (strict && field in rec && (!Array.isArray(rec[field]) ||
+          rec[field].some((row) => !core.isObject(row) || !valid(row)))) throw new Error("web_records." + field + " 含无效记录。");
+      return Array.isArray(rec[field]) ? rec[field].filter((row) => core.isObject(row) && valid(row)) : [];
     };
+    const id = (value) => typeof value === "string" && value.length > 0 && value.length <= 300;
+    const stamp = (value) => Number.isFinite(value) && value >= 0 && value <= 4102444800;
+    return {
+      bookmarks: list("bookmarks", (row) => (id(row.uid) || id(row.paper_key)) && stamp(row.updated_at ?? 0)),
+      notes: list("notes", (row) => (id(row.uid) || id(row.paper_key)) && typeof row.note === "string" && stamp(row.updated_at ?? 0)),
+      attempts: list("attempts", (row) => id(row.uid) && typeof row.chosen === "string" &&
+        stamp(row.submitted_at ?? 0) && [0, 1, false, true].includes(row.is_correct)),
+      mastery: list("mastery", (row) => id(row.uid) && typeof row.resolved === "boolean" && stamp(row.updated_at))
+        .map(({ uid, resolved, updated_at }) => ({ uid, resolved, updated_at })),
+    };
+  }
+
+  function mergeMastery(left, right) {
+    const rows = new Map();
+    for (const row of [...left, ...right]) {
+      const previous = rows.get(row.uid);
+      if (!previous || row.updated_at > previous.updated_at ||
+          (row.updated_at === previous.updated_at && row.resolved && !previous.resolved)) rows.set(row.uid, row);
+    }
+    return Array.from(rows.values()).sort((a, b) => a.uid < b.uid ? -1 : Number(a.uid > b.uid));
+  }
+
+  const NATIVE_TABLES = ["sessions", "wrong_book", "favorites", "notes", "text_marks", "manual_fixes"];
+  const nativeStamp = (value) => (Date.parse(value) || 0) / 1000;
+  function mergeNativeStudy(left, right) {
+    if (left?.format !== "cet6-backup" || right?.format !== "cet6-backup") return right || left || null;
+    const sessions = new Map();
+    const refs = [];
+    const rank = (row) => [Boolean(row.submitted_at), nativeStamp(row.submitted_at || row.updated_at), row.state_revision || 0];
+    const newer = (a, b) => {
+      const first = rank(a), second = rank(b);
+      const difference = first.findIndex((value, index) => value !== second[index]);
+      return difference >= 0 && first[difference] > second[difference];
+    };
+    for (const study of [left, right]) {
+      const ids = new Map();
+      for (const row of study.sessions) {
+        const key = row.session_key || JSON.stringify([row.paper_key, row.started_at, row.mode, row.scope_json, row.answers_json]);
+        const prior = sessions.get(key);
+        if (!prior || newer(row, prior)) sessions.set(key, row);
+        ids.set(row.id, key);
+      }
+      refs.push(ids);
+    }
+    const ids = new Map();
+    const merged = { ...left, ...right, sessions: Array.from(sessions, ([key, row], index) => {
+      ids.set(key, index + 1);
+      return { ...row, id: index + 1 };
+    }) };
+    for (const table of NATIVE_TABLES.slice(1)) {
+      const records = new Map();
+      [left, right].forEach((study, side) => {
+        for (const original of study[table] || []) {
+          const row = { ...original };
+          const key = table === "manual_fixes" ? JSON.stringify([row.uid, row.field]) :
+            table === "text_marks" ? JSON.stringify([row.uid, row.paper_key, row.text, row.created_at]) : row.uid;
+          const prior = records.get(key);
+          if (table === "wrong_book") {
+            row.session_id = ids.get(refs[side].get(row.session_id)) ?? null;
+            row.first_wrong_at ??= null;
+            row.last_wrong_at ??= null;
+            if (prior) {
+              const latest = nativeStamp(row.updated_at || row.last_wrong_at) > nativeStamp(prior.updated_at || prior.last_wrong_at) ? row : prior;
+              const last = nativeStamp(row.last_wrong_at) > nativeStamp(prior.last_wrong_at) ? row : prior;
+              records.set(key, { ...latest, session_id: last.session_id, last_wrong_at: last.last_wrong_at,
+                first_wrong_at: [row.first_wrong_at, prior.first_wrong_at].filter(Boolean).sort()[0] ?? null,
+                wrong_count: Math.max(row.wrong_count, prior.wrong_count) });
+              continue;
+            }
+          }
+          if (!prior || nativeStamp(row.updated_at || row.created_at) > nativeStamp(prior.updated_at || prior.created_at)) records.set(key, row);
+        }
+      });
+      merged[table] = Array.from(records.values(), (row, index) => table === "text_marks" ? { ...row, id: index + 1 } : row);
+    }
+    return merged;
+  }
+
+  function validateNativeArchive(study) {
+    if (!core.isObject(study) || study.format !== "cet6-backup" || study.version !== 1) {
+      throw new Error("桌面练习记录 study 格式无效。");
+    }
+    for (const field of NATIVE_TABLES) {
+      if (field === "text_marks" && !(field in study)) continue;
+      const rows = study[field];
+      if (!Array.isArray(rows) || rows.some((row) => !core.isObject(row))) {
+        throw new Error("桌面练习记录 study." + field + " 格式无效。");
+      }
+      if (field === "sessions") {
+        if (rows.some((row) => !Number.isInteger(row.id) || row.id < 1 || typeof row.paper_key !== "string")) {
+          throw new Error("桌面练习会话的编号或试卷格式无效。");
+        }
+      } else if (field !== "text_marks" && rows.some((row) => typeof row.uid !== "string" || !row.uid)) {
+        throw new Error("桌面练习记录 study." + field + " 含无效题目标识。");
+      }
+    }
+  }
+
+  function parseBackup(text) {
+    if (new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES) throw new Error("备份文件超过 32 MiB。");
+    let raw;
+    try { raw = JSON.parse(text.replace(/^\uFEFF/, "")); }
+    catch { throw new Error("文件不是有效的 JSON。"); }
+    if (raw?.format === "cet6-backup") raw = { format: LAN_FORMAT, study: raw, vocabulary: [] };
+    else if (raw?.format === "cet-practice-qt-backup") raw = { ...raw, format: LAN_FORMAT };
+    if (!core.isObject(raw) || ![SYNC_FORMAT, LAN_FORMAT].includes(raw.format)) throw new Error("无法识别学习档案格式。");
+    let snap = raw.format === SYNC_FORMAT ? raw.snapshot : raw;
+    if (!core.isObject(snap) || snap.format !== LAN_FORMAT || !Array.isArray(snap.vocabulary) || snap.vocabulary.length > 30000) {
+      throw new Error("学习档案缺少有效的 snapshot 或 vocabulary。");
+    }
+    if (!("vocab_study" in snap) && "vocab_study" in raw) snap = { ...snap, vocab_study: raw.vocab_study };
+    for (const [index, row] of snap.vocabulary.entries()) {
+      if (!core.isObject(row) || !core.normalizeWord(row) || (row.meaning !== undefined && typeof row.meaning !== "string") ||
+          ["stage", "due", "updated_at", "reviewed_at"].some((field) => field in row && !Number.isFinite(row[field])) ||
+          ("book_id" in row && !core.validBookId(row.book_id)) ||
+          ("contexts" in row && (!Array.isArray(row.contexts) || row.contexts.some((item) => wordContexts([item]).length !== 1)))) {
+        throw new Error("vocabulary[" + index + "] 格式无效。");
+      }
+      skills.cardMistakes(row, true);
+    }
+    if (snap.study !== null) validateNativeArchive(snap.study);
+    normalizeSnapshot(snap, true);
+    normalizeWebRecords(raw.web_records, true);
+    return raw;
   }
 
   function mergeByKey(a, b, keyFn) {
@@ -320,7 +446,7 @@
     const bWeb = normalizeWebRecords(remotePayload.web_records);
     const progress = skills.merge(aSnap.vocab_study, bSnap.vocab_study);
     const vocabulary = mergeVocabulary(aSnap.vocabulary, bSnap.vocabulary, progress);
-    const study = bSnap.study || aSnap.study || null;
+    const study = mergeNativeStudy(aSnap.study, bSnap.study);
 
     const web_records = {
       bookmarks: mergeByKey(aWeb.bookmarks, bWeb.bookmarks, (x) => x.uid || `${x.paper_key}::${x.q_no}`),
@@ -330,6 +456,7 @@
         bWeb.attempts,
         (x) => `${x.uid || ""}::${x.submitted_at || ""}::${x.chosen || ""}`
       ),
+      mastery: mergeMastery(aWeb.mastery, bWeb.mastery),
     };
     return {
       snapshot: { format: LAN_FORMAT, study, vocabulary,
@@ -345,7 +472,7 @@
       updated_at: Math.floor(Date.now() / 1000),
       client: "web",
       user: userLogin || "",
-      version: "2.6.0",
+      version: "2.9.0",
       snapshot: normalizeSnapshot(snapshot),
       web_records: normalizeWebRecords(webRecords),
     };
@@ -361,6 +488,8 @@
     pushRepo,
     normalizeSnapshot,
     normalizeWebRecords,
+    mergeMastery,
+    parseBackup,
     mergeState,
     buildPayload,
     wordContexts,

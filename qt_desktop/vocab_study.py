@@ -28,7 +28,7 @@ SETTINGS = {
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
     "dictation_show_phonetics": False, "loop_times": 1,
     "key_sound_style": "mechanical", "key_sound_volume": 70,
-    "dictation_cloze": True, "daily_goal": 20,
+    "dictation_cloze": True, "daily_goal": 20, "theme_mode": "system",
 }
 
 
@@ -88,6 +88,8 @@ def _valid_setting(key, value):
         return type(value) is int and 0 <= value <= 100
     if key == "daily_goal":
         return type(value) is int and 5 <= value <= 200
+    if key == "theme_mode":
+        return isinstance(value, str) and value in {"system", "light", "dark"}
     return type(value) is bool
 
 
@@ -393,6 +395,28 @@ def study_streak(study, today=None):
         streak += 1
         day -= one_day
     return streak
+
+
+def goal_calendar(study, days, today=None):
+    today = today or date.today()
+    goal = study["settings"].get("daily_goal", {}).get("value", SETTINGS["daily_goal"])
+    entries = []
+    attained = active = longest = consecutive = current = 0
+    for offset in range(days - 1, -1, -1):
+        day = today - timedelta(days=offset)
+        totals = _sum_counters(_unfold_replicas(study["daily_stats"].get(day.isoformat(), {})).values(), False)
+        words = totals.get("words", 0)
+        status = "met" if words >= goal else "active" if words or totals.get("keystrokes") or totals.get("reviews") else "none"
+        active += status != "none"
+        if offset == 0:
+            current = consecutive
+        consecutive = consecutive + 1 if status == "met" else 0
+        attained += status == "met"
+        longest = max(longest, consecutive)
+        entries.append({"day": day.isoformat(), "words": words, "status": status})
+    return {"entries": entries, "goal": goal, "attained": attained, "active": active,
+            "rate": (200 * attained + days) // (2 * days) if days else 0, "current": consecutive or current,
+            "longest": longest}
 
 
 def spelling_days(study, days, today=None):

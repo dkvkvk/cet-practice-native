@@ -20,6 +20,7 @@ from mock_exam import MockClock, MockReport
 from ui import (ChoiceBox, Job, block_text, box, button, choose, join_pdf_lines, label, material_for, material_text,
                 progress_bar, question_options, reader, rounded_menu, set_reading_document, theme_colors, toolbar)
 from vocabulary import selected_sentence
+from cloud_sync import set_review_mastery
 
 
 def clock(seconds):
@@ -162,7 +163,6 @@ class Audio(QWidget):
             if not self.player.source().isEmpty():
                 self.position_by_paper[self.key] = self.player.position()
         self.stop_download()
-        self.player.stop()
         self.player.setSource(QUrl())
         self.clear_markers()
         self.key, self.asset = key, asset
@@ -352,7 +352,8 @@ class Audio(QWidget):
 
     def close_media(self):
         self.stop_download()
-        self.player.stop()
+        self.loop_timer.stop()
+        self.needs_play = False
         self.player.setSource(QUrl())
 
     def snapshot(self):
@@ -519,6 +520,8 @@ class Practice(QDialog):
         self.started = None if self.session.get("timer_paused") else time.monotonic()
         self.updated = False
         self.reviewing = bool(self.session.get("submitted_at"))
+        self.is_wrong_redo = self.session.get("mode") == "wrong_redo"
+        self.redo_keys = {}
         self.mock_clock = MockClock(self.session["mock"]) if self.session.get("mock") else None
         self.listening = self.session.get("mode") == "redo" and all(q["section"] == "listening" for q in self.questions)
         self.image_job = None
@@ -621,6 +624,8 @@ class Practice(QDialog):
         self.stem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.verdict = label("", "Kicker")
         self.detail_button = button("解析与笔记", self.details, "Quiet")
+        self.redo_mastery = button("标记为已掌握", self.mark_redone, "AccentSoft")
+        self.custom_audio = button("打开试卷音频", self.open_custom_audio, "Quiet")
         self.ask = button("问 AI", self.ask_assistant, "AccentSoft")
         self.ask_more = button("更多 AI ▾", style="MiniAction")
         self.ask_more.setAccessibleName("更多 AI 功能")
@@ -654,7 +659,8 @@ class Practice(QDialog):
         self.choice_layout = choice_layout
         choice_scroll.setWidget(choice_content)
         answer_body.addWidget(choice_scroll, 1)
-        answer_body.addLayout(toolbar(self.detail_button, self.ask, self.ask_more, None, button("清除答案", self.clear_answer, "Quiet")))
+        answer_body.addLayout(toolbar(self.detail_button, self.redo_mastery, self.custom_audio, self.ask, self.ask_more,
+                                      None, button("清除答案", self.clear_answer, "Quiet")))
         columns.addWidget(answer)
         columns.addWidget(nav)
         columns.setSizes([440, 410, 195])
@@ -789,6 +795,8 @@ class Practice(QDialog):
             )
             self.stem.setText(join_pdf_lines(raw_stem))
         self.verdict.setText("")
+        self.custom_audio.setVisible(bool((self.material_data.get("content") or {}).get("audio_url")))
+        self.refresh_redo_feedback()
         if self.reviewing:
             info = ((self.session.get("result") or {}).get("detail") or {}).get(uid, {})
             verdict = {"correct": "答对", "wrong": "答错", "unanswered": "未作答", "no_key": "无参考答案"}
@@ -1021,6 +1029,42 @@ class Practice(QDialog):
         self.shuffle.setEnabled(not self.answers)
         self.unanswered_control.setEnabled(bool(self.unanswered()))
         self.status.setText(f"已作答 {len(self.answers)} / {len(self.questions)} · 待自动保存")
+        self.refresh_redo_feedback()
+
+    def refresh_redo_feedback(self):
+        self.redo_mastery.hide()
+        if not self.is_wrong_redo or self.reviewing:
+            return
+        uid = self.current["uid"]
+        choice = self.answers.get(uid)
+        if not choice or not self.current.get("has_answer"):
+            self.verdict.clear()
+            return
+        if uid not in self.redo_keys:
+            try:
+                self.redo_keys[uid] = self.api.request(f"questions/{uid}").get("answer")
+            except RuntimeError:
+                return
+        answer = self.redo_keys[uid]
+        if answer:
+            self.verdict.setText("回答正确" if choice == answer else f"回答有误 · 正确答案 {answer}")
+            self.redo_mastery.setVisible(choice == answer)
+
+    def mark_redone(self):
+        uid = self.current["uid"]
+        if self.answers.get(uid) and self.answers[uid] == self.redo_keys.get(uid):
+            try:
+                set_review_mastery(self.app, uid, True)
+            except (OSError, RuntimeError, ValueError) as error:
+                self.status.setText(str(error))
+                return
+            self.redo_mastery.hide()
+            self.status.setText("已标记为掌握")
+
+    def open_custom_audio(self):
+        url = (self.material_data.get("content") or {}).get("audio_url")
+        if url:
+            self.app.study_action(lambda: open_url(url))
 
     def update_draft(self):
         self.set_answer(self.current["uid"], self.draft.toPlainText())
@@ -1143,6 +1187,10 @@ class Practice(QDialog):
         info = f"正确 {result.get('correct', 0)}   错误 {result.get('wrong', 0)}   未答 {result.get('unanswered', 0)}"
         if accuracy is not None:
             info += f"   客观题正确率 {accuracy:.1%}"
+        if self.is_wrong_redo:
+            total = sum(result.get(key, 0) for key in ("correct", "wrong", "unanswered"))
+            if total:
+                info += f"   本轮攻克率 {result['correct'] / total:.1%}"
         score = result.get("score") or {}
         if score.get("total"):
             info += f"   参考分 {score.get('earned')} / {score['total']}"

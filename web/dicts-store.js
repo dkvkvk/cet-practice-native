@@ -131,6 +131,19 @@
     return typeof raw === "string" ? { words: validate(raw, id), cached: true } : null;
   }
 
+  async function lookupCachedTerm(term) {
+    const key = core.wordKey(term);
+    const ids = await access("readonly", (books) => books.getAllKeys());
+    for (const id of ids) {
+      try {
+        const book = await loadCached(id);
+        const row = book?.words.find((word) => core.wordKey(word.term) === key);
+        if (row) return row;
+      } catch { /* A stale cached book can be skipped. */ }
+    }
+    return null;
+  }
+
   async function openBook(book, mirror = "", replace = false) {
     if (!core.validBookId(book.id)) throw new Error("词书编号无效。");
     const { directory, single } = core.parseMirror(mirror);
@@ -217,5 +230,5 @@
     return access("readonly", (books) => books.getAllKeys()).catch(() => []);
   }
 
-  window.VerbaDicts = { catalog, cachedCatalog, openBook, loadCached, importFile, cachedIds, localBookId };
+  window.VerbaDicts = { catalog, cachedCatalog, openBook, loadCached, importFile, cachedIds, localBookId, lookupCachedTerm };
 })();

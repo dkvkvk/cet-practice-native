@@ -21,7 +21,7 @@
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
     dictation_show_phonetics: false, loop_times: 1,
     key_sound_style: "mechanical", key_sound_volume: 70,
-    dictation_cloze: true, daily_goal: 20,
+    dictation_cloze: true, daily_goal: 20, theme_mode: "system",
   };
   const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
   const lookup = (map, key, fallback) => own(map, key) ? map[key] : fallback;
@@ -69,6 +69,7 @@
     if (key === "key_sound_style") return value === "soft" || value === "mechanical";
     if (key === "key_sound_volume") return Number.isInteger(value) && value >= 0 && value <= 100;
     if (key === "daily_goal") return Number.isInteger(value) && value >= 5 && value <= 200;
+    if (key === "theme_mode") return ["system", "light", "dark"].includes(value);
     return typeof value === "boolean";
   }
 
@@ -494,6 +495,31 @@
     return streak;
   }
 
+  function goalCalendar(study, days, today = new Date()) {
+    const goal = setting(study, "daily_goal");
+    let attained = 0;
+    let active = 0;
+    let longest = 0;
+    let consecutive = 0;
+    let current = 0;
+    const entries = Array.from({ length: days }, (_, index) => {
+      const date = new Date(today);
+      date.setDate(date.getDate() + index - days + 1);
+      const day = localDay(date);
+      const totals = sumCounters(Object.values(unfoldReplicas(study.daily_stats[day] || {})), false);
+      const words = totals.words || 0;
+      const status = words >= goal ? "met" : words || totals.keystrokes || totals.reviews ? "active" : "none";
+      if (status !== "none") active += 1;
+      if (index === days - 1) current = consecutive;
+      consecutive = status === "met" ? consecutive + 1 : 0;
+      if (status === "met") attained += 1;
+      longest = Math.max(longest, consecutive);
+      return { day, words, status };
+    });
+    return { entries, goal, attained, active, rate: days ? Math.round(100 * attained / days) : 0,
+      current: consecutive || current, longest };
+  }
+
   function allMissedLetters(study) {
     const counts = {};
     for (const book of Object.values(study.book_progress)) {
@@ -562,6 +588,6 @@
   root.VerbaVocabStudy = {
     PERSONAL_BOOK, normalize, merge, checkSyncStudy, cardMistakes, mergeCardMistakes, projectWord,
     book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, spellingDays,
-    allMissedLetters, topMissedLetters, errorWords, setCleared, studyStreak,
+    allMissedLetters, topMissedLetters, errorWords, setCleared, studyStreak, goalCalendar, localDay,
   };
 })(typeof window !== "undefined" ? window : globalThis);

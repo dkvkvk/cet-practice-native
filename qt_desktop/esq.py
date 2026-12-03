@@ -312,3 +312,32 @@ class ESQPackage:
             [(pid, key, *question, self.title) for question in paper["questions"]],
         )
         return 1
+
+
+class JsonPaperPackage(ESQPackage):
+    """Install the shared JSON format through the existing custom paper tables."""
+    @classmethod
+    def read(cls, path):
+        from study_tools import normalize_paper, read_json_document
+
+        path = Path(path)
+        data = normalize_paper(read_json_document(path, 4 * MIB))
+        passage = data["passage"]
+        if data["transcript"]:
+            passage = "\n\n".join(filter(None, (passage, "听力原文", data["transcript"])))
+        material = {"passage": passage, "transcript": data["transcript"], "audio_url": data["audio_url"], "audio_tracks": []}
+        rows = []
+        for index, question in enumerate(data["questions"]):
+            choices = [{"key": text[0], "text": text[3:]} for text in question["options"]]
+            rows.append((question["uid"], "reading1", question["q_no"], index, "mcq", "main", question["stem"],
+                         json.dumps(choices, ensure_ascii=False), question["answer"], question["explanation"]))
+        paper = {"key": data["paper_key"], "year": 0, "month": 0, "number": 1, "title": data["title"],
+                 "units": [("reading1", "main", "", material)], "questions": rows}
+        return cls(path, "自定义试卷 · " + data["level"].upper(), "JSON", {}, [paper], ())
+
+    def install(self, db, media_root, stop):
+        require(not stop.is_set(), "导入已取消。")
+        with closing(db.connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            added = self._insert_paper(conn, self.papers[0])
+        return added, 1 - added

@@ -312,11 +312,12 @@ async function run(browser, base, viewport, useMobile = false) {
     assert.equal(fetched, 1);
     await nav("学情析微");
     await page.getByRole("heading", { name: "词汇拼写" }).waitFor();
-    assert.equal(await page.locator(".spelling-heatmap li").count(), 14);
+    const spellingCalendar = '[aria-labelledby="spelling-title"] .spelling-heatmap li';
+    assert.equal(await page.locator(spellingCalendar).count(), 14);
     await mode("近 30 天").click();
-    assert.equal(await page.locator(".spelling-heatmap li").count(), 30);
+    assert.equal(await page.locator(spellingCalendar).count(), 30);
     assert.match(await page.locator(".spelling-mistakes").innerText(), /C\s+1 次/);
-    await checkLayout(page, [".spelling-heatmap li", "[data-spelling-days]"]);
+    await checkLayout(page, [spellingCalendar, "[data-spelling-days]"]);
     assert.match(await page.locator("#page-root").innerText(), /拼对 2 词/);
     await nav("云端互通");
     await page.locator("#cloud-token").fill("isolated-mock-token");
@@ -613,6 +614,123 @@ async function checkShellUpdate(browser, base, site) {
   }
 }
 
+async function checkVersion29(browser, base, viewport, useMobile) {
+  const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8500);
+  const nav = (name) => navigate(page, name, useMobile);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const paper = {
+    id: "listening-hall", title: "测试试卷", level: "cet6",
+    passages: [{ title: "Hall", text: "They heard an echo. The hall was quiet." }],
+    questions: [
+      { stem: "What did they hear?", options: ["An echo", "A bell"], answer: "A" },
+      { stem: "How was the hall?", options: ["Quiet", "Loud"], answer: "A" },
+    ],
+  };
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("verba_folio_web_state_v1")));
+  const upload = (id, name, value) => page.locator(id).setInputFiles({ name, mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(value)) });
+  try {
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.goto(base + "?page=workbench");
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    await upload("#import-paper-input", "invalid.json", { ...paper, questions: [] });
+    await page.getByText(/导入失败.*questions/).waitFor();
+    await upload("#import-paper-input", "paper.json", paper);
+    await page.getByText("They heard an echo. The hall was quiet.", { exact: false }).waitFor();
+    assert.equal(await page.locator("#paper-picker").inputValue(), "custom-listening-hall");
+
+    const passage = page.locator("#passage-area");
+    await passage.scrollIntoViewIfNeeded();
+    await passage.evaluate((element) => {
+      const node = element.firstChild;
+      const offset = node.data.indexOf("echo");
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + 4);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    const collector = page.locator("#workbench-collector");
+    await collector.waitFor();
+    await collector.getByRole("textbox", { name: "中文释义" }).fill("回声");
+    await collector.getByRole("button", { name: "收入生词本" }).click();
+    await collector.waitFor({ state: "hidden" });
+    const echo = (await stored()).snapshot.vocabulary.find((entry) => entry.term === "echo");
+    assert.equal(echo.meaning, "回声");
+    assert.equal(echo.contexts[0].sentence, "They heard an echo.");
+    assert.equal(echo.contexts[0].paper_key, "custom-listening-hall");
+
+    await button("模拟计时").click();
+    await page.locator("#mock-minutes").fill("1");
+    await button("开始").click();
+    await page.locator("#paper-question-1 .option-btn").first().click();
+    await button("暂停").click();
+    assert.equal(await page.locator("#paper-question-2 .option-btn").last().isDisabled(), true);
+    await button("继续").click();
+    await page.locator("#paper-question-2 .option-btn").last().click();
+    await button("交卷").click();
+    const report = page.locator("#mock-report");
+    await report.waitFor();
+    assert.match(await report.innerText(), /正确率 50%/);
+    assert.equal(await report.getByRole("link").getAttribute("href"), "#paper-question-2");
+    await button("将错题加入重练").click();
+    await page.locator("[data-redo-option='A']").click();
+    await page.getByText("回答正确", { exact: true }).waitFor();
+    await button("标记为已掌握").click();
+    assert.match(await page.locator("#page-root").innerText(), /攻克率 100%/);
+    await button("返回错题拾遗").click();
+    await page.locator("#mistake-kind").selectOption("wrong");
+    await page.locator("#mistake-paper").selectOption("custom-listening-hall");
+    await page.locator("#mistake-query").fill("hall");
+    await page.locator("#mistake-pending").uncheck();
+    await button("恢复").click();
+    await page.getByText("待攻克", { exact: true }).waitFor();
+    const [exportedMistakes] = await Promise.all([page.waitForEvent("download"), button("导出 Markdown").click()]);
+    assert.match(await readFile(await exportedMistakes.path(), "utf8"), /How was the hall/);
+    await checkLayout(page, [".mistake-filters input", ".mistake-filters select"]);
+
+    const theme = page.locator(useMobile ? ".mobile-bar [data-theme-toggle]" : ".sidebar [data-theme-toggle]");
+    await theme.click();
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+    await theme.click();
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    await nav("学情析微");
+    await page.getByRole("heading", { name: "每日目标达成日历" }).waitFor();
+    await button("目标近 30 天").click();
+    assert.equal(await page.locator(".goal-calendar li").count(), 30);
+    await nav("云端互通");
+    await checkLayout(page, ["#cloud-mode", "#cloud-token", "#export-json-btn"]);
+    const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#export-json-btn").click()]);
+    assert.match(download.suggestedFilename(), /^verba-folio-backup-\d{4}-\d{2}-\d{2}\.json$/);
+    const backup = JSON.parse(await readFile(await download.path(), "utf8"));
+    assert.equal(backup.snapshot.vocab_study.settings.theme_mode.value, "dark");
+    assert.equal(backup.web_records.mastery.find((row) => row.uid.endsWith(":2")).resolved, false);
+    const before = await stored();
+    await upload("#import-json-input", "broken.json", { ...backup, snapshot: { vocabulary: [null] } });
+    await page.locator("#cloud-status-line").filter({ hasText: /导入失败.*snapshot/ }).waitFor();
+    assert.deepEqual((await stored()).snapshot, before.snapshot);
+    backup.snapshot.vocabulary.push({ term: "imported", meaning: "导入", due: 0, stage: 0 });
+    await upload("#import-json-input", "desktop.json", backup);
+    await page.locator("#cloud-status-line").filter({ hasText: /已合并导入备份/ }).waitFor();
+    assert.ok((await stored()).snapshot.vocabulary.some((row) => row.term === "imported"));
+    await page.goto(base + "?page=workbench");
+    assert.equal(await page.locator("#paper-picker").inputValue(), "custom-listening-hall");
+    page.once("dialog", (dialog) => dialog.accept());
+    await button("删除本卷").click();
+    assert.equal(await page.locator('#paper-picker option[value="custom-listening-hall"]').count(), 0);
+    assert.ok((await stored()).snapshot.vocabulary.some((row) => row.term === "echo"));
+    await checkLayout(page, ["#paper-picker", "#import-paper-btn", ".mobile-bar [data-theme-toggle]"]);
+    console.log(viewport.width + "×" + viewport.height + ": selection capture, custom papers, mock review, mistake replay, theme and backups passed");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -629,6 +747,8 @@ async function main() {
     await checkVersion28(browser, base, { width: 360, height: 780 }, true);
     await checkVersion28(browser, base, { width: 375, height: 780 }, true);
     await checkShellUpdate(browser, base, site);
+    await checkVersion29(browser, base, { width: 1366, height: 850 }, false);
+    await checkVersion29(browser, base, { width: 360, height: 780 }, true);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

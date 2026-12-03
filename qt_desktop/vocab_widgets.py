@@ -6,7 +6,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
                                QPushButton, QSpinBox, QVBoxLayout)
 
-from ui import ChoiceBox, Job, box, button, label, reader, set_rows, table, theme_colors, toolbar
+from ui import ChoiceBox, Job, box, button, label, menu_button, reader, set_rows, table, theme_colors, toolbar
 from vocab_dicts import catalog, parse_mirror
 from vocab_practice import cloze_parts, masked_letters, score
 from vocab_study import error_word_order
@@ -272,7 +272,7 @@ class WordListDialog(QDialog):
 
 
 class ErrorBookDialog(QDialog):
-    def __init__(self, rows, *, set_cleared, speak=None, parent=None):
+    def __init__(self, rows, *, set_cleared, speak=None, export=None, parent=None):
         super().__init__(parent)
         self.rows = rows
         self.speak = speak
@@ -292,7 +292,10 @@ class ErrorBookDialog(QDialog):
         self.speak_btn = button("朗读选中", self.speak_selected, "AccentSoft")
         self.clear_btn = button("移出", self.toggle_selected, "Quiet")
         self.practice_btn = button("开始专练错词", self.begin_practice, "Primary")
-        body.addLayout(toolbar(self.speak_btn, self.clear_btn, None, button("关闭", self.reject, "Quiet"), self.practice_btn))
+        export_control = menu_button("导出词汇", (("Anki TSV", lambda: export("tsv", self.rows)),
+            ("Markdown 速记单", lambda: export("md", self.rows)))) if export else None
+        body.addLayout(toolbar(self.speak_btn, self.clear_btn, *([export_control] if export_control else []),
+                               None, button("关闭", self.reject, "Quiet"), self.practice_btn))
         self.list.currentCellChanged.connect(lambda *_: self.update_selection())
         self.render_rows()
 

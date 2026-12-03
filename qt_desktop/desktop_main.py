@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
     QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from practice import Audio, Practice, QuestionDetail
-from esq import ESQPackage
+from esq import ESQPackage, JsonPaperPackage
+from cloud_sync import export_local_backup, import_local_backup, loaded_web_records, review_mastery, set_review_mastery
 from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
 from sync_help import SyncHelp, WEB_SYNC_URL
 from assistant import AssistantMiniPopup, AssistantPanel, ChatStore
@@ -24,9 +25,9 @@ from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, butt
                 set_rows, stylesheet, table, theme_colors, toolbar)
 from tools_dialogs import CloudSyncDialog, LanDialog, UpdateDialog
 from study_plans import MockSetup, StudyReport, TodayPage, coach_snapshot
+from study_tools import mistake_export
 from updater import VERSION
 from vocabulary import VocabularyPage, WordBook
-from vocab_study import merge_study, normalize_study, project_word
 
 
 def safe(method):
@@ -79,7 +80,8 @@ class Papers(QWidget):
         gate_body.addWidget(self.progress)
         self.download = button("下载题库", self.window.prepare, "Primary")
         self.local_archive = button("选择本地素材包", self.window.choose_archive)
-        gate_body.addLayout(toolbar(self.download, self.local_archive, button("导入 ESQ", self.window.choose_esq), None))
+        gate_body.addLayout(toolbar(self.download, self.local_archive, button("导入 ESQ", self.window.choose_esq),
+                                    button("导入试卷 JSON", self.window.choose_json_paper), None))
         body.addWidget(self.gate)
 
         self.library, sheet = box("Flat", 0, 12)
@@ -100,7 +102,7 @@ class Papers(QWidget):
         self.hits = label("", "Muted")
         self.hits.setWordWrap(False)
         self.passage = button("随机篇目", self.open_passage, "Primary")
-        self.import_menu = menu_button("导入试卷", (("导入 ESQ 题库", window.choose_esq),
+        self.import_menu = menu_button("导入试卷", (("导入 ESQ 题库", window.choose_esq), ("导入试卷 JSON", window.choose_json_paper),
                                                     ("选择本地素材包", window.choose_archive)))
         filters = toolbar(self.year, self.variant, self.progress_filter, self.search, self.passage, self.import_menu)
         filters.setStretch(3, 1)
@@ -356,6 +358,14 @@ class Review(QWidget):
         )
         self.section = ChoiceBox()
         self.section.setAccessibleName("错题题型")
+        self.kind = ChoiceBox()
+        self.kind.setAccessibleName("记录类型")
+        for text, key in (("全部", "all"), ("错题", "wrong"), ("收藏", "favorite")):
+            self.kind.addItem(text, key)
+        self.kind.setCurrentIndex(1)
+        self.paper_filter = ChoiceBox()
+        self.paper_filter.setAccessibleName("试卷筛选")
+        self.paper_filter.setMaximumWidth(190)
         self.pending = QCheckBox("只看未掌握")
         self.pending.setChecked(True)
         self.wrong_order = ChoiceBox()
@@ -380,11 +390,12 @@ class Review(QWidget):
             search.setAccessibleName(f"搜索{title}")
             actions = []
             if index == 0:
-                filters = toolbar(self.section, search, self.wrong_order, self.pending,
-                                  button("筛选重做", lambda: self.redo(True), "Primary"))
-                filters.setStretch(1, 1)
+                filters = toolbar(self.kind, self.paper_filter, self.section, search, self.pending)
+                filters.setStretch(3, 1)
                 body.addLayout(filters)
-                actions = [button("重做选中", lambda: self.redo(False))]
+                actions = [self.wrong_order, button("重做当前错题", lambda: self.redo(True), "Primary"),
+                           button("重做选中", lambda: self.redo(False)), button("设为已掌握", lambda: self.mark_selected(True)),
+                           button("恢复", lambda: self.mark_selected(False)), button("导出 Markdown", self.export_wrong)]
             else:
                 body.addWidget(search)
             if index == 1:
@@ -406,6 +417,8 @@ class Review(QWidget):
         self.section.currentIndexChanged.connect(lambda _: self.filter())
         self.pending.toggled.connect(lambda _: self.filter())
         self.wrong_order.currentIndexChanged.connect(lambda _: self.filter())
+        self.kind.currentIndexChanged.connect(lambda _: self.filter())
+        self.paper_filter.currentIndexChanged.connect(lambda _: self.filter())
 
     @safe
     def reload(self):
@@ -429,6 +442,33 @@ class Review(QWidget):
         route, field = (("review/wrong", "wrong"), ("review/favorites", "favorites"),
                         ("marks/all", "marks"), ("history?limit=1000", "history"))[index]
         self.source = [row for row in self.window.api.request(route)[field] if exam_of(row) == exam]
+        if index == 0:
+            wrong = {row["uid"]: {**row, "wrong": True} for row in self.source}
+            records = loaded_web_records(self.window)
+            for attempt in records["attempts"]:
+                uid = attempt["uid"]
+                if exam != "esq" or not uid.startswith("custom-") or attempt["is_correct"] or uid in wrong:
+                    continue
+                try:
+                    detail = self.window.api.request(f"questions/{uid}")
+                except RuntimeError:
+                    continue
+                wrong[uid] = {**detail, "wrong": True, "wrong_count": 1, "resolved": False}
+            mastered = review_mastery(self.window, wrong.values())
+            for uid, row in wrong.items():
+                row["resolved"] = mastered.get(uid, row.get("resolved", False))
+            favorites = {row["uid"]: row for row in self.window.api.request("review/favorites")["favorites"] if exam_of(row) == exam}
+            self.source = [{**row, "favorite": uid in favorites} for uid, row in wrong.items()]
+            self.source.extend({**row, "favorite": True} for uid, row in favorites.items() if uid not in wrong)
+            selected_paper = self.paper_filter.currentData()
+            self.paper_filter.blockSignals(True)
+            self.paper_filter.clear()
+            self.paper_filter.addItem("全部试卷", "")
+            papers = {row["paper_key"]: paper_title(row) for row in self.source}
+            for key, name in sorted(papers.items(), key=lambda pair: (pair[1], pair[0])):
+                self.paper_filter.addItem(name, key)
+            self.paper_filter.setCurrentIndex(max(0, self.paper_filter.findData(selected_paper)))
+            self.paper_filter.blockSignals(False)
         self.filter()
 
     def filter(self):
@@ -440,10 +480,15 @@ class Review(QWidget):
         section = self.section.currentData() if index == 0 else ""
         found = []
         output = []
-        rows = sorted(self.source, key=lambda row: -row["wrong_count"]) if index == 0 and self.wrong_order.currentData() else self.source
+        rows = sorted(self.source, key=lambda row: -row.get("wrong_count", 0)) if index == 0 and self.wrong_order.currentData() else self.source
         for row in rows:
-            if index == 0 and self.pending.isChecked() and row.get("resolved"):
-                continue
+            if index == 0:
+                kind = self.kind.currentData()
+                paper = self.paper_filter.currentData()
+                if ((kind == "wrong" and not row.get("wrong")) or (kind == "favorite" and not row.get("favorite"))
+                        or (paper and row.get("paper_key") != paper) or (self.pending.isChecked() and row.get("resolved")
+                        and (kind == "wrong" or not row.get("favorite")))):
+                    continue
             if section:
                 category = row.get("section")
                 match = category == section or (section == "reading" and category in {"cloze", "matching", "reading1", "reading2"})
@@ -455,8 +500,8 @@ class Review(QWidget):
                 continue
             found.append(row)
             if index == 0:
-                output.append((caption, section_title(row), name, row.get("wrong_count"),
-                               "已掌握" if row.get("resolved") else "待重做", "查看详情"))
+                output.append((caption, section_title(row), name, row.get("wrong_count", "—"),
+                               "已掌握" if row.get("resolved") else "待重做" if row.get("wrong") else "收藏", "查看详情"))
             elif index == 1:
                 output.append((caption, section_title(row), name, row.get("created_at", "—"), "查看详情"))
             elif index == 2:
@@ -492,12 +537,30 @@ class Review(QWidget):
     @safe
     def redo(self, all_rows):
         rows = self.rows if all_rows else self.selected()
+        if all_rows and self.tabs.currentIndex() == 0:
+            rows = [row for row in rows if row.get("wrong") and row.get("has_answer")]
         if not rows:
             QMessageBox.information(self, "复习空间", "先选择题目再开始练习。")
             return
         mode = "wrong_redo" if self.tabs.currentIndex() == 0 else "redo"
         result = self.window.api.request("sessions/redo", "POST", data={"uids": [row["uid"] for row in rows], "mode": mode})
         self.window.practice(result["session_id"])
+
+    @safe
+    def mark_selected(self, resolved):
+        for row in self.selected():
+            if row.get("wrong"):
+                set_review_mastery(self.window, row["uid"], resolved)
+        self.reload()
+
+    @safe
+    def export_wrong(self):
+        if not self.rows:
+            return
+        filename, _ = QFileDialog.getSaveFileName(self, "导出错题整理稿", "错题整理稿.md", "Markdown (*.md)")
+        if filename:
+            rows = [{**self.window.api.request(f"questions/{row['uid']}"), "paper_title": paper_title(row)} for row in self.rows]
+            Path(filename).write_text(mistake_export(rows), encoding="utf-8")
 
     @safe
     def remove_favorite(self):
@@ -675,8 +738,9 @@ class Preferences(QWidget):
             self.preset_choice.addItem(spec["label"], key)
         self.theme_choice = ChoiceBox()
         self.theme_choice.setAccessibleName("外观主题")
-        self.theme_choice.addItem("浅色", False)
-        self.theme_choice.addItem("深色", True)
+        self.theme_choice.addItem("浅色", "light")
+        self.theme_choice.addItem("墨砚暗色", "dark")
+        self.theme_choice.addItem("跟随系统", "system")
         self.exam_choice = ChoiceBox()
         self.exam_choice.setAccessibleName("考试范围")
         for key, name in EXAMS.items():
@@ -760,7 +824,8 @@ class Preferences(QWidget):
         content.setContentsMargins(0, 16, 0, 0)
         content.addWidget(label("学习记录", "Heading"))
         content.addWidget(label("导出练习进度、错题、收藏、笔记、标记和词卡，或通过 GitHub 私密仓库/Gist 与网页版互通。", "Muted"))
-        content.addLayout(toolbar(button("导出备份", self.export_backup, "Primary"), button("导入并合并", self.import_backup),
+        content.addLayout(toolbar(button("导出本地备份 JSON", self.export_backup, "Primary"),
+                                  button("导入并合并本地备份 JSON", self.import_backup),
                                   button("局域网同步", window.show_lan), None))
         content.addLayout(toolbar(button("GitHub 云端同步（网页互通）", window.show_cloud_sync, "Primary"),
                                   button("打开网页版「云端互通」↗", lambda: QDesktopServices.openUrl(QUrl(WEB_SYNC_URL))),
@@ -780,7 +845,7 @@ class Preferences(QWidget):
 
     def _update_preview(self):
         preset = self.preset_choice.currentData() or "oxford"
-        dark = bool(self.theme_choice.currentData())
+        dark = self.window.dark_for_mode(self.theme_choice.currentData())
         fonts = resolved_fonts(preset, self._selected_fonts())
         palette = theme_colors(dark, preset)
 
@@ -813,7 +878,7 @@ class Preferences(QWidget):
         preset = self.window.prefs.get("preset", "oxford")
         p_idx = self.preset_choice.findData(preset)
         self.preset_choice.setCurrentIndex(p_idx if p_idx >= 0 else 0)
-        self.theme_choice.setCurrentIndex(int(bool(self.window.prefs.get("dark"))))
+        self.theme_choice.setCurrentIndex(self.theme_choice.findData(self.window.book.study.setting("theme_mode")))
         self.exam_choice.setCurrentIndex(self.exam_choice.findData(self.window.exam))
         stored_fonts = self.window.prefs.get("fonts") or {}
         for role, box_widget in self.font_choices.items():
@@ -840,11 +905,13 @@ class Preferences(QWidget):
 
     @safe
     def save_general(self):
-        dark = bool(self.theme_choice.currentData())
+        mode = self.theme_choice.currentData()
+        dark = self.window.dark_for_mode(mode)
         preset = self.preset_choice.currentData() or "oxford"
         fonts = {role: val for role, val in self._selected_fonts().items() if val}
         exam = self.exam_choice.currentData()
-        self.window.prefs.update(dark=dark, preset=preset, fonts=fonts, pdf_folder=self.pdf_folder)
+        self.window.prefs.update(dark=mode == "dark", preset=preset, fonts=fonts, pdf_folder=self.pdf_folder)
+        self.window.book.study.set_setting("theme_mode", mode)
         self.window.apply_appearance(dark=dark, preset=preset, fonts=fonts, save=False)
         if exam != self.window.exam:
             self.window.selector.setCurrentIndex(self.window.selector.findData(exam))
@@ -866,17 +933,10 @@ class Preferences(QWidget):
 
     @safe
     def export_backup(self):
-        filename, _ = QFileDialog.getSaveFileName(self, "导出学习备份", f"CET-Practice-{datetime.now():%Y-%m-%d}.json", "备份 (*.json)")
+        filename, _ = QFileDialog.getSaveFileName(self, "导出学习备份", f"verba-folio-backup-{datetime.now():%Y-%m-%d}.json", "备份 (*.json)")
         if not filename:
             return
-        api = self.window.api
-        data = api.request("backup/export") if api.client else None
-        progress = self.window.book.study.data
-        backup = {"format": "cet-practice-qt-backup", "study": data,
-                  "vocabulary": [project_word(progress, row) for row in self.window.book.items.values()]}
-        if any(progress.values()):
-            backup["vocab_study"] = progress
-        write_json(Path(filename), backup)
+        export_local_backup(self.window, Path(filename))
         QMessageBox.information(self, "学习记录", "备份已保存。")
 
     @safe
@@ -884,37 +944,9 @@ class Preferences(QWidget):
         filename, _ = QFileDialog.getOpenFileName(self, "导入学习备份", "", "备份 (*.json)")
         if not filename:
             return
-        data = read_json(Path(filename), None)
-        if not isinstance(data, dict):
-            raise ValueError("备份文件格式无效。")
-        fmt = data.get("format")
-        progress = {}
-        if fmt == "verba-folio-sync-1":
-            snap = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
-            api_data, vocab = snap.get("study"), snap.get("vocabulary")
-            progress = snap.get("vocab_study", data.get("vocab_study", {}))
-        elif fmt == "cet-lan-snapshot-1":
-            api_data, vocab = data.get("study"), data.get("vocabulary")
-            progress = data.get("vocab_study", {})
-        elif fmt == "cet-practice-qt-backup":
-            api_data, vocab = data.get("study"), data.get("vocabulary")
-            progress = data.get("vocab_study", {})
-        else:
-            api_data, vocab = data, None
-        study = self.window.book.study
-        progress = merge_study(study.data, normalize_study(progress, strict=True))
-        pending = api_data is not None and not self.window.api.client
-        if pending and not vocab and progress == study.data and not self.window.require_bank():
-            return
-        if api_data is not None and self.window.api.client:
-            self.window.api.request("backup/import", "POST", params={"merge": "true"}, data={"data": api_data})
-        if isinstance(vocab, list) and vocab:
-            self.window.book.merge(vocab, synchronize=fmt in {"verba-folio-sync-1", "cet-lan-snapshot-1"})
-        if progress != study.data:
-            study.commit(progress)
-            self.window.words.reload_study()
-        QMessageBox.information(self, "学习记录", "已合并词本和拼写进度。真题记录可在准备题库后再次导入。"
-                                if pending else "已合并所选备份。")
+        result = import_local_backup(self.window, Path(filename))
+        QMessageBox.information(self, "学习记录", f"已合并学习档案 · 新增或更新 {result['vocab_changed']} 张词卡\n"
+                                f"桌面练习 {result['sessions']} 次 · 网页作答 {result['web_attempts']} 次 · 掌握状态 {result['mastery']} 条")
 
 
 class Window(QMainWindow):
@@ -991,8 +1023,10 @@ class Window(QMainWindow):
             self.stack.addWidget(page)
         shell.addWidget(self.stack, 1)
         self.setCentralWidget(main)
+        if self.prefs.get("dark") and "theme_mode" not in self.book.study.data["settings"]:
+            self.book.study.set_setting("theme_mode", "dark")
+        QApplication.instance().styleHints().colorSchemeChanged.connect(self.refresh_synced_theme)
         self.apply_appearance(
-            dark=self.prefs.get("dark", False),
             preset=self.prefs.get("preset", "oxford"),
             fonts=self.prefs.get("fonts"),
             save=False,
@@ -1146,7 +1180,7 @@ class Window(QMainWindow):
 
     def apply_appearance(self, dark=None, preset=None, fonts=None, save=True):
         application = QApplication.instance()
-        dark_val = bool(self.prefs.get("dark", False) if dark is None else dark)
+        dark_val = self.dark_for_mode(self.book.study.setting("theme_mode")) if dark is None else bool(dark)
         preset_val = preset or self.prefs.get("preset", "oxford")
         if preset_val not in THEME_PRESETS:
             preset_val = "oxford"
@@ -1173,6 +1207,16 @@ class Window(QMainWindow):
 
     def set_theme(self, dark, save=True):
         self.apply_appearance(dark=dark, save=save)
+
+    @staticmethod
+    def dark_for_mode(mode):
+        return mode == "dark" or (mode == "system" and QApplication.instance().styleHints().colorScheme() == Qt.ColorScheme.Dark)
+
+    def refresh_synced_theme(self, *_):
+        if self.current == "settings":
+            choice = self.preferences.theme_choice
+            choice.setCurrentIndex(choice.findData(self.book.study.setting("theme_mode")))
+        self.apply_appearance(save=False)
 
     def change_exam(self, _):
         self.exam = self.selector.currentData()
@@ -1237,6 +1281,16 @@ class Window(QMainWindow):
             return
         self.status.setText("正在校验 ESQ…")
         self.run_esq_job(lambda progress, stop: ESQPackage.read(filename), self.preview_esq)
+
+    @safe
+    def choose_json_paper(self):
+        if self.job or self.esq_job:
+            raise ValueError("请等待当前题库任务结束。")
+        filename, _ = QFileDialog.getOpenFileName(self, "导入自定义试卷", "", "试卷 JSON (*.json)")
+        if not filename:
+            return
+        package = JsonPaperPackage.read(filename)
+        self.run_esq_job(lambda progress, stop: self.api.import_esq(package, stop), self.finish_esq)
 
     def run_esq_job(self, work, done):
         self.esq_job = Job(work)

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDialo
 
 from prompts import build_word_prompt
 from runtime import ASSETS, read_json, write_json
+from study_tools import word_export
 from ui import ChoiceBox, box, button, choose, divider, label, menu_button, progress_bar, reader, set_rows, table, toolbar
 from vocab_audio import KeySoundPlayer, Pronunciation
 from vocab_dicts import (CHAPTER_SIZE, MAX_DICT_BYTES, WORD_FIELDS, DictionaryCache, catalog, chapter_count,
@@ -213,7 +214,9 @@ class VocabularyPage(QWidget):
         self.restart = button("开始一轮", self.restart_round)
         self.book_toggle = button("单词本管理", lambda: self.tabs.setCurrentIndex(1 - self.tabs.currentIndex()))
         self.error_book_btn = button("错词集中营", self.open_error_book)
-        transfer = menu_button("导入 / 导出", (("导入到生词本", self.import_words), ("导出词表", self.export_words)))
+        transfer = menu_button("导入 / 导出", (("导入到生词本", self.import_words), ("导出词表", self.export_words),
+                                             ("导出 Anki TSV", lambda: self.export_study_words("tsv")),
+                                             ("导出 Markdown 速记单", lambda: self.export_study_words("md"))))
         panel.addLayout(toolbar(self.mode, self.restart, None, self.error_book_btn,
                                  button("精选词库", self.open_directory), self.book_toggle, transfer))
         self.tabs = QStackedWidget()
@@ -898,6 +901,7 @@ class VocabularyPage(QWidget):
             rows,
             set_cleared=lambda term, value: self.attempt(lambda: self.study.set_cleared(term, value)),
             speak=lambda term: self.audio.speak(term, self.study.setting("accent"), False),
+            export=self.export_study_words,
             parent=self,
         )
         try:
@@ -1172,6 +1176,22 @@ class VocabularyPage(QWidget):
                 csv.writer(file, delimiter="\t").writerows([row.get(key, "") for key in WORD_FIELDS] for row in self.book.items.values())
 
         self.attempt(export)
+
+    def export_study_words(self, format_name, rows=None):
+        paper = (self.library_paper if self.tabs.currentIndex() == 1 else self.practice_paper).currentData()
+        if rows is None:
+            if self.tabs.currentIndex() == 1:
+                rows = [self.book.items[key] for key in self.rows]
+            else:
+                rows = [row for row in self.book.items.values() if self.from_paper(row, paper)]
+        if not rows:
+            QMessageBox.information(self, "导出词汇", "当前范围没有可导出的词。")
+            return
+        extension = "TSV (*.tsv)" if format_name == "tsv" else "Markdown (*.md)"
+        filename, _ = QFileDialog.getSaveFileName(self, "导出词汇", f"verba-folio-words.{format_name}", extension)
+        if filename:
+            self.attempt(lambda: Path(filename).write_text(word_export(
+                [project_word(self.study.data, row) for row in rows], format_name, paper or ""), encoding="utf-8"))
 
     def attempt(self, work):
         try:
