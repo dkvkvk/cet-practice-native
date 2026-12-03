@@ -12,6 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -61,9 +62,33 @@ jobs:
         uses: actions/configure-pages@v6
 
       - name: Upload artifact
+        id: pages-artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: "web"
+
+      - name: Wait for the Pages artifact to become visible
+        shell: bash
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT_ID: ${{ steps.pages-artifact.outputs.artifact_id }}
+        run: |
+          if [[ ! "$PAGES_ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::The upload did not return a Pages artifact ID."
+            exit 1
+          fi
+          for attempt in {1..12}; do
+            if artifact_ids=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              -f name=github-pages --jq '.artifacts[] | select(.expired == false) | .id') &&
+              grep -Fxq "$PAGES_ARTIFACT_ID" <<< "$artifact_ids"; then
+              echo "Pages artifact $PAGES_ARTIFACT_ID is visible for run $GITHUB_RUN_ID."
+              exit 0
+            fi
+            if (( attempt < 12 )); then sleep 5; fi
+          done
+          echo "::error::Pages artifact $PAGES_ARTIFACT_ID did not become visible for run $GITHUB_RUN_ID."
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deployment
