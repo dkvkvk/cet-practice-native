@@ -12,9 +12,9 @@ from vocab_practice import masked_letters, score
 
 PRACTICE_OPTIONS = (
     ("auto_read", "自动朗读下一词"), ("repeat_audio", "循环朗读"),
-    ("error_sound", "错误提示音"), ("peek", "按住 Tab 或悬停偷看"),
-    ("ignore_case", "忽略大小写"), ("shuffle", "章内乱序"),
-    ("dictation_show_phonetics", "全隐藏默写时显示美英音标"),
+    ("key_sound", "打字按键音效"), ("error_sound", "错误提示音"),
+    ("peek", "按住 Tab 或悬停偷看"), ("ignore_case", "忽略大小写"),
+    ("shuffle", "章内乱序"), ("dictation_show_phonetics", "全隐藏默写时显示美英音标"),
 )
 
 

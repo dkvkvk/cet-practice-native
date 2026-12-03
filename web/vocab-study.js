@@ -16,7 +16,7 @@
   const LETTER_PAIR = /^[ -~]>[ -~]$/;
   const LOCAL_BOOK = /^local-[0-9a-f]{64}$/;
   const SETTINGS = {
-    accent: "us", auto_read: false, repeat_audio: false, error_sound: false,
+    accent: "us", auto_read: false, repeat_audio: false, key_sound: true, error_sound: false,
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
     dictation_show_phonetics: false,
   };

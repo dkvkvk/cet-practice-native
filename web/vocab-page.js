@@ -7,9 +7,9 @@
   const dicts = window.VerbaDicts;
   const MODES = [["flash", "闪卡回忆"], ["spelling", "拼写练习"], ["dictation", "默写模式"]];
   const OPTIONS = [
-    ["auto_read", "自动朗读下一词"], ["repeat_audio", "循环朗读"], ["error_sound", "错误提示音"],
-    ["peek", "按住 Tab 或悬停偷看"], ["ignore_case", "忽略大小写"], ["shuffle", "章内乱序"],
-    ["dictation_show_phonetics", "全隐藏默写时显示美英音标"],
+    ["auto_read", "自动朗读下一词"], ["repeat_audio", "循环朗读"], ["key_sound", "打字按键音效"],
+    ["error_sound", "错误提示音"], ["peek", "按住 Tab 或悬停偷看"], ["ignore_case", "忽略大小写"],
+    ["shuffle", "章内乱序"], ["dictation_show_phonetics", "全隐藏默写时显示美英音标"],
   ];
   const DEVICE_KEY = "verba_folio_device_id_v1";
   const MIRROR_KEY = "verba-folio-dictionary-mirror";
@@ -1083,7 +1083,9 @@
         this.imeHint();
       } else if (result.type !== "ignored") {
         this.refreshTyping();
-        if (result.type === "wrong") {
+        if (result.type === "typing") {
+          if (this.setting("key_sound")) this.audio.keyClick();
+        } else if (result.type === "wrong") {
           if (this.setting("error_sound")) this.audio.beep();
           this.record(result);
           this.updateChapter();
@@ -1094,6 +1096,7 @@
             this.refreshTyping("请重新输入整词");
           }, core.WRONG_DELAY);
         } else if (result.type === "correct") {
+          if (this.setting("key_sound")) this.audio.wordComplete();
           this.record(result);
           this.timer = setTimeout(() => {
             if (this.round === exercise) this.advanceTyping(false);

@@ -1,11 +1,14 @@
-"""Nonblocking word pronunciation with a bounded MP3 cache and native speech fallback."""
+"""Nonblocking word pronunciation with a bounded MP3 cache, native speech fallback, and typing SFX."""
 import hashlib
+import math
 import os
 import re
+import struct
 from uuid import uuid4
+import wave
 
 from PySide6.QtCore import QLocale, QObject, QTimer, QUrl, Signal
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QSoundEffect
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtTextToSpeech import QTextToSpeech
 
@@ -74,6 +77,117 @@ class AudioCache:
         finally:
             temp.unlink(missing_ok=True)
         return path
+
+
+def _write_pcm_wav(path, samples, sample_rate=22050):
+    if path.is_file() and path.stat().st_size > 44:
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix("." + uuid4().hex + ".tmp")
+    try:
+        with wave.open(str(temp), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(sample_rate)
+            pcm = bytearray()
+            for sample in samples:
+                clamped = max(-1.0, min(1.0, sample))
+                pcm.extend(struct.pack("<h", int(clamped * 32767)))
+            wav.writeframes(bytes(pcm))
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return path
+
+
+def _build_sfx_files(root):
+    sr = 22050
+    seed = 0x51A7
+    click_samples = []
+    for i in range(int(sr * 0.026)):
+        seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+        noise = ((seed / 0xFFFFFFFF) * 2.0 - 1.0) * math.exp(-i / (sr * 0.0022))
+        thock = math.sin(2.0 * math.pi * 310.0 * i / sr) * math.exp(-i / (sr * 0.0068))
+        snap = math.sin(2.0 * math.pi * 1950.0 * i / sr) * math.exp(-i / (sr * 0.0014))
+        click_samples.append((noise * 0.32 + thock * 0.55 + snap * 0.25) * 0.42)
+
+    correct_samples = []
+    total_correct = int(sr * 0.145)
+    offset2 = int(sr * 0.045)
+    for i in range(total_correct):
+        val = 0.0
+        if i < int(sr * 0.08):
+            env1 = min(1.0, i / (sr * 0.006)) * math.exp(-i / (sr * 0.028))
+            val += math.sin(2.0 * math.pi * 523.25 * i / sr) * env1 * 0.22
+        if i >= offset2:
+            j = i - offset2
+            env2 = min(1.0, j / (sr * 0.006)) * math.exp(-j / (sr * 0.036))
+            val += math.sin(2.0 * math.pi * 659.25 * j / sr) * env2 * 0.22
+        correct_samples.append(val)
+
+    wrong_samples = []
+    total_wrong = int(sr * 0.115)
+    for i in range(total_wrong):
+        t = i / total_wrong
+        freq = 210.0 - 65.0 * t
+        env = min(1.0, i / (sr * 0.005)) * math.exp(-i / (sr * 0.042))
+        wrong_samples.append(math.sin(2.0 * math.pi * freq * i / sr) * env * 0.28)
+
+    return {
+        "click": _write_pcm_wav(root / "sfx_click_v1.wav", click_samples, sr),
+        "correct": _write_pcm_wav(root / "sfx_correct_v1.wav", correct_samples, sr),
+        "wrong": _write_pcm_wav(root / "sfx_wrong_v1.wav", wrong_samples, sr),
+    }
+
+
+class KeySoundPlayer(QObject):
+    """Low-latency synthesized mechanical keystroke, completion, and error SFX."""
+
+    def __init__(self, profile, parent=None):
+        super().__init__(parent)
+        self.root = profile / "audio_cache"
+        self._ready = False
+        self._clicks = []
+        self._click_idx = 0
+        self._correct = None
+        self._wrong = None
+
+    def _ensure(self):
+        if self._ready:
+            return bool(self._clicks)
+        self._ready = True
+        try:
+            paths = _build_sfx_files(self.root)
+            for _ in range(3):
+                fx = QSoundEffect(self)
+                fx.setSource(QUrl.fromLocalFile(str(paths["click"])))
+                fx.setVolume(0.65)
+                self._clicks.append(fx)
+            self._correct = QSoundEffect(self)
+            self._correct.setSource(QUrl.fromLocalFile(str(paths["correct"])))
+            self._correct.setVolume(0.55)
+            self._wrong = QSoundEffect(self)
+            self._wrong.setSource(QUrl.fromLocalFile(str(paths["wrong"])))
+            self._wrong.setVolume(0.60)
+            return True
+        except Exception:
+            self._clicks = []
+            self._correct = self._wrong = None
+            return False
+
+    def click(self):
+        if self._ensure():
+            fx = self._clicks[self._click_idx % len(self._clicks)]
+            self._click_idx += 1
+            fx.play()
+
+    def correct(self):
+        if self._ensure() and self._correct is not None:
+            self._correct.play()
+
+    def wrong(self):
+        if self._ensure() and self._wrong is not None:
+            self._wrong.play()
 
 
 class Pronunciation(QObject):

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDialo
 from prompts import build_word_prompt
 from runtime import ASSETS, read_json, write_json
 from ui import ChoiceBox, box, button, choose, divider, label, menu_button, progress_bar, reader, set_rows, table, toolbar
-from vocab_audio import Pronunciation
+from vocab_audio import KeySoundPlayer, Pronunciation
 from vocab_dicts import (CHAPTER_SIZE, MAX_DICT_BYTES, WORD_FIELDS, DictionaryCache, catalog, chapter_count,
                          chapter_words, delimited_words, dictionary_words, normalize_word, read_dictionary_bytes, word_key)
 from vocab_practice import CORRECT_DELAY, MASKS, SRS_INTERVALS, SRS_RESET_ERRORS, WRONG_DELAY, SpellingRound
@@ -185,6 +185,7 @@ class VocabularyPage(QWidget):
         self.active_window = None
         self.audio = Pronunciation(book.path.parent, self)
         self.audio.status.connect(self.audio_message)
+        self.sfx = KeySoundPlayer(book.path.parent, self)
         self.round_timer = QTimer(self, singleShot=True)
         self.round_timer.timeout.connect(self.after_letter)
         self.current = None
@@ -801,12 +802,17 @@ class VocabularyPage(QWidget):
         if outcome == "ime":
             self.show_ime_hint()
         elif outcome == "typing":
+            if self.study.setting("key_sound"):
+                self.sfx.click()
             self.feedback = ""
             self.render_typing()
         elif outcome in {"wrong", "correct"}:
             self.feedback = "拼写正确" if outcome == "correct" else "按键有误，稍后请重输整词"
-            if pair and self.study.setting("error_sound"):
-                QApplication.beep()
+            if pair:
+                if self.study.setting("error_sound"):
+                    self.sfx.wrong()
+            elif self.study.setting("key_sound"):
+                self.sfx.correct()
             self.render_typing()
             self.record_typing(outcome, pair)
             if pair:

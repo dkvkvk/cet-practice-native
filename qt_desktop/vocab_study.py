@@ -23,7 +23,7 @@ REPLICA = re.compile(r"[a-z0-9-]{1,32}", re.ASCII)
 LETTER_PAIR = re.compile(r"[ -~]>[ -~]", re.ASCII)
 LOCAL_BOOK = re.compile(r"local-[0-9a-f]{64}", re.ASCII)
 SETTINGS = {
-    "accent": "us", "auto_read": False, "repeat_audio": False, "error_sound": False,
+    "accent": "us", "auto_read": False, "repeat_audio": False, "key_sound": True, "error_sound": False,
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
     "dictation_show_phonetics": False,
 }
