@@ -1,9 +1,9 @@
-// Run with Playwright installed. Optionally set PLAYWRIGHT_CHROMIUM_EXECUTABLE to an installed browser.
+// Run with Playwright installed. Set PLAYWRIGHT_ENGINE=webkit or point PLAYWRIGHT_CHROMIUM_EXECUTABLE to an installed Chromium browser.
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
 const { readFile, mkdir } = require("node:fs/promises");
 const { join, resolve } = require("node:path");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 
 const root = resolve(__dirname, "..");
 const files = {
@@ -55,6 +55,9 @@ async function checkLayout(page, selectors) {
 }
 
 function stubSpeech() {
+  const now = performance.now.bind(performance);
+  window.simulatedIdle = 0;
+  performance.now = () => now() + window.simulatedIdle;
   window.played = [];
   window.spoken = [];
   window.Audio = class {
@@ -85,6 +88,7 @@ async function run(browser, base, useMobile) {
   const sheet = () => page.locator("#vocab-directory");
   const field = page.getByRole("textbox", { name: "拼写输入" });
   const report = page.getByRole("heading", { name: "本章结算" });
+  const storedDevice = () => page.evaluate(() => localStorage.getItem("verba_folio_device_id_v1"));
   const ready = (button) => page.locator(button + ":enabled").waitFor();
   const nav = async (name) => {
     if (useMobile) await page.locator("#menu-toggle").click();
@@ -105,6 +109,7 @@ async function run(browser, base, useMobile) {
     },
   };
   let fetched = 0;
+  const mirrorRequests = [];
   let latestUpload = null;
   try {
     page.on("pageerror", (error) => errors.push(error.message));
@@ -114,6 +119,12 @@ async function run(browser, base, useMobile) {
     await context.route("https://raw.githubusercontent.com/**", (route) => {
       fetched += 1;
       return route.fulfill({ json: sourceRows, headers: { "access-control-allow-origin": "*" } });
+    });
+    await context.route("https://mirror.example/**", (route) => {
+      const url = new URL(route.request().url());
+      mirrorRequests.push(url.pathname);
+      const word = url.pathname.endsWith("only.JSON") ? "temporary mirror" : "directory mirror";
+      return route.fulfill({ json: [{ name: word, trans: ["镜像测试"] }], headers: { "access-control-allow-origin": "*" } });
     });
     await context.route("https://api.github.com/**", (route) => {
       const path = new URL(route.request().url()).pathname;
@@ -131,6 +142,9 @@ async function run(browser, base, useMobile) {
 
     await page.goto(base + "?page=vocab");
     await page.locator("#reveal-word-btn").waitFor();
+    const device = await storedDevice();
+    assert.match(device, /^[a-z0-9-]{1,32}$/);
+    assert.match(await page.locator(".vocab-phones").innerText(), /əˌkɑməˈdeɪʃən/);
     assert.equal(await mode("闪卡回忆").getAttribute("aria-pressed"), "true");
     assert.equal(fetched, 0, "dictionary downloaded before opening");
     await checkLayout(page, [".vocab-add .input-control", ".vocab-modes button", "#vocab-directory-open"]);
@@ -153,19 +167,57 @@ async function run(browser, base, useMobile) {
     await field.waitFor();
     await checkLayout(page, ["#vocab-input", ".vocab-modes button", "#vocab-chapter-input"]);
     await field.focus();
-    await page.keyboard.insertText("全");
+    await page.keyboard.insertText("ec");
+    assert.equal(await field.inputValue(), "ec");
+    assert.equal(await page.locator(".slot-typed").count(), 2);
+    if (useMobile) {
+      await field.evaluate((input) => input.dispatchEvent(new InputEvent("beforeinput", {
+        inputType: "deleteContentBackward", bubbles: true, cancelable: true,
+      })));
+    } else await page.keyboard.press("Backspace");
+    assert.equal(await field.inputValue(), "e");
+    await field.evaluate((input) => {
+      input.value = "";
+      input.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }));
+    });
+    assert.equal(await page.locator(".slot-typed").count(), 0);
+    await field.evaluate((input) => {
+      input.dispatchEvent(new CompositionEvent("compositionstart"));
+      input.dispatchEvent(new CompositionEvent("compositionend", { data: "e" }));
+      input.dispatchEvent(new InputEvent("beforeinput", { data: "e", inputType: "insertText", cancelable: true }));
+    });
+    assert.equal(await field.inputValue(), "e");
+    assert.equal(await page.locator(".slot-wrong").count(), 0);
+    await mode("重新开始本轮").click();
+    await field.focus();
+    await page.keyboard.insertText("e全");
     await page.getByText("请切换至英文输入法").waitFor();
     assert.match(await page.locator("#vocab-typing-progress").innerText(), /0 次错按/);
     await page.keyboard.type("ex");
     await page.locator(".vocab-slot.slot-wrong").waitFor();
     await page.getByText("请重新输入整词").waitFor();
     assert.equal(await page.locator(".slot-typed").count(), 0);
-    await page.keyboard.type("echo");
-    await page.getByText("拼写正确", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("blur"));
+      window.simulatedIdle += 600000;
+      window.dispatchEvent(new Event("focus"));
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.simulatedIdle += 600000;
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const feedback = await field.evaluate((input) => {
+      input.dispatchEvent(new CompositionEvent("compositionstart"));
+      input.dispatchEvent(new CompositionEvent("compositionend", { data: "echo" }));
+      return document.querySelector("#vocab-feedback").textContent;
+    });
+    assert.equal(feedback, "拼写正确");
     await page.getByText("本轮 1 / 20 · 1 次错按").waitFor();
     for (let remaining = 19; remaining > 0; remaining -= 1) await mode("跳过").click();
     await report.waitFor();
     assert.match(await page.locator(".vocab-report-metrics").innerText(), /83%/);
+    assert.match(await page.locator(".vocab-report-metrics").innerText(), /0 分/);
     assert.match(await page.locator(".vocab-errors").innerText(), /echo[\s\S]*c → x ×1/);
     await checkLayout(page, [".vocab-report-metrics", "#vocab-retry", "#vocab-dictate"]);
     await mode("仅用本章错词重练").click();
@@ -177,6 +229,10 @@ async function run(browser, base, useMobile) {
     const slots = () => page.locator(".vocab-slot").allTextContents();
     assert.deepEqual(await slots(), ["_", "_", "_", "_"]);
     assert.equal(await page.locator("#vocab-typing-phones").isVisible(), false);
+    await page.locator("#vocab-options summary").click();
+    await page.getByRole("checkbox", { name: "全隐藏默写时显示美英音标" }).check();
+    assert.equal(await page.locator("#vocab-typing-phones").isVisible(), true);
+    await page.locator("#vocab-options summary").click();
     await page.locator("#vocab-mask").selectOption("hideVowel");
     assert.deepEqual(await slots(), ["_", "c", "h", "_"]);
     await page.locator("#vocab-mask").selectOption("hideConsonant");
@@ -208,6 +264,7 @@ async function run(browser, base, useMobile) {
     }
     await mode("精选词库").click();
     await ready("#vocab-book-load");
+    await page.evaluate(() => Object.defineProperty(crypto, "subtle", { value: undefined, configurable: true }));
     await page.locator("#vocab-local-file").setInputFiles({
       name: "本地测试.json", mimeType: "application/json",
       buffer: Buffer.from("\ufeff" + JSON.stringify([{ name: "local echo", trans: ["本地"] }])),
@@ -215,7 +272,12 @@ async function run(browser, base, useMobile) {
     await page.getByText("本地测试", { exact: true }).waitFor();
     assert.equal(fetched, 1);
     await nav("学情析微");
-    await page.getByText("近 7 天词汇拼写").waitFor();
+    await page.getByRole("heading", { name: "词汇拼写" }).waitFor();
+    assert.equal(await page.locator(".spelling-heatmap li").count(), 14);
+    await mode("近 30 天").click();
+    assert.equal(await page.locator(".spelling-heatmap li").count(), 30);
+    assert.match(await page.locator(".spelling-mistakes").innerText(), /C\s+1 次/);
+    await checkLayout(page, [".spelling-heatmap li", "[data-spelling-days]"]);
     assert.match(await page.locator("#page-root").innerText(), /拼对 2 词/);
     await nav("云端互通");
     await page.locator("#cloud-token").fill("isolated-mock-token");
@@ -224,23 +286,104 @@ async function run(browser, base, useMobile) {
     assert.equal(latestUpload.format, "verba-folio-sync-1");
     assert.ok(!JSON.stringify(latestUpload).includes("never-sync-raw"));
     const progress = latestUpload.snapshot.vocab_study.book_progress;
+    assert.equal(latestUpload.snapshot.vocab_study.settings.dictation_show_phonetics.value, true);
+    const today = Object.values(latestUpload.snapshot.vocab_study.daily_stats[localDate]);
+    assert.ok(today.reduce((ms, record) => ms + (record.elapsed_ms || 0), 0) < 20000);
     assert.ok(progress.CET4_T.learned.includes("desktoplearned"));
     assert.equal(Object.values(progress.CET4_T.wrong.echo).reduce((sum, row) => sum + row.count, 0), 2);
     assert.ok(Object.keys(progress).some((key) => key.startsWith("local-")));
     const saved = await page.evaluate(() => localStorage.getItem("verba_folio_web_state_v1"));
     assert.ok(!saved.includes("never-sync-raw"));
     await page.goto(base + "?page=vocab");
+    await page.getByText("本地测试", { exact: true }).waitFor();
+    assert.equal(await storedDevice(), device);
     await mode("精选词库").click();
     await ready("#vocab-book-load");
     await chooseBook();
     await page.getByText("本机可用", { exact: false }).waitFor();
     await mode("打开词书").click();
     await page.getByText("本章已学 1 / 20 词").waitFor();
+    await page.locator("#vocab-next").click();
+    await page.getByText("本章已学 0 / 1 词").waitFor();
+    await page.reload();
+    await page.getByText("本章已学 0 / 1 词").waitFor();
+    assert.equal(await page.locator("#vocab-chapter-input").inputValue(), "2");
     assert.equal(fetched, 1, "opening after reload did not reuse the IndexedDB cache");
+    await page.locator("#vocab-prev").click();
     await mode("练本章错词").click();
     await page.getByText("本轮 0 / 1 · 0 次错按").waitFor();
+
+    await mode("返回生词本").click();
+    await mode("生词本管理").click();
+    const search = page.getByRole("searchbox", { name: "搜索生词本" });
+    await search.fill("回声");
+    const result = page.locator("#vocab-library-results li").filter({ hasText: "echo" });
+    await result.waitFor();
+    assert.match(await result.innerText(), /错 \d+ 次 · 下次复习/);
+    await checkLayout(page, ["#vocab-library-search", "#vocab-edit-term", "#vocab-edit-meaning", "#vocab-library-import"]);
+    await result.getByRole("button", { name: "编辑" }).click();
+    await page.locator("#vocab-edit-term").fill("echo revised");
+    await page.locator("#vocab-edit-meaning").fill("新释义");
+    await mode("保存修改").click();
+    await search.fill("新释义");
+    await result.waitFor();
+    assert.match(await result.innerText(), /echo revised/);
+    await page.locator("#vocab-edit-term").fill("personal custom");
+    await mode("新增词条").click();
+    await search.fill("personal custom");
+    await page.locator("#vocab-library-results li").filter({ hasText: "personal custom" }).waitFor();
+    await page.locator("#vocab-library-file").setInputFiles({ name: "qa.csv", mimeType: "text/csv",
+      buffer: Buffer.from('batch,"导入,释义"\n') });
+    await page.getByText("新增 1 个词", { exact: false }).waitFor();
+    await search.fill("导入,释义");
+    await page.locator("#vocab-library-results li").filter({ hasText: "batch" }).waitFor();
+    const download = page.waitForEvent("download");
+    await mode("导出 TSV").click();
+    const stream = await (await download).createReadStream();
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    assert.match(Buffer.concat(chunks).toString("utf8"), /batch\t导入,释义/);
+    await search.fill("echo revised");
+    page.once("dialog", (dialog) => dialog.accept());
+    await result.getByRole("button", { name: "删除" }).click();
+    await page.getByText("没有匹配的词条。", { exact: true }).waitFor();
+    await mode("返回练习").click();
+    await field.waitFor();
+    for (let remaining = 20; remaining > 0; remaining -= 1) await mode("跳过").click();
+    await mode("继续下一轮").click();
+    await page.getByText("本轮 0 / 20 · 0 次错按").waitFor();
+
+    await mode("精选词库").click();
+    await ready("#vocab-book-load");
+    await page.locator("#vocab-book-select").selectOption("CET6_T");
+    await sheet().locator("summary").click();
+    await page.locator("#vocab-mirror").fill("https://mirror.example/books");
+    await mode("保存镜像地址").click();
+    await page.locator("#vocab-mirror").fill("https://mirror.example/only.JSON?v=2");
+    await mode("保存镜像地址").click();
+    assert.equal(await page.evaluate(() => localStorage.getItem("verba-folio-dictionary-mirror")), "https://mirror.example/books");
+    await mode("打开词书").click();
+    await page.getByRole("button", { name: "返回生词本", exact: true }).waitFor();
+    await mode("闪卡回忆").click();
+    await page.getByText("temporary mirror", { exact: true }).waitFor();
+    await mode("精选词库").click();
+    await ready("#vocab-book-load");
+    await page.locator("#vocab-book-select").selectOption("KaoYan_3_T");
+    assert.equal(await page.locator("#vocab-mirror").inputValue(), "https://mirror.example/books");
+    await mode("打开词书").click();
+    await page.getByText("directory mirror", { exact: true }).waitFor();
+    assert.deepEqual(mirrorRequests, ["/only.JSON", "/books/KaoYan_3_T.json"]);
+    await page.evaluate(() => {
+      const key = "verba_folio_web_state_v1";
+      const saved = JSON.parse(localStorage.getItem(key));
+      saved.snapshot.vocab_study.settings.active_book.value = "uncached-book";
+      localStorage.setItem(key, JSON.stringify(saved));
+    });
+    await page.reload();
+    await page.getByText("上次使用的词书在本机尚未缓存，已打开生词本。").waitFor();
+    assert.equal(fetched, 1);
     assert.deepEqual(errors, [], "browser reported console/page errors");
-    console.log((useMobile ? "Mobile 360×780" : "Desktop 1366×850") + ": layout, IndexedDB, IME, masks, audio fallback, stats and mocked cloud sync passed");
+    console.log((useMobile ? "Mobile 360×780" : "Desktop 1366×850") + ": layout, IndexedDB restore, scoped mirrors, bulk input, backspace, hidden timing, masks, wordbook CRUD, stats and cloud sync passed");
   } finally {
     await context.close();
   }
@@ -251,7 +394,9 @@ async function main() {
   let browser;
   try {
     await new Promise((ready, fail) => { site.once("error", fail); site.listen(0, "127.0.0.1", ready); });
-    browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
+    const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
+    browser = await engine.launch({ headless: true,
+      executablePath: engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined : undefined });
     const base = "http://127.0.0.1:" + site.address().port + "/";
     await run(browser, base, false);
     await run(browser, base, true);

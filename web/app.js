@@ -40,6 +40,8 @@
       preset: "oxford",
       dark: false,
       onboardingVersion: 0,
+      starterVocabLoaded: false,
+      starterPhonesVersion: 0,
       fonts: { ui: "", display: "", reading: "", mono: "" },
       activePaperKey: "cet6-2025-12-sample",
       snapshot: {
@@ -75,12 +77,13 @@
   let hadStoredState = false;
   let lastSavedState = null;
   let state = loadState();
-  let starterVocab = [];
+  let spellingDays = 14;
   let aiBusy = false;
   const vocabularyPage = new window.VerbaVocabPage.VocabularyPage({
     snapshot: () => state.snapshot,
     escape: escapeHtml,
     save: saveState,
+    mergeSavedProgress,
     toast: showToast,
     openPaper: (key, uid) => {
       state.activePaperKey = key;
@@ -120,8 +123,9 @@
     }
   }
 
-  function saveState() {
-    const stored = localStorage.getItem(STORAGE_KEY);
+  function mergeSavedProgress() {
+    let stored;
+    try { stored = localStorage.getItem(STORAGE_KEY); } catch { return; }
     if (stored && stored !== lastSavedState) {
       let progress;
       try {
@@ -132,6 +136,10 @@
         state.snapshot.vocab_study = window.VerbaVocabStudy.merge(state.snapshot.vocab_study, progress);
       }
     }
+  }
+
+  function saveState() {
+    mergeSavedProgress();
     const serialized = JSON.stringify(state);
     localStorage.setItem(STORAGE_KEY, serialized);
     lastSavedState = serialized;
@@ -206,34 +214,39 @@
   }
 
   async function loadStarterVocab() {
+    const STARTER_PHONES_VERSION = 1;
+    if (state.starterVocabLoaded && Number(state.starterPhonesVersion || 0) >= STARTER_PHONES_VERSION) return false;
     try {
       const res = await fetch("./words.tsv");
-      if (!res.ok) return;
+      if (!res.ok) return false;
       const text = await res.text();
-      starterVocab = text
-        .split(/\r?\n/)
-        .map((row) => row.trim())
-        .filter((row) => row && !row.startsWith("#"))
-        .map((row) => {
-          const [word, meaning] = row.split("\t");
-          return { word: (word || "").trim(), meaning: (meaning || "").trim() };
-        })
-        .filter((x) => x.word);
-      if (state.snapshot.vocabulary.length === 0 && starterVocab.length > 0) {
-        const now = Math.floor(Date.now() / 1000);
-        state.snapshot.vocabulary = starterVocab.slice(0, 30).map((item) => ({
-          term: item.word,
-          meaning: item.meaning,
-          stage: 0,
-          due: now,
-          updated_at: now,
-          reviewed_at: 0,
-        }));
-        saveState();
-        return true;
+      const core = window.VerbaVocabCore;
+      const rows = core.parseWordList(text).map((row) => core.normalizeWord(row)).filter(Boolean);
+      if (!rows.length) return false;
+      const cards = state.snapshot.vocabulary;
+      let changed = false;
+      if (!state.starterVocabLoaded && !cards.length) {
+        changed = window.VerbaVocabPage.addWords(cards, rows) > 0;
+      } else if (cards.length) {
+        const index = new Map(rows.map((row) => [core.wordKey(row.term), row]));
+        for (const card of cards) {
+          const starter = index.get(core.wordKey(card.term));
+          if (!starter) continue;
+          for (const key of ["usphone", "ukphone"]) {
+            if (!card[key] && starter[key]) {
+              card[key] = starter[key];
+              changed = true;
+            }
+          }
+        }
       }
+      state.starterVocabLoaded = true;
+      state.starterPhonesVersion = STARTER_PHONES_VERSION;
+      saveState();
+      return changed;
     } catch {
       // Ignore if offline without words.tsv
+      return false;
     }
   }
 
@@ -600,7 +613,11 @@
     const s = statsSummary();
     const reviewedCards = (state.snapshot.vocabulary || []).filter((c) => Number(c.reviewed_at || 0) > 0).length;
     const skills = window.VerbaVocabStudy;
-    const spelling = skills.dailySummary(state.snapshot.vocab_study || skills.normalize({}));
+    const study = state.snapshot.vocab_study || skills.normalize({});
+    const spelling = skills.dailySummary(study, spellingDays);
+    const activity = skills.spellingDays(study, spellingDays);
+    const mistakes = skills.topMissedLetters(study);
+    const level = (keys) => keys === 0 ? 0 : keys < 20 ? 1 : keys < 60 ? 2 : 3;
     root.innerHTML = `
       <div class="page-header">
         <div>
@@ -614,17 +631,39 @@
         <div class="metric-card"><div class="metric-value">${reviewedCards}</div><div class="metric-label">已温故词卡</div></div>
         <div class="metric-card"><div class="metric-value">${s.desktopSessions}</div><div class="metric-label">同步到的桌面练习</div></div>
       </div>
-      <section class="card">
-        <h2 class="card-title">近 7 天词汇拼写</h2>
+      <section class="card" aria-labelledby="spelling-title">
+        <div class="row space-between">
+          <h2 class="card-title" id="spelling-title">词汇拼写</h2>
+          <div class="row" role="group" aria-label="拼写统计时间范围">
+            ${[14, 30].map((days) => `<button class="${days === spellingDays ? "btn-primary" : "btn-quiet"}"
+              data-spelling-days="${days}" aria-pressed="${days === spellingDays}">近 ${days} 天</button>`).join("")}
+          </div>
+        </div>
         <p class="muted">${spelling.keystrokes || spelling.rounds
           ? `拼对 ${spelling.words} 词 · 完成 ${spelling.rounds} 轮 · 按键正确率 ${window.VerbaVocabPage.accuracy(spelling.accuracy)} · ${spelling.wpm} WPM`
           : "完成拼写或默写后，这里会汇总练习量与按键正确率。"}</p>
+        <ul class="spelling-heatmap" aria-label="拼写打卡，颜色越深代表按键越多">
+          ${activity.map(({ day, keystrokes }) => {
+            const detail = `${day} · ${keystrokes} 次按键`;
+            return `<li data-level="${level(keystrokes)}" title="${detail}" aria-label="${detail}">${day.slice(5).replace("-", "/")}</li>`;
+          }).join("")}
+        </ul>
+        <h3 class="spelling-mistakes-title">累计易错字母</h3>
+        ${mistakes.length ? `<ol class="spelling-mistakes">${mistakes.map(([letter, count]) =>
+          `<li><strong>${letter}</strong> <span>${count} 次</span></li>`).join("")}</ol>` : '<p class="muted">暂无错按字母。</p>'}
       </section>
       <div class="card">
         <h2 class="card-title">跨端数据状态</h2>
         <p class="muted">当前浏览器含 ${s.cards} 张共同步词卡、${s.notes} 篇网页札记，及 ${s.desktopSessions} 条桌面端保留练习场次。可在「云端互通」页面随时双向合并。</p>
       </div>
     `;
+    root.querySelectorAll("[data-spelling-days]").forEach((button) => {
+      button.onclick = () => {
+        spellingDays = Number(button.dataset.spellingDays);
+        renderAnalytics(root);
+        root.querySelector(`[data-spelling-days="${spellingDays}"]`).focus({ preventScroll: true });
+      };
+    });
   }
 
   function renderAssistant(root) {

@@ -424,13 +424,17 @@ class CloudSyncDialog(BackgroundDialog):
         self.run_job(lambda progress, stop: pull_remote(cfg, token), lambda res: self._pulled(cfg, token, res))
 
     def _pulled(self, cfg, token, remote):
-        if remote.get("gist_id"):
-            self._persist(cfg, token, gist_id=remote["gist_id"])
-        payload = remote.get("payload")
-        if not payload:
-            self.status.setText("云端尚无同步文件；可点击「双向同步」或「仅上传本机」初始化云端数据。")
+        try:
+            if remote.get("gist_id"):
+                self._persist(cfg, token, gist_id=remote["gist_id"])
+            payload = remote.get("payload")
+            if not payload:
+                self.status.setText("云端尚无同步文件，可点击「双向同步」或「仅上传本机」初始化云端数据。")
+                return
+            stats = apply_remote_payload(self.window, payload)
+        except Exception as error:
+            self.status.setText(f"无法合并云端学习记录。{error}")
             return
-        stats = apply_remote_payload(self.window, payload)
         pending = " 请在准备题库后再次同步真题记录。" if stats["study_pending"] else ""
         self.status.setText(
             f"已合并 {stats['sessions']} 次练习、{stats['vocab_changed']} 条词卡变更与拼写进度。{pending}"
@@ -442,8 +446,12 @@ class CloudSyncDialog(BackgroundDialog):
         except RuntimeError as error:
             self.status.setText(str(error))
             return
-        cfg = self._persist(self._config(), token)
-        payload = build_sync_payload(self.window, user_login=cfg.get("user", ""))
+        try:
+            cfg = self._persist(self._config(), token)
+            payload = build_sync_payload(self.window, user_login=cfg.get("user", ""))
+        except Exception as error:
+            self.status.setText(f"无法准备上传的学习记录。{error}")
+            return
         self.run_job(lambda progress, stop: push_remote(cfg, token, payload), lambda res: self._pushed(cfg, token, res))
 
     def _pushed(self, cfg, token, result):
@@ -462,11 +470,15 @@ class CloudSyncDialog(BackgroundDialog):
         self.run_job(lambda progress, stop: pull_remote(cfg, token), lambda res: self._finish_two_way(cfg, token, res))
 
     def _finish_two_way(self, cfg, token, remote):
-        if remote.get("gist_id"):
-            cfg = self._persist(cfg, token, gist_id=remote["gist_id"])
-        remote_payload = remote.get("payload")
-        stats = apply_remote_payload(self.window, remote_payload)
-        merged_payload = build_sync_payload(self.window, user_login=cfg.get("user", ""), existing_remote=remote_payload)
+        try:
+            if remote.get("gist_id"):
+                cfg = self._persist(cfg, token, gist_id=remote["gist_id"])
+            remote_payload = remote.get("payload")
+            stats = apply_remote_payload(self.window, remote_payload)
+            merged_payload = build_sync_payload(self.window, user_login=cfg.get("user", ""), existing_remote=remote_payload)
+        except Exception as error:
+            self.status.setText(f"双向同步未完成。{error}")
+            return
         self.run_job(
             lambda progress, stop: push_remote(cfg, token, merged_payload, sha=remote.get("sha")),
             lambda res: self._two_way_done(cfg, token, stats, res),

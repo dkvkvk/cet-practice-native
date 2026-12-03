@@ -1,10 +1,12 @@
 """On-demand word-book catalog and bounded profile cache."""
 from functools import lru_cache
+import csv
 import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from runtime import ASSETS, profile_path, read_json, write_json
@@ -14,6 +16,9 @@ MAX_DICT_BYTES = 12 * 1024 * 1024
 MAX_WORDS = 30000
 BOOK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", re.ASCII)
 WORD_FIELDS = ("term", "meaning", "usphone", "ukphone")
+# Match String.trim() so both clients hash the same normalized local dictionary.
+TEXT_EDGES = ("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+              "\u2028\u2029\u202f\u205f\u3000\ufeff")
 
 
 def valid_book_id(value):
@@ -21,7 +26,7 @@ def valid_book_id(value):
 
 
 def text_field(value, limit):
-    return re.sub(r"[\ud800-\udfff]", "", value.strip())[:limit] if isinstance(value, str) else ""
+    return re.sub(r"[\ud800-\udfff]", "", value.strip(TEXT_EDGES))[:limit] if isinstance(value, str) else ""
 
 
 def word_key(term):
@@ -31,13 +36,13 @@ def word_key(term):
 def normalize_word(row, book_id=""):
     if not isinstance(row, dict):
         return None
-    term = next((row[key].strip() for key in ("term", "name", "Term")
-                 if isinstance(row.get(key), str) and row[key].strip()), "")
+    term = next((term for key in ("term", "name", "Term") if isinstance(row.get(key), str)
+                 and (term := row[key].strip(TEXT_EDGES))), "")
     if not 0 < len(term) <= 160 or not re.search(r"[A-Za-z]", term) or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", term):
         return None
     meaning = row.get("meaning", row.get("Meaning", row.get("trans", "")))
     if isinstance(meaning, list):
-        meaning = "；".join(part.strip() for part in meaning if isinstance(part, str) and part.strip())
+        meaning = "；".join(clean for part in meaning if isinstance(part, str) and (clean := part.strip(TEXT_EDGES)))
     entry = {"term": term, "meaning": text_field(meaning, 3000)}
     for key in ("usphone", "ukphone"):
         if value := text_field(row.get(key), 160):
@@ -58,6 +63,21 @@ def dictionary_words(raw, book_id=""):
     return words
 
 
+def delimited_words(text, delimiter="\t"):
+    rows = csv.reader(StringIO(text.lstrip("\ufeff")), delimiter=delimiter)
+    words = []
+    for row in rows:
+        if not row or not row[0].strip() or row[0].lstrip().startswith("#"):
+            continue
+        if (not words and len(row) > 1 and row[0].strip().lower() in {"term", "name", "word"}
+                and row[1].strip().lower() in {"meaning", "trans", "definition"}):
+            continue
+        words.append(dict(zip(WORD_FIELDS, row)))
+        if len(words) > MAX_WORDS:
+            raise ValueError("词表最多可导入 30,000 条词汇。")
+    return words
+
+
 def chapter_count(words):
     return (len(words) + CHAPTER_SIZE - 1) // CHAPTER_SIZE
 
@@ -75,20 +95,40 @@ def catalog():
     return read_json(path, [])
 
 
+def parse_mirror(value):
+    value = value.strip()
+    if not value:
+        return "", ""
+    if len(value) > 2048:
+        raise ValueError("镜像地址过长。")
+    url = urlsplit(value)
+    if (url.scheme not in {"https", "http"} or not url.hostname or url.username is not None
+            or "#" in value or "\\" in value or any(char.isspace() for char in value)):
+        raise ValueError("镜像地址需为不含账号密码或锚点的 HTTP(S) URL。")
+    if url.port == 0:
+        raise ValueError("镜像端口无效。")
+    if unquote(url.path).rstrip("/").lower().endswith(".json"):
+        return "", url.geturl()
+    return url.geturl(), ""
+
+
+def saved_mirror(value):
+    try:
+        return parse_mirror(text_field(value, 2049))[0]
+    except ValueError:
+        return ""
+
+
 def source_urls(book, mirror=""):
     original = book["url"]
     if not mirror:
         version, filename = urlsplit(original).path.split("/")[3], urlsplit(original).path.rsplit("/", 1)[-1]
         return (original, f"https://cdn.jsdelivr.net/gh/RealKai42/qwerty-learner@{version}/public/dicts/{filename}")
-    url = urlsplit(mirror)
-    if (url.scheme not in {"https", "http"} or not url.hostname or url.username is not None
-            or url.fragment or any(char.isspace() for char in mirror)):
-        raise ValueError("镜像地址需为不含账号密码或锚点的 HTTP(S) URL。")
-    if url.port == 0:
-        raise ValueError("镜像端口无效。")
-    path = url.path
-    if not path.lower().endswith(".json"):
-        path = path.rstrip("/") + "/" + original.rsplit("/", 1)[-1]
+    directory, single = parse_mirror(mirror)
+    if single:
+        return (single,)
+    url = urlsplit(directory)
+    path = url.path.rstrip("/") + "/" + original.rsplit("/", 1)[-1]
     return (url._replace(path=path).geturl(),)
 
 
@@ -124,7 +164,8 @@ class DictionaryCache:
 
     def open(self, book, mirror="", replace=False):
         book_id = book["id"]
-        if not replace and self.available(book_id):
+        directory, single = parse_mirror(mirror)
+        if not (replace or single) and self.available(book_id):
             try:
                 return self.load(book_id)
             except (OSError, ValueError):
@@ -133,7 +174,7 @@ class DictionaryCache:
         if not book.get("url"):
             raise ValueError("本地词书需在此设备重新导入原始 JSON。")
         failures = []
-        for url in source_urls(book, mirror):
+        for url in source_urls(book, single or directory):
             try:
                 request = Request(url, headers={"Accept": "application/json", "User-Agent": "VerbaFolio"})
                 with self.opener(request, timeout=12) as source:

@@ -10,6 +10,7 @@
   const MAX_BOOKS = 256;
   const MAX_DAYS = 366;
   const MAX_REPLICAS = 32;
+  const ARCHIVED = "archived";
   const MAX_PAIRS = 64;
   const REPLICA = /^[a-z0-9-]{1,32}$/;
   const LETTER_PAIR = /^[ -~]>[ -~]$/;
@@ -17,6 +18,7 @@
   const SETTINGS = {
     accent: "us", auto_read: false, repeat_audio: false, error_sound: false,
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
+    dictation_show_phonetics: false,
   };
   const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
   const lookup = (map, key, fallback) => own(map, key) ? map[key] : fallback;
@@ -39,7 +41,7 @@
     const source = object(value, strict);
     const all = Object.keys(source);
     const keys = all.filter(validKey).sort();
-    if (strict && (keys.length !== all.length || keys.length > limit)) {
+    if (strict && (keys.length !== all.length || (limit !== undefined && keys.length > limit))) {
       throw new Error("拼写学习记录的索引无效或过多。");
     }
     return keys.slice(0, limit).map((key) => [key, source[key]]);
@@ -78,6 +80,41 @@
     return { ...(count ? { wrong_count: count } : {}), ...(Object.keys(pairs).length ? { letter_mistakes: pairs } : {}) };
   }
 
+  function counters(raw, word, strict) {
+    const row = object(raw, strict);
+    if (word) {
+      const count = integer(lookup(row, "count", 0), MAX_COUNT, strict);
+      const letters = letterCounts(lookup(row, "letters", {}), strict);
+      return count || Object.keys(letters).length ? { count, ...(Object.keys(letters).length ? { letters } : {}) } : null;
+    }
+    const counts = {};
+    for (const key of core.METRICS) {
+      const count = integer(lookup(row, key, 0), MAX_COUNT, strict);
+      if (count) counts[key] = count;
+    }
+    if ((counts.errors || 0) > (counts.keystrokes || 0)) {
+      if (strict) throw new Error("错误按键数不能超过总按键数。");
+      if (counts.keystrokes) counts.errors = counts.keystrokes;
+      else delete counts.errors;
+    }
+    return Object.keys(counts).length ? counts : null;
+  }
+
+  function normalizeReplicas(raw, word, strict) {
+    const flat = newMap();
+    const sources = (value) => entries(value, (key) => REPLICA.test(key), undefined, strict);
+    for (const [id, value] of sources(raw)) {
+      const counts = counters(value, word, strict);
+      if (id === ARCHIVED && core.isObject(value) && own(value, "members")) {
+        const members = sources(value.members).map(([member, row]) => [member, counters(row, word, strict)])
+          .filter(([, entry]) => entry);
+        for (const [member, entry] of members) flat[member] = maxCounter(flat[member], entry, word);
+        if (!members.length && counts) flat[id] = counts;
+      } else if (counts) flat[id] = maxCounter(flat[id], counts, word);
+    }
+    return compactReplicas(flat, word);
+  }
+
   function normalizeBook(raw, strict) {
     raw = object(raw, strict);
     const book = {};
@@ -103,15 +140,7 @@
     if (terms.length) book.learned = Array.from(new Set(terms)).sort();
     const wrong = newMap();
     for (const [term, records] of entries(lookup(raw, "wrong", {}), validTerm, core.MAX_WORDS, strict)) {
-      const replicas = newMap();
-      for (const [device, value] of entries(records, (key) => REPLICA.test(key), MAX_REPLICAS, strict)) {
-        const record = object(value, strict);
-        const count = integer(lookup(record, "count", 0), MAX_COUNT, strict);
-        const letters = letterCounts(lookup(record, "letters", {}), strict);
-        if (count || Object.keys(letters).length) {
-          replicas[device] = { count, ...(Object.keys(letters).length ? { letters } : {}) };
-        }
-      }
+      const replicas = normalizeReplicas(records, true, strict);
       if (Object.keys(replicas).length) wrong[term] = replicas;
     }
     if (Object.keys(wrong).length) book.wrong = wrong;
@@ -135,21 +164,7 @@
     const days = dates.filter(validDay).sort().slice(-MAX_DAYS);
     if (strict && days.length !== dates.length) throw new Error("每日拼写记录的日期无效或过多。");
     for (const day of days) {
-      const replicas = newMap();
-      for (const [device, rawMetrics] of entries(daily[day], (key) => REPLICA.test(key), MAX_REPLICAS, strict)) {
-        const metrics = object(rawMetrics, strict);
-        const counts = {};
-        for (const key of core.METRICS) {
-          const count = integer(lookup(metrics, key, 0), MAX_COUNT, strict);
-          if (count) counts[key] = count;
-        }
-        if ((counts.errors || 0) > (counts.keystrokes || 0)) {
-          if (strict) throw new Error("错误按键数不能超过总按键数。");
-          if (counts.keystrokes) counts.errors = counts.keystrokes;
-          else delete counts.errors;
-        }
-        if (Object.keys(counts).length) replicas[device] = counts;
-      }
+      const replicas = normalizeReplicas(daily[day], false, strict);
       if (Object.keys(replicas).length) daily_stats[day] = replicas;
     }
     const settings = {};
@@ -183,18 +198,91 @@
     return { ...(count ? { wrong_count: count } : {}), ...(Object.keys(pairs).length ? { letter_mistakes: pairs } : {}) };
   }
 
-  function mergeReplicas(a, b, combine) {
-    const result = newMap();
-    for (const device of union(a, b).slice(0, MAX_REPLICAS)) {
-      result[device] = combine(lookup(a, device, {}), lookup(b, device, {}));
-    }
-    return result;
-  }
-
-  function mergeError(a, b) {
+  function maxCounter(a = {}, b = {}, word) {
+    if (!word) return maxCounts(a, b, core.METRICS.length);
     const count = Math.max(a.count || 0, b.count || 0);
     const letters = maxCounts(a.letters, b.letters, MAX_PAIRS);
     return { count, ...(Object.keys(letters).length ? { letters } : {}) };
+  }
+
+  function sumCounters(rows, word) {
+    const totals = {};
+    const letters = {};
+    for (const row of rows) {
+      if (word) {
+        totals.count = (totals.count || 0) + row.count;
+        for (const [key, value] of Object.entries(row.letters || {})) letters[key] = (letters[key] || 0) + value;
+      } else {
+        for (const [key, value] of Object.entries(row)) totals[key] = (totals[key] || 0) + value;
+      }
+    }
+    if (Object.keys(letters).length) totals.letters = letters;
+    return totals;
+  }
+
+  function boundedTotals(rows, word) {
+    const { letters, ...counts } = sumCounters(rows, word);
+    for (const key of Object.keys(counts)) counts[key] = Math.min(MAX_COUNT, counts[key]);
+    if (letters) {
+      counts.letters = Object.fromEntries(Object.keys(letters).sort().slice(0, MAX_PAIRS)
+        .map((key) => [key, Math.min(MAX_COUNT, letters[key])]));
+    }
+    return counts;
+  }
+
+  function compactReplicas(flat, word) {
+    const keys = Object.keys(flat);
+    if (keys.length <= MAX_REPLICAS && !own(flat, ARCHIVED)) return flat;
+    const ids = keys.filter((key) => key !== ARCHIVED).sort();
+    const active = newMap();
+    const members = newMap();
+    for (const [index, id] of ids.entries()) (index < MAX_REPLICAS - 1 ? active : members)[id] = flat[id];
+    if (own(flat, ARCHIVED)) members[ARCHIVED] = flat[ARCHIVED];
+    const bucket = boundedTotals(Object.values(members), word);
+    // Older clients can read the totals. Keep individual counters to deduplicate stale replicas.
+    if (Object.keys(members).some((id) => id !== ARCHIVED)) bucket.members = members;
+    active[ARCHIVED] = bucket;
+    return active;
+  }
+
+  function unfoldReplicas(replicas, other, word = false) {
+    const flat = Object.assign(newMap(), replicas);
+    const bucket = flat[ARCHIVED];
+    delete flat[ARCHIVED];
+    if (!bucket) return flat;
+    if (bucket.members) Object.assign(flat, bucket.members);
+    else if (other && other.members) {
+      // v2.6 may echo the aggregate by itself. Count only any unattributed excess.
+      const known = sumCounters(Object.values(other.members), word);
+      const extra = {};
+      for (const [key, value] of Object.entries(bucket)) {
+        if (key !== "letters" && value > (known[key] || 0)) extra[key] = value - (known[key] || 0);
+      }
+      if (word) {
+        const letters = {};
+        for (const [key, value] of Object.entries(bucket.letters || {})) {
+          const previous = (known.letters || {})[key] || 0;
+          if (value > previous) letters[key] = value - previous;
+        }
+        extra.count = extra.count || 0;
+        if (Object.keys(letters).length) extra.letters = letters;
+      } else if ((extra.errors || 0) > (extra.keystrokes || 0)) {
+        extra.keystrokes = extra.errors;
+      }
+      if (Object.values(extra).some(Boolean)) {
+        const baseline = other.members[ARCHIVED];
+        flat[ARCHIVED] = boundedTotals(baseline ? [baseline, extra] : [extra], word);
+      }
+    } else flat[ARCHIVED] = bucket;
+    return flat;
+  }
+
+  function mergeReplicas(a, b, word = false) {
+    const first = unfoldReplicas(a, b[ARCHIVED], word);
+    const second = unfoldReplicas(b, a[ARCHIVED], word);
+    const result = newMap();
+    for (const id of union(first, second)) result[id] = maxCounter(first[id], second[id], word);
+    return compactReplicas(result, word);
   }
 
   function newer(a, b, fields) {
@@ -221,7 +309,7 @@
     const bw = b.wrong || {};
     const wrong = newMap();
     for (const key of union(aw, bw).slice(0, core.MAX_WORDS)) {
-      wrong[key] = mergeReplicas(lookup(aw, key, {}), lookup(bw, key, {}), mergeError);
+      wrong[key] = mergeReplicas(lookup(aw, key, {}), lookup(bw, key, {}), true);
     }
     if (Object.keys(wrong).length) result.wrong = wrong;
     return result;
@@ -237,8 +325,7 @@
       book_progress[id] = mergeBook(lookup(a.book_progress, id, {}), lookup(b.book_progress, id, {}));
     }
     for (const day of union(a.daily_stats, b.daily_stats).slice(-MAX_DAYS)) {
-      daily_stats[day] = mergeReplicas(lookup(a.daily_stats, day, {}), lookup(b.daily_stats, day, {}),
-        (x, y) => maxCounts(x, y, core.METRICS.length));
+      daily_stats[day] = mergeReplicas(lookup(a.daily_stats, day, {}), lookup(b.daily_stats, day, {}));
     }
     for (const key of union(a.settings, b.settings)) settings[key] = newer(a.settings[key], b.settings[key], ["at", "value"]);
     return { book_progress, daily_stats, settings };
@@ -289,7 +376,7 @@
       }
       if (pair) {
         if (!progress.wrong) progress.wrong = newMap();
-        const replicas = lookup(progress.wrong, key, newMap());
+        const replicas = unfoldReplicas(lookup(progress.wrong, key, {}));
         if (!Object.keys(replicas).length && id === PERSONAL_BOOK) {
           const legacy = cardMistakes(row);
           if (legacy.wrong_count || legacy.letter_mistakes) {
@@ -302,12 +389,12 @@
         const kept = {};
         for (const key of Object.keys(letters).sort().slice(0, MAX_PAIRS)) kept[key] = letters[key];
         replicas[device] = { count: Math.min(MAX_COUNT, ours.count + 1), letters: kept };
-        progress.wrong[key] = replicas;
+        progress.wrong[key] = compactReplicas(replicas, true);
       }
       study.book_progress[id] = progress;
     }
     if (delta && core.METRICS.some((key) => delta[key])) {
-      const replicas = lookup(study.daily_stats, day, newMap());
+      const replicas = unfoldReplicas(lookup(study.daily_stats, day, {}));
       const existing = lookup(replicas, device, {});
       const current = {};
       for (const key of core.METRICS) {
@@ -315,7 +402,7 @@
         if (count) current[key] = count;
       }
       replicas[device] = current;
-      study.daily_stats[day] = replicas;
+      study.daily_stats[day] = compactReplicas(replicas, false);
       const old = Object.keys(study.daily_stats).sort().slice(0, -MAX_DAYS);
       old.forEach((day) => { delete study.daily_stats[day]; });
     }
@@ -323,16 +410,9 @@
 
   function wordMistakes(study, id, term) {
     const records = lookup(book(study, id).wrong || {}, core.wordKey(term), {});
-    let count = 0;
-    const pairs = {};
-    for (const replica of Object.values(records)) {
-      count += replica.count;
-      for (const [key, value] of Object.entries(replica.letters || {})) {
-        pairs[key] = Math.min(MAX_COUNT, (pairs[key] || 0) + value);
-      }
-    }
+    const { count = 0, letters: pairs = {} } = sumCounters(Object.values(unfoldReplicas(records)), true);
     const letters = {};
-    for (const pair of Object.keys(pairs).sort().slice(0, MAX_PAIRS)) letters[pair] = pairs[pair];
+    for (const pair of Object.keys(pairs).sort().slice(0, MAX_PAIRS)) letters[pair] = Math.min(MAX_COUNT, pairs[pair]);
     return { wrong_count: Math.min(count, MAX_COUNT), letter_mistakes: letters };
   }
 
@@ -348,7 +428,7 @@
     const total = core.emptyMetrics();
     for (const [day, replicas] of Object.entries(study.daily_stats)) {
       if (min <= day && day <= max) {
-        for (const item of Object.values(replicas)) {
+        for (const item of Object.values(unfoldReplicas(replicas))) {
           for (const key of core.METRICS) total[key] += item[key] || 0;
         }
       }
@@ -356,8 +436,35 @@
     return { ...total, ...core.score(total) };
   }
 
+  function spellingDays(study, days, today = new Date()) {
+    return Array.from({ length: days }, (_, index) => {
+      const date = new Date(today);
+      date.setDate(date.getDate() - days + 1 + index);
+      const day = localDay(date);
+      const totals = sumCounters(Object.values(unfoldReplicas(study.daily_stats[day] || {})), false);
+      return { day, keystrokes: totals.keystrokes || 0 };
+    });
+  }
+
+  function topMissedLetters(study, limit = 5) {
+    const counts = {};
+    for (const book of Object.values(study.book_progress)) {
+      for (const replicas of Object.values(book.wrong || {})) {
+        for (const row of Object.values(unfoldReplicas(replicas))) {
+          for (const [pair, hits] of Object.entries(row.letters || {})) {
+            if (/[a-z]/i.test(pair[0])) {
+              const key = pair[0].toUpperCase();
+              counts[key] = (counts[key] || 0) + hits;
+            }
+          }
+        }
+      }
+    }
+    return Object.entries(counts).sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).slice(0, limit);
+  }
+
   root.VerbaVocabStudy = {
     PERSONAL_BOOK, normalize, merge, checkSyncStudy, cardMistakes, mergeCardMistakes, projectWord,
-    book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary,
+    book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, spellingDays, topMissedLetters,
   };
 })(typeof window !== "undefined" ? window : globalThis);

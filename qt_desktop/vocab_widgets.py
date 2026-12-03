@@ -1,17 +1,20 @@
 """Native inputs, dialogs and feedback for the vocabulary page."""
 from html import escape
 
-from PySide6.QtCore import QEvent, QThreadPool, Qt, Slot
-from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHeaderView, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtCore import QEvent, QSignalBlocker, QThreadPool, Qt, Slot
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
+                               QPushButton, QVBoxLayout)
 
 from ui import Job, box, button, label, reader, set_rows, table, theme_colors, toolbar
-from vocab_dicts import catalog, source_urls
+from vocab_dicts import catalog, parse_mirror
 from vocab_practice import masked_letters, score
 
 PRACTICE_OPTIONS = (
     ("auto_read", "自动朗读下一词"), ("repeat_audio", "循环朗读"),
     ("error_sound", "错误提示音"), ("peek", "按住 Tab 或悬停偷看"),
     ("ignore_case", "忽略大小写"), ("shuffle", "章内乱序"),
+    ("dictation_show_phonetics", "全隐藏默写时显示美英音标"),
 )
 
 
@@ -69,27 +72,31 @@ class VocabularyDirectory(QDialog):
         self.load.setEnabled(bool(row) and self.job is None)
         self.redownload.setEnabled(bool(row.get("url")) and self.job is None)
 
-    def remember_mirror(self):
-        value = self.mirror.text().strip()
+    def remember_mirror(self, *, opening=False):
         try:
-            if value:
-                if len(value) > 2048:
-                    raise ValueError("镜像地址过长。")
-                source_urls(catalog()[0], value)
-            if value != self.study.mirror:
-                self.study.commit(self.study.data, mirror=value)
-                self.status.setText("镜像已保存。可重新下载已缓存的词书。")
-        except (IndexError, OSError, ValueError) as error:
+            directory, single = parse_mirror(self.mirror.text())
+            if single:
+                if opening:
+                    self.mirror.setText(self.study.mirror)
+                else:
+                    self.status.setText("单文件地址只用于下一次打开所选词书。")
+                return single
+            if directory != self.study.mirror:
+                self.study.commit(self.study.data, mirror=directory)
+            self.status.setText("目录镜像已保存。可重新下载已缓存的词书。")
+        except (OSError, ValueError) as error:
             self.status.setText(str(error))
-            return False
-        return True
+            return None
+        return directory
 
     def load_book(self, replace=False):
         index = self.list.currentRow()
-        if self.job is not None or index < 0 or not self.remember_mirror():
+        if self.job is not None or index < 0:
             return
-        info, mirror = self.books[index], self.study.mirror
-        self.run_job(lambda *_: (info, self.cache.open(info, mirror, replace)))
+        info = self.books[index]
+        mirror = self.remember_mirror(opening=True) if info.get("url") else ""
+        if mirror is not None:
+            self.run_job(lambda *_: (info, self.cache.open(info, mirror, replace)))
 
     def import_book(self):
         filename, _ = QFileDialog.getOpenFileName(self, "导入本地词书", "", "JSON 词书 (*.json)")
@@ -125,11 +132,26 @@ class VocabularyDirectory(QDialog):
 
 class TypingInput(QLineEdit):
     def __init__(self, page):
-        super().__init__(placeholderText="在这里输入英文", accessibleName="拼写输入")
+        self._placeholder = "在这里输入英文"
+        super().__init__(placeholderText=self._placeholder, accessibleName="拼写输入")
         self.page = page
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumWidth(240)
+        self.setMaximumWidth(360)
+        self.setMinimumHeight(38)
+        font = QFont("Consolas", 12)
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.0)
+        self.setFont(font)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.setAcceptDrops(False)
         self.setInputMethodHints(Qt.InputMethodHint.ImhNoPredictiveText | Qt.InputMethodHint.ImhNoAutoUppercase)
+
+    def sync_text(self, value):
+        if self.text() != value:
+            with QSignalBlocker(self):
+                self.setText(value)
+        self.setCursorPosition(len(value))
 
     def event(self, event):
         if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
@@ -143,7 +165,13 @@ class TypingInput(QLineEdit):
             return True
         return super().event(event)
 
+    def focusInEvent(self, event):
+        self.setPlaceholderText("")
+        super().focusInEvent(event)
+        self.setCursorPosition(len(self.text()))
+
     def focusOutEvent(self, event):
+        self.setPlaceholderText(self._placeholder)
         self.page.set_peek(False)
         super().focusOutEvent(event)
 
@@ -164,7 +192,7 @@ class TypingInput(QLineEdit):
     def inputMethodEvent(self, event):
         if event.commitString():
             self.page.type_letter(event.commitString())
-        elif event.preeditString():
+        elif event.preeditString() and not event.preeditString().isascii():
             self.page.show_ime_hint()
         event.accept()
 
@@ -187,13 +215,17 @@ class PeekButton(QPushButton):
 
 class SpellingPanel:
     def __init__(self, page):
-        self.widget, body = box("Flashcard", 18, 7)
-        self.exercise, content = box("Flat", 0, 7)
+        self.widget, body = box("Flashcard", 22, 10)
+        self.exercise, content = box("Flat", 0, 11)
         body.addWidget(self.exercise, 1)
+        content.addStretch(1)
         self.meaning = reader()
         self.meaning.setObjectName("CardMeaning")
         self.meaning.setAccessibleName("拼写释义")
-        self.meaning.setMaximumHeight(72)
+        self.meaning.setMaximumHeight(76)
+        options = self.meaning.document().defaultTextOption()
+        options.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.meaning.document().setDefaultTextOption(options)
         content.addWidget(self.meaning)
         self.phones = label("", "Muted")
         self.phones.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -201,6 +233,7 @@ class SpellingPanel:
         self.slots = label("")
         self.slots.setTextFormat(Qt.TextFormat.RichText)
         self.slots.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.slots.setMinimumHeight(48)
         self.slots.setAccessibleName("字母槽位")
         content.addWidget(self.slots)
         self.peek = PeekButton(page)
@@ -209,10 +242,17 @@ class SpellingPanel:
         self.peek_word.hide()
         content.addWidget(self.peek_word)
         self.input = TypingInput(page)
-        content.addWidget(self.input)
-        self.status = label("")
+        input_row = QHBoxLayout()
+        input_row.setContentsMargins(0, 4, 0, 2)
+        input_row.addStretch(1)
+        input_row.addWidget(self.input, 4)
+        input_row.addStretch(1)
+        content.addLayout(input_row)
+        self.status = label("", "Muted")
         self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status.setMinimumHeight(22)
         content.addWidget(self.status)
+        content.addStretch(1)
         self.audio = button("朗读 · Ctrl+J", page.speak, "AccentSoft")
         self.collect = button("收入生词本", page.collect_word)
         self.skip = button("跳过", lambda: page.advance_typing(skip=True), "Quiet")
@@ -223,9 +263,10 @@ class SpellingPanel:
         self.wrong.setAccessibleName("本轮错词清单")
         self.retry = button("仅用本章错词重练", page.retry_wrong, "Primary")
         self.dictate = button("整章进入默写模式", page.dictate_chapter)
+        self.continue_round = button("继续下一轮", page.continue_round, "Quiet")
         summary.addWidget(self.metrics)
         summary.addWidget(self.wrong, 1)
-        summary.addLayout(toolbar(self.retry, self.dictate))
+        summary.addLayout(toolbar(self.retry, self.dictate, self.continue_round))
         body.addWidget(self.results, 1)
 
     def render_slots(self, exercise, mask):
@@ -233,17 +274,22 @@ class SpellingPanel:
         hidden = masked_letters(exercise.answer, mask)
         pieces = []
         for index, char in enumerate(exercise.answer):
-            color = colors["mute"]
+            style = f"color:{colors['mute']}; font-weight:600"
             if index < len(exercise.typed):
-                char, color = exercise.typed[index], colors["success"]
+                char = exercise.typed[index]
+                style = f"color:{colors['success']}; font-weight:700"
             elif index == len(exercise.typed) and exercise.bad_key:
-                char, color = exercise.bad_key, colors["danger"]
+                char = exercise.bad_key
+                style = f"color:{colors['danger']}; background-color:{colors['danger_bg']}; font-weight:700"
             elif index in hidden:
                 char = "_"
-            pieces.append(f'<span style="color:{color}; font-weight:600">{escape(char) if char != " " else "·"}</span>')
-        self.slots.setText('<div style="font-family:Consolas; font-size:22px">' + " ".join(pieces) + "</div>")
+            pieces.append(f'<span style="{style}">{escape(char) if char != " " else "·"}</span>')
+        self.slots.setText(
+            '<div style="font-family:\'IBM Plex Mono\', Consolas, monospace; font-size:28px; letter-spacing:2px">'
+            + " ".join(pieces) + "</div>"
+        )
 
-    def render_report(self, exercise, chapter, mistakes):
+    def render_report(self, exercise, chapter, mistakes, has_next_chapter):
         self.exercise.hide()
         self.results.show()
         metrics = exercise.metrics()
@@ -259,6 +305,8 @@ class SpellingPanel:
         self.retry.setEnabled(bool(mistakes))
         self.dictate.setText("整章进入默写模式" if chapter else "本组进入默写模式")
         self.dictate.setEnabled(bool(exercise.cards))
+        self.continue_round.setText("练习下一章" if chapter else "继续下一轮")
+        self.continue_round.setVisible(bool(exercise.cards) and (not chapter or has_next_chapter))
 
 
 def open_settings(parent, study):

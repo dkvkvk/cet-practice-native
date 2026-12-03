@@ -39,6 +39,31 @@ def paper_thread_info(row):
     return key, f"{prefix} · {title}" if prefix else title
 
 
+def question_listening_references(question, materials):
+    """Extract the active recording text and the question's own explanation."""
+    group_key = question.get("group_key")
+    material = materials.get(group_key) or materials.get("main") or {}
+    content = material.get("content") or {}
+    groups = content.get("groups") or []
+    transcript = ""
+    if not groups:
+        transcript = block_text(content.get("transcript"))
+    else:
+        number = question.get("q_no")
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            first, last = group.get("from"), group.get("to")
+            if all(isinstance(value, int) for value in (number, first, last)):
+                matches = first <= number <= last
+            else:
+                matches = bool(group_key and group.get("key") == group_key)
+            if matches:
+                transcript = block_text(group.get("lines"))
+                break
+    return transcript, block_text(question.get("analysis_text"))
+
+
 def clear(layout):
     while layout.count():
         item = layout.takeAt(0)
@@ -259,18 +284,26 @@ class QuestionDetail(QDialog):
         self.note.setPlainText(item.get("note") or "")
         layout.addWidget(self.note, 1)
         self.favorite = button("", self.toggle_favorite)
-        self.render()
-        help_button = button("请 AI 讲解", self.ask)
+        self.help_button = button("请 AI 讲解", self.ask)
         if assistant is None:
-            help_button.hide()
-        layout.addLayout(toolbar(self.favorite, button("校正题干或答案", self.correct), help_button, None,
+            self.help_button.hide()
+        self.render()
+        layout.addLayout(toolbar(self.favorite, button("校正题干或答案", self.correct), self.help_button, None,
                                  button("保存笔记", self.save_note, "Primary"), button("关闭", self.accept)))
+
+    def listening_references(self):
+        materials = {row.get("group_key") or "main": row for row in self.item.get("materials") or []}
+        return question_listening_references(self.item, materials)
 
     def ask(self):
         if self.assistant:
             tid, ttitle = paper_thread_info(self.item)
+            mode, material, analysis = "options", self.content.toPlainText(), ""
+            if self.item.get("section") == "listening":
+                material, analysis = self.listening_references()
+                mode = "listening_review" if material or analysis else "listening_preview"
             draft = build_question_prompt(
-                mode="options",
+                mode=mode,
                 exam_name=EXAMS.get(exam_of(self.item), ""),
                 paper_name=paper_title(self.item),
                 section_name=section_title(self.item),
@@ -279,10 +312,11 @@ class QuestionDetail(QDialog):
                 stem=str(self.item.get("stem") or self.item.get("preview") or ""),
                 options=question_options(self.item, {}),
                 reference_answer=str(self.item.get("answer") or self.item.get("answer_word") or ""),
-                material=self.content.toPlainText(),
+                material=material,
+                reference_analysis=analysis,
                 reviewing=True,
             )
-            self.assistant(draft[:24000], self, task="options", thread_id=tid, thread_title=ttitle)
+            self.assistant(draft[:24000], self, task=mode, thread_id=tid, thread_title=ttitle)
 
     def render(self):
         item = self.item
@@ -299,6 +333,10 @@ class QuestionDetail(QDialog):
                 parts.append(material["analysis_text"])
         set_reading_document(self.content, "\n\n".join(str(p) for p in parts if p))
         self.favorite.setText("取消收藏" if item.get("favorite") else "收藏此题")
+        if item.get("section") == "listening":
+            has_reference = any(self.listening_references())
+            self.help_button.setText("AI 听力复盘" if has_reference else "AI 解读选项")
+            self.help_button.setEnabled(has_reference or bool(question_options(item, {})))
 
     def act(self, work):
         try:
@@ -690,7 +728,22 @@ class Practice(QDialog):
             self.options_body.addWidget(label("这道题暂无可选答案。", "Muted"))
         self.translation.setEnabled(self.reviewing)
         self.detail_button.setEnabled(not testing and (not self.listening or self.reviewing))
-        self.ask.setEnabled(not testing)
+        if q["section"] == "listening":
+            transcript, analysis = self.listening_references()
+            has_reference = bool(transcript or analysis)
+            if has_reference:
+                self.ask.setText("AI 听力复盘")
+                self.ask.setToolTip("结合当前篇的听力原文或本题解析复盘。")
+            else:
+                self.ask.setText("AI 解读选项" if self.reviewing else "AI 预读选项")
+                self.ask.setToolTip("读懂各选项，找出听录音时要区分的关键词。")
+            self.ask.setEnabled(not testing and (has_reference or bool(options)))
+            self.ask_more.setVisible(bool(transcript))
+        else:
+            self.ask.setText("问 AI")
+            self.ask.setToolTip("")
+            self.ask.setEnabled(not testing)
+            self.ask_more.show()
         self.ask_more.setEnabled(not testing)
         self.pdf_button.setEnabled(not testing)
         self.star.setEnabled(True)
@@ -718,16 +771,35 @@ class Practice(QDialog):
         self.apply_marks()
         self.image.setVisible(self.image_key() is not None)
 
+    def listening_references(self):
+        if not self.reviewing:
+            return "", ""
+        paper_key = self.current.get("paper_key") or self.paper["paper_key"]
+        sections = (self.model.get("sections_by_paper") or {}).get(paper_key)
+        if sections is None and paper_key == self.paper["paper_key"]:
+            sections = self.model.get("sections")
+        return question_listening_references(self.current, (sections or {}).get("listening") or {})
+
     def _question_context_draft(self, mode, allow_write=False):
         selected, sentence = selected_sentence(self.material.textCursor())
         question = self.current
+        material, analysis = self.material.toPlainText(), ""
+        stem = self.stem.text()
+        if question["section"] == "listening":
+            material, analysis = self.listening_references()
+            stem = question.get("stem") or ""
+            original = " ".join(material.split())
+            if " ".join(selected.split()) not in original:
+                selected = sentence = ""
+            elif " ".join(sentence.split()) not in original:
+                sentence = ""
         key = question.get("paper_key", self.paper["paper_key"])
         source = (self.model.get("papers_by_key") or {}).get(key, self.paper)
         options = self.display_options(question)
         choices = {opt_key: caption for caption, opt_key, _ in options}
         answer = self.answers.get(question["uid"])
         result = ((self.session.get("result") or {}).get("detail") or {}).get(question["uid"], {})
-        ref_key = result.get("answer") if self.reviewing else None
+        ref_key = (result.get("answer") or question.get("answer")) if self.reviewing else None
         return build_question_prompt(
             mode=mode,
             exam_name=EXAMS.get(exam_of({**source, "paper_key": key}), ""),
@@ -735,14 +807,15 @@ class Practice(QDialog):
             section_name=section_title(question),
             q_no=str(question.get("q_no", "—")),
             qtype=question.get("qtype", ""),
-            stem=self.stem.text(),
+            stem=stem,
             options=[(caption, text) for caption, _, text in options],
             user_answer=choices.get(answer, answer or ""),
             reference_answer=choices.get(ref_key, ref_key or ""),
             draft_text=self.draft.toPlainText(),
             selected=selected,
             sentence=sentence,
-            material=self.material.toPlainText(),
+            material=material,
+            reference_analysis=analysis,
             reviewing=self.reviewing,
             allow_write=allow_write,
         )
@@ -753,6 +826,12 @@ class Practice(QDialog):
         return paper_thread_info({**source, "paper_key": key})
 
     def ask_assistant_mode(self, mode, *, read_records=False, allow_write=False):
+        if self.mock_clock and not self.reviewing:
+            return
+        if self.current["section"] == "listening" and mode != "listening_preview":
+            transcript, analysis = self.listening_references()
+            if not (transcript or (mode == "listening_review" and analysis)):
+                return
         draft = self._question_context_draft(mode, allow_write=allow_write)
         tid, ttitle = self._paper_thread()
         self.app.show_assistant(
@@ -768,7 +847,16 @@ class Practice(QDialog):
     def _populate_ai_menu(self):
         self.ask_menu.clear()
         subjective = self.current.get("qtype") in {"essay", "translation"}
-        if subjective:
+        if self.current["section"] == "listening":
+            if not self.listening_references()[0]:
+                return
+            groups = (
+                ("听力长难句拆解", "sentence", False, False),
+                ("划词语境精讲", "vocabulary", False, False),
+                ("高频词与同义替换提炼", "keywords", False, False),
+                ("提炼高频词并加入单词本", "keywords", False, True),
+            )
+        elif subjective:
             groups = (
                 ("评分与高分润色", "polish", False, False),
                 ("逐句语法与表达点评", "composition", False, False),
@@ -800,17 +888,18 @@ class Practice(QDialog):
             )
 
     def ask_assistant(self):
-        selected, _ = selected_sentence(self.material.textCursor())
         question = self.current
-        if selected:
-            mode = "vocabulary" if len(re.findall(r"[A-Za-z]+", selected)) <= 4 and len(selected) <= 90 else "sentence"
-        elif question.get("qtype") in {"essay", "translation"}:
-            mode = "composition"
+        if question["section"] == "listening":
+            mode = "listening_review" if any(self.listening_references()) else "listening_preview"
         else:
-            mode = "options" if self.reviewing else "hint"
-        draft = self._question_context_draft(mode)
-        tid, ttitle = self._paper_thread()
-        self.app.show_assistant(draft[:24000], self, task=mode, thread_id=tid, thread_title=ttitle)
+            selected, _ = selected_sentence(self.material.textCursor())
+            if selected:
+                mode = "vocabulary" if len(re.findall(r"[A-Za-z]+", selected)) <= 4 and len(selected) <= 90 else "sentence"
+            elif question.get("qtype") in {"essay", "translation"}:
+                mode = "composition"
+            else:
+                mode = "options" if self.reviewing else "hint"
+        self.ask_assistant_mode(mode)
 
     def open_dictation(self):
         if not self.audio.asset or (self.mock_clock and not self.reviewing):

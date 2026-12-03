@@ -54,6 +54,48 @@
     return words;
   }
 
+  function parseWordList(text, extension = "tsv") {
+    text = text.replace(/^\uFEFF/, "");
+    if (extension === "json") {
+      const raw = JSON.parse(text);
+      dictionaryWords(raw);
+      return isObject(raw) ? raw.vocabulary : raw;
+    }
+    const delimiter = extension === "csv" ? "," : "\t";
+    const words = [];
+    let cells = [], value = "", quoted = false;
+    const finishRow = () => {
+      const [term, meaning, usphone, ukphone] = [...cells, value];
+      const header = !words.length && /^(term|name|word)$/i.test(term.trim()) &&
+        /^(meaning|trans|definition)$/i.test((meaning || "").trim());
+      if (term.trim() && !term.trimStart().startsWith("#") && !header) words.push({ term, meaning, usphone, ukphone });
+      if (words.length > MAX_WORDS) throw new Error("词表最多可导入 30,000 条词汇。");
+      cells = [];
+      value = "";
+    };
+    for (let i = 0; i < text.length; i += 1) {
+      const char = text[i];
+      if (quoted) {
+        if (char !== '"') value += char;
+        else if (text[i + 1] === '"') { value += char; i += 1; }
+        else quoted = false;
+      } else if (char === '"' && !value) quoted = true;
+      else if (char === delimiter) { cells.push(value); value = ""; }
+      else if (char === "\r" || char === "\n") {
+        finishRow();
+        if (char === "\r" && text[i + 1] === "\n") i += 1;
+      } else value += char;
+    }
+    if (quoted) throw new Error("词表中有未闭合的引号。");
+    finishRow();
+    return words;
+  }
+
+  function wordListTsv(rows) {
+    const escape = (value = "") => /["\t\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
+    return rows.map((row) => [row.term, row.meaning, row.usphone, row.ukphone].map(escape).join("\t")).join("\r\n");
+  }
+
   function chapterCount(words) {
     return Math.ceil(words.length / CHAPTER_SIZE);
   }
@@ -64,18 +106,32 @@
       ? words.slice(start, start + CHAPTER_SIZE) : [];
   }
 
+  function parseMirror(value) {
+    value = value.trim();
+    if (!value) return { directory: "", single: "" };
+    if (value.length > 2048) throw new Error("镜像地址过长。");
+    try {
+      const url = new URL(value);
+      if (!["https:", "http:"].includes(url.protocol) || !/^https?:\/\//i.test(value) ||
+          url.username || url.password || /[\s#\\]/.test(value) || url.port === "0") throw new Error();
+      return /\.json\/*$/i.test(decodeURIComponent(url.pathname))
+        ? { directory: "", single: url.href } : { directory: url.href, single: "" };
+    } catch {
+      throw new Error("镜像地址需为不含账号密码或锚点的 HTTP(S) URL。");
+    }
+  }
+
   function sourceUrls(book, mirror) {
     const original = new URL(book.url);
     const filename = original.pathname.split("/").pop();
-    if (!mirror) {
+    const { directory, single } = parseMirror(mirror || "");
+    if (!directory && !single) {
       const version = original.pathname.split("/")[3];
       return [book.url, "https://cdn.jsdelivr.net/gh/RealKai42/qwerty-learner@" + version + "/public/dicts/" + filename];
     }
-    const url = new URL(mirror);
-    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.hash || /\s/.test(mirror)) {
-      throw new Error("镜像地址需为不含账号密码或锚点的 HTTP(S) URL。");
-    }
-    if (!/\.json$/i.test(url.pathname)) url.pathname = url.pathname.replace(/\/+$/, "") + "/" + filename;
+    if (single) return [single];
+    const url = new URL(directory);
+    url.pathname = url.pathname.replace(/\/+$/, "") + "/" + filename;
     return [url.href];
   }
 
@@ -177,10 +233,20 @@
       }));
     }
 
-    input(key) {
-      if (this.phase !== "typing" || !key) return { type: "ignored" };
-      if (!/^[ -~]$/.test(key)) return { type: "ime" };
+    input(text) {
+      if (this.phase !== "typing" || !text) return { type: "ignored" };
+      if (/[^\x00-\x7f]/.test(text)) return { type: "ime" };
+      if (/[^ -~]/.test(text)) return { type: "ignored" };
+      this.resume();
       if (this.started === null) this.started = this.clock();
+      for (const key of text) {
+        const outcome = this.inputKey(key);
+        if (outcome.type !== "typing") return outcome;
+      }
+      return { type: "typing" };
+    }
+
+    inputKey(key) {
       this.totals.keystrokes += 1;
       const expected = this.answer[this.typed.length];
       if (!(this.ignoreCase ? key.toLowerCase() === expected.toLowerCase() : key === expected)) {
@@ -221,7 +287,8 @@
       this.wordErrors = 0;
       this.phase = this.index < this.cards.length ? "typing" : "finished";
       if (this.phase === "finished") {
-        this.ended = this.clock();
+        this.ended = this.paused === null ? this.clock() : this.paused;
+        this.paused = null;
         this.totals.rounds += 1;
       }
     }
@@ -254,8 +321,8 @@
 
   root.VerbaVocabCore = {
     CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
-    isObject, validBookId, wordKey, textField, normalizeWord, dictionaryWords, chapterCount, chapterWords,
-    sourceUrls, canonicalBook, speechTerm, pronunciationUrl, spellingAnswer, maskedLetters,
+    isObject, validBookId, wordKey, textField, normalizeWord, dictionaryWords, parseWordList, wordListTsv,
+    chapterCount, chapterWords, parseMirror, sourceUrls, canonicalBook, speechTerm, pronunciationUrl, spellingAnswer, maskedLetters,
     emptyMetrics, score, rateSpelling, SpellingRound,
   };
 })(typeof window !== "undefined" ? window : globalThis);

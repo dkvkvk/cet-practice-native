@@ -9,7 +9,11 @@
   const OPTIONS = [
     ["auto_read", "自动朗读下一词"], ["repeat_audio", "循环朗读"], ["error_sound", "错误提示音"],
     ["peek", "按住 Tab 或悬停偷看"], ["ignore_case", "忽略大小写"], ["shuffle", "章内乱序"],
+    ["dictation_show_phonetics", "全隐藏默写时显示美英音标"],
   ];
+  const DEVICE_KEY = "verba_folio_device_id_v1";
+  const MIRROR_KEY = "verba-folio-dictionary-mirror";
+  const LIBRARY_PAGE_SIZE = 30;
   const ROUND_LABELS = { typing: "", wrong: "按键有误，稍后请重输整词", correct: "拼写正确" };
   const contains = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
 
@@ -21,9 +25,34 @@
     return rows;
   }
 
-  function replicaId() {
-    const bytes = crypto.getRandomValues(new Uint8Array(8));
-    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  function replicaId(platform = window) {
+    try {
+      const id = platform.localStorage.getItem(DEVICE_KEY);
+      if (/^[a-z0-9-]{1,32}$/.test(id || "") && id !== "archived") return id;
+    } catch {}
+    const bytes = platform.crypto.getRandomValues(new Uint8Array(8));
+    const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    try { platform.localStorage.setItem(DEVICE_KEY, id); } catch {}
+    return id;
+  }
+
+  function readMirror(storage) {
+    let value = "", directory = "";
+    try {
+      value = storage.getItem(MIRROR_KEY) || "";
+      directory = core.parseMirror(value).directory;
+    } catch {}
+    if (value && !directory) {
+      try { storage.removeItem(MIRROR_KEY); } catch {}
+    }
+    return directory;
+  }
+
+  async function restoreCachedBook(id, study, cache = dicts) {
+    const result = await cache.loadCached(id);
+    if (!result) return null;
+    const info = scores.book(study, id).local || cache.cachedCatalog().find((book) => book.id === id);
+    return { book: { id, name: id.startsWith("local-") ? "本地词书" : id, ...info }, words: result.words };
   }
 
   function addWords(cards, rows) {
@@ -52,6 +81,29 @@
     return additions.length;
   }
 
+  function searchWords(cards, query) {
+    query = core.wordKey(query);
+    return cards.filter((card) => core.wordKey(card.term).includes(query) || core.wordKey(card.meaning || "").includes(query));
+  }
+
+  function editWord(cards, previous, raw, now = Date.now() / 1000) {
+    const row = core.normalizeWord(raw);
+    if (!row) throw new Error("请输入英文单词或短语。");
+    const key = core.wordKey(row.term);
+    const index = previous === null ? -1 : cards.findIndex((card) => core.wordKey(card.term) === previous);
+    if (cards.some((card, i) => i !== index && core.wordKey(card.term) === key)) {
+      throw new Error("生词本已有这个词，可搜索并编辑现有词条。");
+    }
+    if (previous !== null && index < 0) throw new Error("该词条已移除，请新建词条。");
+    if (index < 0) cards.unshift({ ...row, stage: 0, due: 0, reviewed_at: 0, updated_at: now });
+    else cards[index] = { ...cards[index], ...row, updated_at: now };
+  }
+
+  function deleteWord(cards, key) {
+    const index = cards.findIndex((card) => core.wordKey(card.term) === key);
+    return index >= 0 ? cards.splice(index, 1)[0] : null;
+  }
+
   function accuracy(value) { return value === null ? "—" : value + "%"; }
 
   class VocabularyPage {
@@ -70,13 +122,25 @@
       this.round = null;
       this.timer = null;
       this.notification = "";
+      this.restoreToken = 0;
+      this.backgrounded = document.hidden;
+      this.library = false;
+      this.libraryQuery = "";
+      this.libraryPage = 0;
+      this.editing = null;
       this.audio = new window.VerbaPronunciation((text) => {
         const status = this.el("vocab-audio-status");
         if (status) status.textContent = text;
       });
       document.addEventListener("keydown", (event) => this.keydown(event));
       document.addEventListener("keyup", (event) => { if (event.key === "Tab") this.peek(false); });
-      window.addEventListener("blur", () => this.peek(false));
+      window.addEventListener("blur", () => this.suspend());
+      window.addEventListener("focus", () => this.resume());
+      window.addEventListener("pagehide", () => this.suspend());
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) this.suspend();
+        else if (document.hasFocus()) this.resume();
+      });
     }
 
     get snapshot() { return this.api.snapshot(); }
@@ -105,15 +169,51 @@
 
     leave() {
       if (!this.root) return;
+      this.restoreToken += 1;
+      this.parkRound();
+      this.notification = "";
+      this.library = false;
+      this.root = null;
+    }
+
+    parkRound() {
       clearTimeout(this.timer);
+      if (this.round) this.round.pause();
       if (this.round && this.round.phase === "wrong") this.round.retry();
       if (this.round && this.round.phase === "correct") this.round.advance();
-      if (this.round) this.round.pause();
       this.record();
       this.audio.stop();
       this.peek(false);
-      this.notification = "";
-      this.root = null;
+    }
+
+    suspend() {
+      this.backgrounded = true;
+      if (this.round) this.round.pause();
+      if (this.root) this.record();
+      this.peek(false);
+    }
+
+    resume() {
+      if (document.hidden) return;
+      this.backgrounded = false;
+      if (this.root && !this.library && this.round) this.round.resume();
+    }
+
+    async restoreOnEntry() {
+      const id = this.setting("active_book");
+      if (!id || this.source || this.library) return;
+      const token = ++this.restoreToken;
+      let source;
+      try { source = await restoreCachedBook(id, this.study); } catch {}
+      if (!this.root || this.restoreToken !== token || this.setting("active_book") !== id) return;
+      if (!source) {
+        this.notice("上次使用的词书在本机尚未缓存，已打开生词本。");
+        return;
+      }
+      this.finishRound();
+      this.source = source;
+      this.chapter = Math.min(core.chapterCount(source.words), scores.book(this.study, id).chapter || 1);
+      this.resetSource();
     }
 
     due() {
@@ -140,7 +240,16 @@
     render(root) {
       const entering = !this.root;
       this.root = root;
-      if (this.round) this.round.resume();
+      if (entering) {
+        if (this.source && this.id !== this.setting("active_book")) {
+          this.finishRound();
+          this.source = null;
+          this.flashIndex = 0;
+          this.revealed = false;
+        }
+        if (document.hasFocus()) this.resume();
+        this.restoreOnEntry();
+      }
       if (this.source) {
         const saved = Math.min(core.chapterCount(this.source.words), scores.book(this.study, this.id).chapter || 1);
         if (saved !== this.chapter) {
@@ -156,8 +265,12 @@
               <h1 class="page-title">拾词温故</h1>
               <p class="page-sub" id="vocab-personal-count">待复习 ${this.due().length} 词 · 生词本 ${this.snapshot.vocabulary.length} 词</p>
             </div>
-            <button class="btn-secondary" id="vocab-directory-open">精选词库</button>
+            <div class="row">
+              ${this.source ? "" : `<button class="btn-quiet" id="vocab-library-open">${this.library ? "返回练习" : "生词本管理"}</button>`}
+              <button class="btn-secondary" id="vocab-directory-open">精选词库</button>
+            </div>
           </div>
+          ${this.library ? this.libraryMarkup() : `
           <div class="card vocab-controls">
             <div class="row space-between">
               <div class="row vocab-modes" role="group" aria-label="词汇练习模式">
@@ -181,11 +294,17 @@
             </div>
           </div>
           ${this.source ? this.chapterMarkup() : this.addMarkup()}
-          <div id="vocab-exercise-page"></div>
+          <div id="vocab-exercise-page"></div>`}
           <p id="vocab-notice" class="muted" role="status">${this.escape(this.notification)}</p>
           <dialog id="vocab-directory" aria-labelledby="vocab-directory-title" class="vocab-directory"></dialog>
         </div>`;
       this.el("vocab-directory-open").onclick = () => this.openDirectory();
+      const library = this.el("vocab-library-open");
+      if (library) library.onclick = () => this.toggleLibrary();
+      if (this.library) {
+        this.bindLibrary();
+        return;
+      }
       root.querySelectorAll("[data-vocab-mode]").forEach((button) => {
         button.onclick = () => this.setMode(button.dataset.vocabMode);
       });
@@ -217,6 +336,7 @@
           if (peek) peek.hidden = !this.peekAvailable();
           if (key === "repeat_audio" || key === "auto_read") this.audio.stop();
           this.save();
+          if (key === "dictation_show_phonetics") this.refreshTyping();
         };
       });
       if (this.source) this.bindChapter();
@@ -228,9 +348,8 @@
           return;
         }
         this.collect([row], "已收入生词本");
-        this.revealed = false;
         this.el("vocab-add").reset();
-        if (flash) this.renderFlash();
+        this.refreshPersonal(true);
       };
       if (flash) this.renderFlash();
       else {
@@ -249,17 +368,159 @@
       </form>`;
     }
 
+    toggleLibrary() {
+      this.restoreToken += 1;
+      if (!this.library) this.parkRound();
+      this.library = !this.library;
+      this.notification = "";
+      if (!this.library) this.resume();
+      this.render(this.root);
+      if (this.library) this.el("vocab-library-search").focus({ preventScroll: true });
+    }
+
+    libraryMarkup() {
+      return `<section class="card vocab-library" aria-labelledby="vocab-library-title">
+        <h2 class="card-title" id="vocab-library-title">生词本管理</h2>
+        <div class="row vocab-library-tools">
+          <input id="vocab-library-search" type="search" class="input-control" aria-label="搜索生词本" placeholder="搜索英文或中文释义" />
+          <button id="vocab-library-import" class="btn-secondary">导入词表</button>
+          <button id="vocab-library-export" class="btn-quiet">导出 TSV</button>
+          <input type="file" id="vocab-library-file" accept=".txt,.tsv,.csv,.json" hidden />
+        </div>
+        <form id="vocab-library-edit" class="vocab-add">
+          <input id="vocab-edit-term" class="input-control" aria-label="编辑英文单词或短语" placeholder="英文单词或短语" required maxlength="160" />
+          <textarea id="vocab-edit-meaning" class="input-control" aria-label="编辑中文释义" placeholder="中文释义（可选）" rows="1" maxlength="3000"></textarea>
+          <div class="row">
+            <button id="vocab-edit-save" class="btn-primary" type="submit">新增词条</button>
+            <button id="vocab-edit-clear" class="btn-quiet" type="button" hidden>取消编辑</button>
+          </div>
+        </form>
+        <ul class="vocab-library-results" id="vocab-library-results"></ul>
+        <div class="row space-between" id="vocab-library-paging">
+          <span id="vocab-library-count" class="muted" role="status"></span>
+          <div class="row"><button class="btn-quiet" id="vocab-library-prev">上一页</button><button class="btn-quiet" id="vocab-library-next">下一页</button></div>
+        </div>
+      </section>`;
+    }
+
+    bindLibrary() {
+      const search = this.el("vocab-library-search");
+      search.value = this.libraryQuery;
+      search.oninput = () => {
+        this.libraryQuery = search.value;
+        this.libraryPage = 0;
+        this.renderLibraryRows();
+      };
+      this.el("vocab-library-prev").onclick = () => { this.libraryPage -= 1; this.renderLibraryRows(); };
+      this.el("vocab-library-next").onclick = () => { this.libraryPage += 1; this.renderLibraryRows(); };
+      this.el("vocab-edit-clear").onclick = () => this.loadEditor(null);
+      this.el("vocab-library-edit").onsubmit = (event) => {
+        event.preventDefault();
+        try {
+          editWord(this.snapshot.vocabulary, this.editing, {
+            term: this.el("vocab-edit-term").value, meaning: this.el("vocab-edit-meaning").value,
+          });
+          this.wordsChanged("已保存词条。");
+          this.loadEditor(null);
+        } catch (error) {
+          this.notice(error.message);
+        }
+      };
+      this.el("vocab-library-results").onclick = (event) => {
+        const button = event.target.closest("button[data-vocab-card]");
+        if (!button) return;
+        const key = button.dataset.vocabCard;
+        const card = this.snapshot.vocabulary.find((row) => core.wordKey(row.term) === key);
+        if (!card) return;
+        if (button.dataset.action === "edit") {
+          this.loadEditor(card);
+          this.el("vocab-edit-term").focus();
+        } else if (window.confirm("删除词卡「" + card.term + "」？")) {
+          deleteWord(this.snapshot.vocabulary, key);
+          if (this.editing === key) this.loadEditor(null);
+          this.wordsChanged("已删除词条。");
+        }
+      };
+      const fileInput = this.el("vocab-library-file");
+      this.el("vocab-library-import").onclick = () => fileInput.click();
+      fileInput.onchange = async () => {
+        const file = fileInput.files[0];
+        fileInput.value = "";
+        if (!file) return;
+        const library = this.el("vocab-library-edit");
+        try {
+          if (file.size > core.MAX_DICT_BYTES) throw new Error("词表文件超过 12 MiB。");
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+          const rows = core.parseWordList(text, file.name.split(".").pop().toLowerCase());
+          if (!rows.some((row) => core.normalizeWord(row))) throw new Error("词表中没有可导入的英文词条。");
+          if (this.el("vocab-library-edit") !== library) return;
+          const count = addWords(this.snapshot.vocabulary, rows);
+          this.wordsChanged("新增 " + count + " 个词，已有词卡的复习进度保留。");
+        } catch (error) {
+          if (this.el("vocab-library-edit") === library) this.notice(error.message);
+        }
+      };
+      this.el("vocab-library-export").onclick = () => {
+        const url = URL.createObjectURL(new Blob(["\uFEFF", core.wordListTsv(this.snapshot.vocabulary)],
+          { type: "text/tab-separated-values;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "单词本.tsv";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+      this.loadEditor(this.snapshot.vocabulary.find((row) => core.wordKey(row.term) === this.editing));
+      this.renderLibraryRows();
+    }
+
+    loadEditor(card) {
+      this.editing = card ? core.wordKey(card.term) : null;
+      this.el("vocab-edit-term").value = card ? card.term : "";
+      this.el("vocab-edit-meaning").value = card ? card.meaning || "" : "";
+      this.el("vocab-edit-save").textContent = card ? "保存修改" : "新增词条";
+      this.el("vocab-edit-clear").hidden = !card;
+    }
+
+    renderLibraryRows() {
+      const rows = searchWords(this.snapshot.vocabulary, this.libraryQuery);
+      const pages = Math.max(1, Math.ceil(rows.length / LIBRARY_PAGE_SIZE));
+      this.libraryPage = Math.max(0, Math.min(this.libraryPage, pages - 1));
+      const offset = this.libraryPage * LIBRARY_PAGE_SIZE;
+      const e = this.escape;
+      const now = Date.now();
+      this.el("vocab-library-results").innerHTML = rows.length ? rows.slice(offset, offset + LIBRARY_PAGE_SIZE).map((card) => {
+        const due = Number(card.due || 0) * 1000;
+        const when = due <= now ? "可复习" : new Date(due).toLocaleString("zh-CN", {
+          year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+        });
+        const wrong = scores.projectWord(this.study, card).wrong_count || 0;
+        const key = e(core.wordKey(card.term));
+        return `<li><div><strong>${e(card.term)}</strong><p>${e(card.meaning || "待补释义")}</p>
+          <span class="muted">错 ${wrong} 次 · 下次复习 ${e(when)}</span></div>
+          <div class="row"><button class="btn-quiet" data-action="edit" data-vocab-card="${key}">编辑</button>
+          <button class="btn-quiet" data-action="delete" data-vocab-card="${key}">删除</button></div></li>`;
+      }).join("") : '<li class="muted">没有匹配的词条。</li>';
+      this.el("vocab-library-count").textContent = `共 ${rows.length} 词 · 第 ${this.libraryPage + 1} / ${pages} 页`;
+      this.el("vocab-library-prev").disabled = this.libraryPage === 0;
+      this.el("vocab-library-next").disabled = this.libraryPage >= pages - 1;
+    }
+
+    wordsChanged(message) {
+      if (this.save()) this.notice(message);
+      this.refreshPersonal(true);
+    }
+
     chapterMarkup() {
       const count = core.chapterCount(this.source.words);
       return `<section class="card vocab-chapter" aria-label="当前词书">
         <div class="row space-between"><strong>${this.escape(this.source.book.name)}</strong><span id="vocab-chapter-info" class="muted"></span></div>
-        <div class="row space-between">
-          <div class="row">
+        <div class="row space-between vocab-chapter-row">
+          <div class="row vocab-chapter-nav">
             <button class="btn-quiet" id="vocab-prev" ${this.chapter <= 1 ? "disabled" : ""}>上一章</button>
             <label class="vocab-inline">第 <input id="vocab-chapter-input" class="input-control" aria-label="章节号" type="number" min="1" max="${count}" value="${this.chapter}"> 章</label>
             <button class="btn-quiet" id="vocab-next" ${this.chapter >= count ? "disabled" : ""}>下一章</button>
           </div>
-          <div class="row">
+          <div class="row vocab-chapter-actions">
             <button id="vocab-chapter-errors" class="btn-quiet">练本章错词</button>
             <button id="vocab-chapter-collect" class="btn-secondary">整章收入生词本</button>
             <button id="vocab-personal" class="btn-quiet">返回生词本</button>
@@ -280,6 +541,7 @@
         if (rows.length) this.setMode(this.mode === "flash" ? "spelling" : this.mode, rows);
       };
       this.el("vocab-personal").onclick = () => {
+        this.restoreToken += 1;
         this.finishRound();
         this.source = null;
         scores.setSetting(this.study, "active_book", "");
@@ -313,7 +575,9 @@
     }
 
     activateBook(book, result) {
+      this.restoreToken += 1;
       this.finishRound();
+      this.library = false;
       this.source = { book, words: result.words };
       this.chapter = Math.min(core.chapterCount(result.words), scores.book(this.study, this.id).chapter || 1);
       scores.setSetting(this.study, "active_book", this.id);
@@ -333,6 +597,7 @@
     }
 
     async openDirectory() {
+      this.restoreToken += 1;
       const dialog = this.el("vocab-directory");
       dialog.innerHTML = `
         <form method="dialog" class="row space-between"><h2 class="card-title" id="vocab-directory-title">精选词库</h2><button class="btn-quiet">关闭</button></form>
@@ -361,13 +626,19 @@
       const fileInput = find("vocab-local-file");
       const mirror = find("vocab-mirror");
       const status = find("vocab-directory-status");
-      const storageKey = "verba-folio-dictionary-mirror";
-      try { mirror.value = localStorage.getItem(storageKey) || ""; } catch {}
-      const checkMirror = () => {
-        const value = mirror.value.trim();
-        if (value) core.sourceUrls({ url: "https://example.com/dicts/wordbook.json" }, value);
-        localStorage.setItem(storageKey, value);
-        return value;
+      let savedMirror = readMirror(localStorage);
+      mirror.value = savedMirror;
+      const checkMirror = (opening) => {
+        const { directory, single } = core.parseMirror(mirror.value);
+        if (single) {
+          if (opening) mirror.value = savedMirror;
+          return single;
+        }
+        if (directory !== savedMirror) {
+          localStorage.setItem(MIRROR_KEY, directory);
+          savedMirror = directory;
+        }
+        return directory;
       };
       const books = new Map();
       let cached = new Set();
@@ -403,7 +674,7 @@
       };
       const download = (replace) => load(async () => {
         const book = selected();
-        return { book, result: await dicts.openBook(book, book.url ? checkMirror() : "", replace) };
+        return { book, result: await dicts.openBook(book, book.url ? checkMirror(true) : "", replace) };
       });
       select.onchange = update;
       open.onclick = () => download(false);
@@ -411,8 +682,9 @@
       imported.onclick = () => fileInput.click();
       find("vocab-mirror-save").onclick = () => {
         try {
-          checkMirror();
-          status.textContent = "镜像地址已保存。可重新下载已缓存的词书。";
+          const value = checkMirror(false);
+          status.textContent = value === savedMirror ? "目录镜像已保存。可重新下载已缓存的词书。"
+            : "单文件地址只用于下一次打开所选词书。";
         } catch (error) {
           status.textContent = error.message;
         }
@@ -485,13 +757,23 @@
       if (count) count.textContent = "待复习 " + this.due().length + " 词 · 生词本 " + this.snapshot.vocabulary.length + " 词";
     }
 
-    refreshPersonal() {
+    refreshPersonal(changed = false) {
       this.updatePersonalCount();
       if (!this.source && this.root && !this.el("vocab-directory").open) {
+        if (changed) {
+          this.finishRound();
+          this.flashIndex = 0;
+          this.revealed = false;
+        }
+        if (this.library) {
+          this.renderLibraryRows();
+          return;
+        }
         if (this.mode === "flash") {
           this.renderFlash();
           this.nextAudio();
-        } else if (!this.round.cards.length) this.startTyping();
+        } else if (!this.round || !this.round.cards.length) this.startTyping();
+        else if (this.round.current) this.typingCard();
       }
     }
 
@@ -579,6 +861,16 @@
       this.round = new core.SpellingRound(ordered, this.setting("ignore_case"));
     }
 
+    continueRound() {
+      const pool = this.personalPool();
+      const previous = this.fullRound.map((row) => core.wordKey(row.term));
+      const offset = pool.findIndex((row) => core.wordKey(row.term) === previous[previous.length - 1]) + 1;
+      const remaining = [...pool.slice(offset), ...pool.slice(0, offset)];
+      const used = new Set(previous);
+      const wasUsed = (row) => used.has(core.wordKey(row.term));
+      this.startTyping([...remaining.filter((row) => !wasUsed(row)), ...remaining.filter(wasUsed)].slice(0, core.CHAPTER_SIZE));
+    }
+
     startTyping(rows, wrongOnly) {
       this.finishRound();
       this.newRound(rows, wrongOnly);
@@ -636,36 +928,69 @@
     bindInput() {
       const field = this.el("vocab-input");
       let composing = false;
-      field.oncompositionstart = () => { composing = true; this.imeHint(); };
-      field.oncompositionend = (event) => {
+      let committed = "";
+      field.addEventListener("compositionstart", () => { composing = true; });
+      field.addEventListener("compositionupdate", (event) => {
+        if (/[^\x00-\x7f]/.test(event.data || "")) this.imeHint();
+      });
+      field.addEventListener("compositionend", (event) => {
         composing = false;
-        field.value = "";
-        if (event.data) this.type(event.data);
-      };
+        if (!this.round || field !== this.el("vocab-input")) return;
+        committed = event.data || "";
+        const typed = this.round.typed;
+        const replaced = field.value === committed && committed.startsWith(typed);
+        if (committed) this.type(replaced ? committed.slice(typed.length) : committed);
+        setTimeout(() => { committed = ""; }, 0);
+        this.syncInput();
+      });
       field.onbeforeinput = (event) => {
         if (composing || event.isComposing) return;
-        if (event.inputType === "insertFromComposition") {
-          if (event.cancelable) event.preventDefault();
-          return;
-        }
+        const kind = event.inputType || "";
         if (!event.cancelable) return;
-        if (event.inputType.startsWith("delete")) {
+        if (kind.startsWith("delete")) {
           event.preventDefault();
-          this.round.backspace();
-          this.refreshTyping();
-        } else if (event.data || event.inputType === "insertFromPaste") {
+          this.backspace();
+        } else if (["insertFromPaste", "insertFromDrop", "insertFromComposition"].includes(kind) ||
+                   (committed && event.data === committed)) {
           event.preventDefault();
-          if (event.inputType !== "insertFromPaste") this.type(event.data);
+        } else if (event.data) {
+          event.preventDefault();
+          const typed = this.round.typed;
+          const replacement = kind === "insertReplacementText" && event.data.startsWith(typed);
+          this.type(replacement ? event.data.slice(typed.length) : event.data);
         }
       };
       field.oninput = (event) => {
         if (composing || event.isComposing) return;
-        const data = field.value;
-        field.value = "";
-        if (data && event.inputType !== "insertFromComposition") this.type(data);
+        const kind = event.inputType || "";
+        const typed = this.round.typed;
+        if (kind.startsWith("delete") || (!kind && field.value.length < typed.length)) this.backspace();
+        else if (!["insertFromPaste", "insertFromDrop", "insertFromComposition"].includes(kind) &&
+                 (!committed || event.data !== committed)) {
+          const data = field.value.startsWith(typed) ? field.value.slice(typed.length) : event.data || field.value;
+          if (data) this.type(data);
+        }
+        this.syncInput();
       };
       field.onpaste = field.ondrop = (event) => event.preventDefault();
+      field.onfocus = () => this.syncInput();
       field.onblur = () => this.peek(false);
+    }
+
+    syncInput() {
+      const field = this.el("vocab-input");
+      if (!field || !this.round) return;
+      const value = this.round.typed;
+      if (field.value !== value) field.value = value;
+      if (document.activeElement === field) field.setSelectionRange(value.length, value.length);
+    }
+
+    backspace() {
+      if (!this.round) return;
+      this.resume();
+      this.round.backspace();
+      this.syncInput();
+      this.refreshTyping();
     }
 
     typingCard() {
@@ -676,6 +1001,7 @@
       this.el("vocab-audio-status").textContent = "";
       this.el("vocab-typing-context").innerHTML = this.contexts(current);
       this.bindCardActions(current);
+      this.syncInput();
       this.refreshTyping();
     }
 
@@ -685,7 +1011,7 @@
       if (!exercise || !slots) return;
       const mask = this.mode === "dictation" ? this.setting("mask") : "";
       const hidden = core.maskedLetters(exercise.answer, mask);
-      this.el("vocab-typing-phones").hidden = mask === "hideAll" && this.el("vocab-peek-original").hidden;
+      this.el("vocab-typing-phones").hidden = !this.phonesVisible();
       const letters = Array.from(exercise.answer, (char, index) => {
         let style = "";
         if (index < exercise.typed.length) {
@@ -709,9 +1035,12 @@
       if (this.round && this.round.phase === "typing") this.refreshTyping("请切换至英文输入法");
     }
 
-    type(key) {
+    type(text) {
       const exercise = this.round;
-      const result = exercise.input(key);
+      if (!exercise || document.hidden) return;
+      this.resume();
+      const result = exercise.input(text);
+      this.syncInput();
       if (result.type === "ime") {
         this.imeHint();
       } else if (result.type !== "ignored") {
@@ -723,6 +1052,7 @@
           this.timer = setTimeout(() => {
             if (this.round !== exercise) return;
             exercise.retry();
+            this.syncInput();
             this.refreshTyping("请重新输入整词");
           }, core.WRONG_DELAY);
         } else if (result.type === "correct") {
@@ -739,6 +1069,7 @@
       const row = this.round.current;
       const delta = this.round.takeDelta();
       if (!core.METRICS.some((key) => delta[key])) return;
+      this.api.mergeSavedProgress();
       const correct = outcome.type === "correct";
       scores.record(this.study, this.device, this.id, row, correct, outcome.pair, delta);
       if (!this.source && row && (correct || outcome.pair)) {
@@ -762,7 +1093,7 @@
       this.updateChapter();
       if (this.round.current) {
         this.typingCard();
-        this.el("vocab-input").focus({ preventScroll: true });
+        if (!this.backgrounded) this.el("vocab-input").focus({ preventScroll: true });
       } else {
         this.renderReport(this.el("vocab-exercise-page"));
       }
@@ -797,12 +1128,15 @@
           <button id="vocab-retry" class="btn-primary" ${run.wrongWords.length ? "" : "disabled"}>仅用本${this.source ? "章" : "轮"}错词重练</button>
           <button id="vocab-dictate" class="btn-secondary">${this.source ? "整章" : "本组"}进入默写模式</button>
           ${this.source && this.chapter < core.chapterCount(this.source.words) ? '<button id="vocab-go-next" class="btn-quiet">练习下一章</button>' : ""}
+          ${this.source ? "" : '<button id="vocab-continue" class="btn-quiet">继续下一轮</button>'}
         </div>
       </section>`;
       this.el("vocab-retry").onclick = () => this.startTyping(run.wrongWords, true);
       this.el("vocab-dictate").onclick = () => this.setMode("dictation", this.source ? this.chapterRows() : this.fullRound);
       const next = this.el("vocab-go-next");
       if (next) next.onclick = () => this.changeChapter(this.chapter + 1);
+      const continueButton = this.el("vocab-continue");
+      if (continueButton) continueButton.onclick = () => this.continueRound();
     }
 
     peekAvailable() {
@@ -815,19 +1149,23 @@
       const visible = value && this.peekAvailable();
       text.hidden = !visible;
       text.textContent = visible ? this.round.current.term : "";
-      this.el("vocab-typing-phones").hidden = this.mode === "dictation" && this.setting("mask") === "hideAll" && !visible;
+      this.el("vocab-typing-phones").hidden = !this.phonesVisible();
+    }
+
+    phonesVisible() {
+      return this.mode !== "dictation" || this.setting("mask") !== "hideAll" ||
+        this.setting("dictation_show_phonetics") || !this.el("vocab-peek-original").hidden;
     }
 
     keydown(event) {
-      if (!this.root || this.el("vocab-directory").open) return;
+      if (!this.root || this.library || this.el("vocab-directory").open) return;
       const input = this.el("vocab-input");
       if (event.target === input && event.key === "Tab" && !event.shiftKey && this.peekAvailable()) {
         event.preventDefault();
         this.peek(true);
       } else if (event.target === input && event.key === "Backspace" && !event.isComposing) {
         event.preventDefault();
-        this.round.backspace();
-        this.refreshTyping();
+        this.backspace();
       } else if (event.target === input && event.key === "Escape") {
         this.peek(false);
         input.blur();
@@ -853,9 +1191,9 @@
 
     nextAudio() {
       this.audio.stop();
-      if (this.root && this.setting("auto_read")) this.speak();
+      if (this.root && !this.backgrounded && !this.library && this.setting("auto_read")) this.speak();
     }
   }
 
-  window.VerbaVocabPage = { VocabularyPage, addWords, accuracy };
+  window.VerbaVocabPage = { VocabularyPage, addWords, accuracy, replicaId, readMirror, restoreCachedBook, searchWords, editWord, deleteWord };
 })();

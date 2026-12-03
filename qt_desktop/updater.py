@@ -1,4 +1,5 @@
 """Check the public desktop release and verify an installer before opening it."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -11,12 +12,20 @@ import httpx
 from runtime import Cancelled
 
 
-VERSION = "2.6.0"
+VERSION = "2.6.1"
 REPOSITORY = "dkvkvk/cet-practice-native"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
+LATEST_URL = f"{RELEASES}/latest"
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 HOSTS = {"github.com", "api.github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 MAX_INSTALLER = 256 * 1024 * 1024
+REQUEST_HEADERS = {"Accept-Encoding": "identity", "User-Agent": "CET-Practice-Desktop"}
+
+
+class UpdateHTTPError(RuntimeError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"GitHub 更新服务返回 HTTP {status}。")
 
 
 @dataclass(frozen=True)
@@ -29,10 +38,14 @@ class Update:
 
 
 def version_key(value):
-    parts = re.fullmatch(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})", value)
+    parts = re.fullmatch(r"(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})", value, re.ASCII)
     if not parts:
         raise RuntimeError("GitHub 发布版本格式无效。")
     return tuple(map(int, parts.groups()))
+
+
+def installer_name(version):
+    return f"CET-Practice-Setup-{version}-win-x64.exe"
 
 
 def release_update(data, current=VERSION):
@@ -42,7 +55,7 @@ def release_update(data, current=VERSION):
     version = tag[1:]
     if version_key(version) <= version_key(current):
         return None
-    filename = f"CET-Practice-Setup-{version}-win-x64.exe"
+    filename = installer_name(version)
     url = f"{RELEASES}/download/{tag}/{filename}"
     for asset in data.get("assets", []):
         if asset.get("name") != filename:
@@ -62,40 +75,93 @@ def trusted_url(url):
         raise RuntimeError("更新下载地址不属于 GitHub 官方发布服务。")
 
 
-def response_bytes(client, url, limit, progress, stop):
+@contextmanager
+def release_response(client, url, stop, *, method="GET"):
     for _ in range(5):
         trusted_url(url)
         if stop.is_set():
             raise Cancelled()
-        with client.stream("GET", url, headers={"Accept-Encoding": "identity",
-                           "User-Agent": "CET-Practice-Desktop"}) as response:
-            if response.is_redirect:
-                url = urljoin(url, response.headers.get("Location", ""))
+        with client.stream(method, url, headers=REQUEST_HEADERS) as response:
+            redirect = response.headers.get("Location")
+            if response.is_redirect and redirect:
+                url = urljoin(url, redirect)
                 continue
             if response.status_code != 200:
-                raise RuntimeError(f"GitHub 更新服务返回 HTTP {response.status_code}。")
-            received = 0
-            for chunk in response.iter_bytes(65536):
-                if stop.is_set():
-                    raise Cancelled()
-                received += len(chunk)
-                if received > limit:
-                    raise RuntimeError("更新文件超出预期大小。")
-                progress(int(received * 100 / limit))
-                yield chunk
+                raise UpdateHTTPError(response.status_code)
+            yield response
             return
     raise RuntimeError("GitHub 更新重定向次数超出限制。")
 
 
-def check_update(stop, transport=None):
+def response_bytes(client, url, limit, progress, stop):
+    with release_response(client, url, stop) as response:
+        received = 0
+        for chunk in response.iter_bytes(65536):
+            if stop.is_set():
+                raise Cancelled()
+            received += len(chunk)
+            if received > limit:
+                raise RuntimeError("更新文件超出预期大小。")
+            progress(int(received * 100 / limit))
+            yield chunk
+
+
+def web_release_update(client, stop, current):
+    # The public latest-release redirect works independently of the REST API rate limit.
+    if stop.is_set():
+        raise Cancelled()
+    with client.stream("GET", LATEST_URL, headers=REQUEST_HEADERS) as response:
+        redirect = response.headers.get("Location")
+        prefix = f"{RELEASES}/tag/v"
+        location = urljoin(LATEST_URL, redirect) if response.is_redirect and redirect else ""
+        if not location.startswith(prefix):
+            if response.status_code >= 400:
+                raise UpdateHTTPError(response.status_code)
+            raise RuntimeError("GitHub 发布页未返回本项目的正式版地址。")
+        version = location[len(prefix):]
+    if version_key(version) <= version_key(current):
+        return None
+
+    filename = installer_name(version)
+    asset_root = f"{RELEASES}/download/v{version}"
+    url = f"{asset_root}/{filename}"
+    manifest = b"".join(response_bytes(client, f"{asset_root}/SHA256SUMS.txt", 65536, lambda _: None, stop))
+    try:
+        pattern = re.compile(rf"([a-fA-F0-9]{{64}}) [ *]{re.escape(filename)}")
+        matches = [entry[1].lower() for line in manifest.decode("ascii").splitlines() if (entry := pattern.fullmatch(line))]
+    except UnicodeDecodeError:
+        matches = []
+    if len(matches) != 1:
+        raise RuntimeError("正式版缺少对应安装包的 SHA-256 校验值。")
+    with release_response(client, url, stop, method="HEAD") as response:
+        length = response.headers.get("Content-Length", "")
+    if not re.fullmatch(r"[0-9]{1,9}", length) or not 0 < int(length) <= MAX_INSTALLER:
+        raise RuntimeError("无法从 GitHub 发布页确认 Windows 安装包大小。")
+    return Update(version, filename, url, int(length), matches[0])
+
+
+def check_update(stop, transport=None, *, current=VERSION):
     with httpx.Client(timeout=20, transport=transport) as client:
-        data = b"".join(response_bytes(client, API_URL, 1024 * 1024, lambda _: None, stop))
-    return release_update(json.loads(data))
+        try:
+            data = b"".join(response_bytes(client, API_URL, 1024 * 1024, lambda _: None, stop))
+        except UpdateHTTPError as error:
+            if error.status not in {403, 429}:
+                raise
+        except httpx.RequestError:
+            pass
+        else:
+            return release_update(json.loads(data), current)
+        try:
+            return web_release_update(client, stop, current)
+        except httpx.RequestError as error:
+            raise RuntimeError("暂时无法连接 GitHub 发布页，可点击「打开 Releases」查看正式版。") from error
+        except RuntimeError as error:
+            raise RuntimeError(f"{error} 可点击「打开 Releases」查看正式版。") from error
 
 
 def fetch_installer(update, directory, progress, stop, transport=None):
     expected = f"{RELEASES}/download/v{update.version}/{update.filename}"
-    if update.url != expected or update.filename != f"CET-Practice-Setup-{update.version}-win-x64.exe":
+    if update.url != expected or update.filename != installer_name(update.version):
         raise RuntimeError("更新安装包路径无效。")
     version_key(update.version)
     directory.mkdir(parents=True, exist_ok=True)

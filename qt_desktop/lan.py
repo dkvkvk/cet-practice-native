@@ -177,8 +177,8 @@ def merge_snapshot(window, snapshot, *, allow_word_only=False):
         window.book.study.commit(scores)
     if changed:
         window.book._commit(preview.items)
-    if scores_changed and hasattr(window, "words"):
-        window.words.reload_study()
+    if (scores_changed or changed) and hasattr(window, "words"):
+        window.words.reload_study(vocabulary_changed=bool(changed))
     return count, changed
 
 

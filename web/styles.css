@@ -502,6 +502,11 @@ body {
   gap: 10px;
 }
 
+.vocab-chapter strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .vocab-centered {
   justify-content: center;
   flex-wrap: wrap;
@@ -557,18 +562,19 @@ body {
   display: flex;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 5px;
-  margin: 4px 0 16px;
+  gap: 6px;
+  margin: 6px 0 18px;
 }
 
 .vocab-slot {
   display: grid;
   place-items: center;
-  min-width: 1.12em;
+  min-width: 1.14em;
   height: 1.65em;
   border-bottom: 2px solid var(--border);
   font-family: var(--font-mono);
-  font-size: clamp(18px, 4vw, 25px);
+  font-size: clamp(19px, 3.8vw, 27px);
+  font-weight: 600;
   line-height: 1;
   color: var(--muted);
 }
@@ -586,10 +592,16 @@ body {
 
 .vocab-typing-input {
   display: block;
-  width: min(100%, 300px);
+  width: min(100%, 320px);
   margin-inline: auto;
-  text-align: center;
+  font-family: var(--font-mono);
   font-size: 16px;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.vocab-typing-input:focus::placeholder {
+  color: transparent;
 }
 
 .vocab-peek-original {
@@ -697,10 +709,97 @@ body {
   overflow-wrap: anywhere;
 }
 
+.vocab-library-tools {
+  margin-bottom: 14px;
+}
+
+.vocab-library-tools .input-control {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+#vocab-edit-meaning {
+  resize: vertical;
+}
+
+.vocab-library-results {
+  margin: 14px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.vocab-library-results li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.vocab-library-results li > div:first-child {
+  flex: 1 1 165px;
+  min-width: 0;
+}
+
+.vocab-library-results li p {
+  margin: 3px 0;
+  white-space: pre-line;
+}
+
+.spelling-heatmap {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  max-width: 504px;
+  margin: 12px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+
+.spelling-heatmap li {
+  min-width: 0;
+  padding: 6px 0;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: clamp(10px, 3vw, 12px);
+  font-variant-numeric: tabular-nums;
+}
+
+.spelling-heatmap [data-level="1"] { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.spelling-heatmap [data-level="2"] { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
+.spelling-heatmap [data-level="3"] { background: color-mix(in srgb, var(--accent) 34%, var(--surface)); }
+
+.spelling-mistakes-title { margin: 0; font-size: 1rem; }
+.spelling-mistakes { display: flex; flex-wrap: wrap; gap: 6px 28px; padding-left: 24px; }
+
 @media (max-width: 580px) {
-  .vocab-add { grid-template-columns: 1fr; }
-  .vocab-card { padding: 18px 14px; }
+  .page-root:has(.vocab-workspace) { padding: 12px 12px 22px; }
+  .vocab-workspace .page-header { margin-bottom: 10px; gap: 8px; }
+  .vocab-workspace .page-title { font-size: 24px; }
+  .vocab-workspace .page-sub { font-size: 12.5px; margin-top: 2px; }
+  .vocab-workspace .card { padding: 11px 12px; margin-bottom: 9px; }
+  .vocab-controls, .vocab-chapter { gap: 7px; }
+  .vocab-controls button,
+  .vocab-chapter button { padding: 6px 10px; font-size: 12.5px; }
+  .vocab-controls .select-control { padding: 5px 8px; font-size: 12.5px; }
   .vocab-modes { gap: 5px; }
+  .vocab-chapter-row { gap: 6px; }
+  .vocab-chapter-nav, .vocab-chapter-actions { gap: 5px; }
+  #vocab-chapter-input { width: 54px; padding: 5px 6px; font-size: 13px; }
+  .vocab-add { grid-template-columns: 1fr; }
+  .vocab-card { padding: 14px 10px; }
+  #vocab-typing-progress { margin: 0 0 4px; font-size: 12.5px; }
+  .vocab-meaning { font-size: 14.5px; margin: 6px 0 8px; }
+  .vocab-phones { font-size: 12.5px; margin: 2px 0 8px; }
+  .vocab-slots { gap: 3px; margin: 2px 0 12px; }
+  .vocab-slot { min-width: 1.02em; height: 1.48em; font-size: clamp(14px, 4.2vw, 19px); }
+  #vocab-feedback { min-height: 1.2em; margin: 6px 0 8px; font-size: 13px; }
   .vocab-report-metrics > div { padding: 9px; }
 }
 

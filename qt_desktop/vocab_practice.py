@@ -17,6 +17,7 @@ SRS_INTERVALS = (1, 3, 7, 14, 30)
 SRS_RESET_ERRORS = 2
 METRICS = ("keystrokes", "errors", "words", "rounds", "elapsed_ms")
 ALPHABET = re.compile(r"[a-z]", re.IGNORECASE | re.ASCII)
+ASCII_INPUT = re.compile(r"[ -~]+", re.ASCII)
 
 
 def speech_term(term):
@@ -100,13 +101,23 @@ class SpellingRound:
     def wrong_details(self):
         return [(self.cards[index][0], sum(pairs.values()), pairs) for index, pairs in self.mistakes.items()]
 
-    def input(self, key):
-        if self.phase != "typing" or not key:
+    def input(self, text):
+        if self.phase != "typing" or not text:
             return "ignored", ""
-        if not re.fullmatch("[ -~]", key):
+        if not text.isascii():
             return "ime", ""
+        if not ASCII_INPUT.fullmatch(text):
+            return "ignored", ""
+        self.resume()
         if self.started is None:
             self.started = self.clock()
+        for key in text:
+            outcome, pair = self._input_key(key)
+            if outcome != "typing":
+                return outcome, pair
+        return "typing", ""
+
+    def _input_key(self, key):
         self.totals["keystrokes"] += 1
         expected = self.answer[len(self.typed)]
         match = key.lower() == expected.lower() if self.ignore_case else key == expected
@@ -143,7 +154,8 @@ class SpellingRound:
         self.word_errors = 0
         self.phase = "typing" if self.index < len(self.cards) else "finished"
         if self.phase == "finished":
-            self.ended = self.clock()
+            self.ended = self.paused if self.paused is not None else self.clock()
+            self.paused = None
             self.totals["rounds"] += 1
 
     def pause(self):

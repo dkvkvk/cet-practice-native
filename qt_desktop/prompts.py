@@ -29,6 +29,17 @@ TASKS = {
         "2. 需要留意的信号词、逻辑转折或同义替换方向；\n"
         "3. 一条排错自检提问，把最终选择留给学习者自己完成。",
     ),
+    "listening_preview": (
+        "听力选项解读",
+        "仅依据已提供的题干和选项。简述各选项含义，再列出最值得听辨的差异，例如人物、目的或因果关系。"
+        "禁止推测题干、录音情节、答案和选项概率。",
+    ),
+    "listening_review": (
+        "听力复盘",
+        "使用当前篇的听力原文、本题解析和参考答案，定位能核实的证据，说明同义替换及主要干扰项。"
+        "只引用材料里确实存在的英文。只有解析时，标明证据来自解析。"
+        "缺少能定位的依据时说明范围，禁止补写录音内容、口音、连读或时间点。",
+    ),
     "options": (
         "逐项讲解",
         "按以下四步讲解：\n"
@@ -149,12 +160,18 @@ def build_question_prompt(
     selected="",
     sentence="",
     material="",
+    reference_analysis="",
     reviewing=False,
     allow_write=False,
 ):
     """Build a structured user prompt packaging exam metadata, question context, and clean material."""
+    if mode == "listening_review" and not reviewing:
+        mode = "listening_preview"
+    listening = mode in {"listening_preview", "listening_review"}
     goal_map = {
         "hint": "请针对这道题给出两到三条循序渐进的解题与定位提示（先不要直接透露答案）。",
+        "listening_preview": "请简明解释各选项，列出听录音时可用来区分选项的关键词或信息差异。",
+        "listening_review": "请复盘这道听力题，标出能核实的依据、对应的选项表达及主要干扰项。",
         "options": "请结合原文逐项讲解正确原因与各干扰项的错误原因。",
         "sentence": "请拆解关键长难句的主干结构、修饰关系、自然译文与重点表达。",
         "vocabulary": "请讲解重点词或选中短语在原句语境中的准确含义、高频搭配与易混辨析。",
@@ -182,16 +199,16 @@ def build_question_prompt(
         if sentence_clean:
             blocks.append(f"【所在原句】\n{sentence_clean}")
     else:
-        stem_clean = (stem or "").strip()
+        stem_clean = clean_material_excerpt(stem, limit=1500) if listening else (stem or "").strip()
         if stem_clean and qtype not in {"essay", "translation"}:
             blocks.append(f"【题干】\n{stem_clean}")
-        if options and mode in {"hint", "options", "general"}:
+        if options and (listening or mode in {"hint", "options", "general"}):
             rendered = "\n".join(f"{caption}. {text}" for caption, text in options)
             if rendered:
-                blocks.append(f"【选项】\n{rendered}")
-        if user_answer and mode in {"hint", "options"}:
+                blocks.append(f"【选项】\n{clean_material_excerpt(rendered, limit=5000) if listening else rendered}")
+        if user_answer and mode in {"hint", "options", "listening_review"}:
             blocks.append(f"【我的作答】\n{user_answer}")
-        if reference_answer and reviewing and mode == "options":
+        if reference_answer and reviewing and mode in {"options", "listening_review"}:
             blocks.append(f"【参考答案】\n{reference_answer}")
         if mode in {"polish", "composition"} or qtype in {"essay", "translation"}:
             draft_clean = (draft_text or "").strip()
@@ -201,10 +218,13 @@ def build_question_prompt(
 
     mat_limit = 6000 if mode in {"sentence", "vocabulary"} and selected_clean else 10000
     excerpt = clean_material_excerpt(material, limit=mat_limit)
-    if excerpt and mode != "diagnosis":
-        blocks.append(f"【原文材料】\n{excerpt}")
+    if excerpt and mode not in {"diagnosis", "listening_preview"}:
+        title = "本篇听力原文" if mode == "listening_review" else "原文材料"
+        blocks.append(f"【{title}】\n{excerpt}")
     elif mode == "diagnosis" and stem:
         blocks.append(f"【当前题目预览】\n{stem.strip()[:500]}")
+    if mode == "listening_review" and (analysis := clean_material_excerpt(reference_analysis, limit=4000)):
+        blocks.append(f"【本题解析】\n{analysis}")
     return "\n\n".join(blocks)
 
 

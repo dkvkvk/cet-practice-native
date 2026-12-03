@@ -1,4 +1,5 @@
 """Mergeable, bounded metadata for vocabulary study. Dictionary and audio caches stay local."""
+from collections import Counter
 from datetime import date, timedelta
 import json
 import re
@@ -6,7 +7,7 @@ import time
 from uuid import uuid4
 
 from runtime import read_json, write_json
-from vocab_dicts import MAX_WORDS, text_field, valid_book_id, word_key
+from vocab_dicts import MAX_WORDS, parse_mirror, saved_mirror, text_field, valid_book_id, word_key
 from vocab_practice import MASKS, METRICS, score
 
 PERSONAL_BOOK = "wordbook"
@@ -16,6 +17,7 @@ MAX_TIMESTAMP = 4_102_444_800_000
 MAX_BOOKS = 256
 MAX_DAYS = 366
 MAX_REPLICAS = 32
+ARCHIVED = "archived"
 MAX_PAIRS = 64
 REPLICA = re.compile(r"[a-z0-9-]{1,32}", re.ASCII)
 LETTER_PAIR = re.compile(r"[ -~]>[ -~]", re.ASCII)
@@ -23,6 +25,7 @@ LOCAL_BOOK = re.compile(r"local-[0-9a-f]{64}", re.ASCII)
 SETTINGS = {
     "accent": "us", "auto_read": False, "repeat_audio": False, "error_sound": False,
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
+    "dictation_show_phonetics": False,
 }
 
 
@@ -49,7 +52,7 @@ def _integer(value, limit=MAX_COUNT, strict=False):
 def _entries(value, valid_key, limit, strict):
     source = _object(value, strict)
     keys = sorted(key for key in source if isinstance(key, str) and valid_key(key))
-    if strict and (len(keys) != len(source) or len(keys) > limit):
+    if strict and (len(keys) != len(source) or (limit is not None and len(keys) > limit)):
         raise ValueError("拼写学习记录的索引无效或过多。")
     return ((key, source[key]) for key in keys[:limit])
 
@@ -91,6 +94,36 @@ def card_mistakes(row, strict=False):
     return fields
 
 
+def _counters(raw, word, strict):
+    row = _object(raw, strict)
+    if word:
+        count = _integer(row.get("count", 0), strict=strict)
+        letters = letter_counts(row.get("letters", {}), strict)
+        return {"count": count, **({"letters": letters} if letters else {})} if count or letters else {}
+    counts = {key: _integer(row.get(key, 0), strict=strict) for key in METRICS}
+    if counts["errors"] > counts["keystrokes"]:
+        if strict:
+            raise ValueError("错误按键数不能超过总按键数。")
+        counts["errors"] = counts["keystrokes"]
+    return {key: value for key, value in counts.items() if value}
+
+
+def _normalize_replicas(raw, word, strict):
+    flat = {}
+    for key, value in _entries(raw, REPLICA.fullmatch, None, strict):
+        counts = _counters(value, word, strict)
+        if key == ARCHIVED and isinstance(value, dict) and "members" in value:
+            members = {member: entry for member, row in _entries(value["members"], REPLICA.fullmatch, None, strict)
+                       if (entry := _counters(row, word, strict))}
+            for member, entry in members.items():
+                flat[member] = _max_counter(flat.get(member, {}), entry, word)
+            if not members and counts:
+                flat[key] = counts
+        elif counts:
+            flat[key] = _max_counter(flat.get(key, {}), counts, word)
+    return _compact_replicas(flat, word)
+
+
 def _normalize_book(raw, strict):
     raw = _object(raw, strict)
     entry = {}
@@ -119,14 +152,7 @@ def _normalize_book(raw, strict):
         entry["learned"] = sorted(set(valid))
     wrong = {}
     for term, records in _entries(raw.get("wrong", {}), _valid_term, MAX_WORDS, strict):
-        replicas = {}
-        for device, value in _entries(records, REPLICA.fullmatch, MAX_REPLICAS, strict):
-            value = _object(value, strict)
-            count = _integer(value.get("count", 0), strict=strict)
-            letters = letter_counts(value.get("letters", {}), strict)
-            if count or letters:
-                replicas[device] = {"count": count, **({"letters": letters} if letters else {})}
-        if replicas:
+        if replicas := _normalize_replicas(records, True, strict):
             wrong[term] = replicas
     if wrong:
         entry["wrong"] = wrong
@@ -150,17 +176,7 @@ def normalize_study(raw, strict=False):
         raise ValueError("每日拼写记录的日期无效或过多。")
     days = sorted(key for key in day_source if isinstance(key, str) and _valid_day(key))[-MAX_DAYS:]
     for day in days:
-        replicas = {}
-        for device, metrics in _entries(day_source[day], REPLICA.fullmatch, MAX_REPLICAS, strict):
-            metrics = _object(metrics, strict)
-            counts = {key: _integer(metrics.get(key, 0), strict=strict) for key in METRICS}
-            if counts["errors"] > counts["keystrokes"]:
-                if strict:
-                    raise ValueError("错误按键数不能超过总按键数。")
-                counts["errors"] = counts["keystrokes"]
-            if any(counts.values()):
-                replicas[device] = {key: value for key, value in counts.items() if value}
-        if replicas:
+        if replicas := _normalize_replicas(day_source[day], False, strict):
             daily[day] = replicas
     settings = {}
     for key, raw_entry in _entries(raw.get("settings", {}), SETTINGS.__contains__, len(SETTINGS), False):
@@ -192,16 +208,83 @@ def merge_card_mistakes(a, b):
     return {**({"wrong_count": count} if count else {}), **({"letter_mistakes": pairs} if pairs else {})}
 
 
-def _merge_replicas(a, b, merge):
-    return {key: merge(a.get(key, {}), b.get(key, {}))
-            for key in sorted(a.keys() | b.keys())[:MAX_REPLICAS]}
+def _max_counter(a, b, word):
+    if word:
+        count = max(a.get("count", 0), b.get("count", 0))
+        letters = _max_counts(a.get("letters", {}), b.get("letters", {}), MAX_PAIRS)
+        return {"count": count, **({"letters": letters} if letters else {})}
+    return _max_counts(a, b, len(METRICS))
 
 
-def _merge_error(a, b):
-    result = {"count": max(a.get("count", 0), b.get("count", 0))}
-    if letters := _max_counts(a.get("letters", {}), b.get("letters", {}), MAX_PAIRS):
-        result["letters"] = letters
-    return result
+def _sum_counters(rows, word):
+    counts, letters = Counter(), Counter()
+    for row in rows:
+        if word:
+            counts["count"] += row["count"]
+            letters.update(row.get("letters", {}))
+        else:
+            counts.update(row)
+    if letters:
+        counts["letters"] = letters
+    return dict(counts)
+
+
+def _bounded_totals(rows, word):
+    counts = _sum_counters(rows, word)
+    letters = counts.pop("letters", {})
+    bucket = {key: min(MAX_COUNT, value) for key, value in counts.items()}
+    if letters:
+        bucket["letters"] = {key: min(MAX_COUNT, letters[key]) for key in sorted(letters)[:MAX_PAIRS]}
+    return bucket
+
+
+def _compact_replicas(flat, word):
+    if len(flat) <= MAX_REPLICAS and ARCHIVED not in flat:
+        return flat
+    devices = sorted(flat.keys() - {ARCHIVED})
+    active = {key: flat[key] for key in devices[:MAX_REPLICAS - 1]}
+    members = {key: flat[key] for key in devices[MAX_REPLICAS - 1:]}
+    if ARCHIVED in flat:
+        members[ARCHIVED] = flat[ARCHIVED]
+    bucket = _bounded_totals(members.values(), word)
+    if set(members) != {ARCHIVED}:
+        # Older clients can read the totals. Keep individual counters for idempotent merges with stale snapshots.
+        bucket["members"] = members
+    return dict(active, archived=bucket)
+
+
+def _unfold_replicas(replicas, other=None, word=False):
+    flat = {key: row for key, row in replicas.items() if key != ARCHIVED}
+    bucket = replicas.get(ARCHIVED)
+    if not bucket:
+        return flat
+    if members := bucket.get("members"):
+        flat.update(members)
+    elif other and other.get("members"):
+        # A v2.6 client can echo the aggregate after stripping members. Only keep any excess as unattributed.
+        known = _sum_counters(other["members"].values(), word)
+        extra = {key: value - known.get(key, 0) for key, value in bucket.items()
+                 if key != "letters" and value > known.get(key, 0)}
+        if word:
+            extra.setdefault("count", 0)
+            extra["letters"] = {key: value - known.get("letters", {}).get(key, 0)
+                                for key, value in bucket.get("letters", {}).items()
+                                if value > known.get("letters", {}).get(key, 0)}
+        elif extra.get("errors", 0) > extra.get("keystrokes", 0):
+            extra["keystrokes"] = extra["errors"]
+        if any(extra.values()):
+            baseline = other["members"].get(ARCHIVED)
+            flat[ARCHIVED] = _bounded_totals([baseline, extra] if baseline else [extra], word)
+    else:
+        flat[ARCHIVED] = bucket
+    return flat
+
+
+def _merge_replicas(a, b, word=False):
+    left = _unfold_replicas(a, b.get(ARCHIVED), word)
+    right = _unfold_replicas(b, a.get(ARCHIVED), word)
+    return _compact_replicas({key: _max_counter(left.get(key, {}), right.get(key, {}), word)
+                              for key in sorted(left.keys() | right.keys())}, word)
 
 
 def _merge_book(a, b):
@@ -217,7 +300,7 @@ def _merge_book(a, b):
         result["learned"] = learned
     aw, bw = a.get("wrong", {}), b.get("wrong", {})
     if keys := sorted(aw.keys() | bw.keys())[:MAX_WORDS]:
-        result["wrong"] = {key: _merge_replicas(aw.get(key, {}), bw.get(key, {}), _merge_error) for key in keys}
+        result["wrong"] = {key: _merge_replicas(aw.get(key, {}), bw.get(key, {}), True) for key in keys}
     return result
 
 
@@ -229,8 +312,7 @@ def merge_study(left, right):
     return {
         "book_progress": {key: _merge_book(ab.get(key, {}), bb.get(key, {}))
                           for key in sorted(ab.keys() | bb.keys())[:MAX_BOOKS]},
-        "daily_stats": {day: _merge_replicas(ad.get(day, {}), bd.get(day, {}),
-                                            lambda x, y: _max_counts(x, y, len(METRICS)))
+        "daily_stats": {day: _merge_replicas(ad.get(day, {}), bd.get(day, {}))
                         for day in sorted(ad.keys() | bd.keys())[-MAX_DAYS:]},
         "settings": {key: max((source[key] for source in (aset, bset) if key in source),
                               key=lambda entry: (entry["at"], entry["value"]))
@@ -240,11 +322,8 @@ def merge_study(left, right):
 
 def word_mistakes(study, book_id, term):
     errors = study["book_progress"].get(book_id, {}).get("wrong", {}).get(word_key(term), {})
-    wrong_count, pairs = 0, {}
-    for row in errors.values():
-        wrong_count += row["count"]
-        for key, value in row.get("letters", {}).items():
-            pairs[key] = pairs.get(key, 0) + value
+    totals = _sum_counters(_unfold_replicas(errors).values(), True)
+    wrong_count, pairs = totals.get("count", 0), totals.get("letters", {})
     return {"wrong_count": min(MAX_COUNT, wrong_count), "letter_mistakes": {
         key: min(MAX_COUNT, pairs[key]) for key in sorted(pairs)[:MAX_PAIRS]}}
 
@@ -260,10 +339,28 @@ def daily_summary(study, days=7, today=None):
     metrics = dict.fromkeys(METRICS, 0)
     for day, replicas in study["daily_stats"].items():
         if start <= day <= finish:
-            for counters in replicas.values():
+            for counters in _unfold_replicas(replicas).values():
                 for key in METRICS:
                     metrics[key] += counters.get(key, 0)
     return dict(metrics, **score(metrics))
+
+
+def spelling_days(study, days, today=None):
+    today = today or date.today()
+    dates = [today - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
+    return [(day, sum(row.get("keystrokes", 0) for row in
+                      _unfold_replicas(study["daily_stats"].get(day.isoformat(), {})).values())) for day in dates]
+
+
+def top_missed_letters(study, limit=5):
+    counts = Counter()
+    for book in study["book_progress"].values():
+        for replicas in book.get("wrong", {}).values():
+            for row in _unfold_replicas(replicas).values():
+                for pair, hits in row.get("letters", {}).items():
+                    if pair[0].isascii() and pair[0].isalpha():
+                        counts[pair[0].upper()] += hits
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
 
 
 class VocabStudy:
@@ -271,12 +368,21 @@ class VocabStudy:
         self.path = profile / "vocab_progress.json"
         raw = _object(read_json(self.path, {}))
         device = raw.get("device", "")
-        self.device = device if isinstance(device, str) and REPLICA.fullmatch(device) else uuid4().hex[:16]
-        self.mirror = text_field(raw.get("mirror"), 2048)
+        self.device = device if isinstance(device, str) and device != ARCHIVED and REPLICA.fullmatch(device) else uuid4().hex[:16]
+        self.mirror = saved_mirror(raw.get("mirror"))
         self.data = normalize_study(raw)
+        if raw.get("mirror", "") != self.mirror:
+            try:
+                self.commit(self.data)
+            except OSError:
+                pass
 
     def commit(self, data, mirror=None):
-        mirror = self.mirror if mirror is None else mirror
+        if mirror is None:
+            mirror = self.mirror
+        else:
+            directory, single = parse_mirror(mirror)
+            mirror = self.mirror if single else directory
         write_json(self.path, dict(data, device=self.device, mirror=mirror))
         self.data, self.mirror = data, mirror
 
@@ -326,7 +432,7 @@ class VocabStudy:
                 book["learned"] = sorted(set(book.get("learned", ())) | {key})
             if pair:
                 wrong = book.get("wrong", {}).copy()
-                replicas = wrong.get(key, {}).copy()
+                replicas = _unfold_replicas(wrong.get(key, {}))
                 if not replicas and book_id == PERSONAL_BOOK:
                     old = card_mistakes(row)
                     if old:
@@ -336,17 +442,17 @@ class VocabStudy:
                 letters[pair] = min(MAX_COUNT, letters.get(pair, 0) + 1)
                 replicas[self.device] = {"count": min(MAX_COUNT, ours.get("count", 0) + 1),
                                          "letters": {key: letters[key] for key in sorted(letters)[:MAX_PAIRS]}}
-                wrong[key] = replicas
+                wrong[key] = _compact_replicas(replicas, True)
                 book["wrong"] = wrong
             fresh = self._book_change(book_id, book)
         if delta and any(delta.values()):
             daily = self.data["daily_stats"].copy()
             today = date.today().isoformat()
-            replicas = daily.get(today, {}).copy()
+            replicas = _unfold_replicas(daily.get(today, {}))
             ours = replicas.get(self.device, {})
             metrics = {key: min(MAX_COUNT, ours.get(key, 0) + delta.get(key, 0)) for key in METRICS}
             replicas[self.device] = {key: value for key, value in metrics.items() if value}
-            daily[today] = replicas
+            daily[today] = _compact_replicas(replicas, False)
             fresh = dict(fresh, daily_stats={key: daily[key] for key in sorted(daily)[-MAX_DAYS:]})
         if fresh != self.data:
             self.commit(fresh)

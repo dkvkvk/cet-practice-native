@@ -2,10 +2,13 @@
 from datetime import date, datetime
 import time
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QAbstractSpinBox, QDialog, QFormLayout, QGridLayout, QSpinBox, QVBoxLayout, QWidget
 
 from runtime import EXAMS, exam_of, paper_title, section_title
-from ui import SegmentedOptions, box, button, divider, label, progress_bar, scroll_body, set_rows, table, toolbar
+from ui import SegmentedOptions, box, button, divider, label, progress_bar, scroll_body, set_rows, table, theme_colors, toolbar
+from vocab_study import daily_summary, spelling_days, top_missed_letters
 
 
 def duration(seconds):
@@ -209,10 +212,26 @@ class StudyReport(QWidget):
         self.period.currentIndexChanged.connect(lambda _: window.study_action(self.refresh))
         layout.addLayout(toolbar(label("学情析微", "Title"), None, self.period))
         spelling, spelling_body = box("Card", 18, 10)
-        spelling_body.addWidget(label("词汇拼写", "Heading"))
+        self.spelling_period = SegmentedOptions((("近 14 天", 14), ("近 30 天", 30)))
+        self.spelling_period.setAccessibleName("拼写统计时间范围")
+        self.spelling_period.currentIndexChanged.connect(lambda _: self.refresh_spelling())
+        spelling_body.addLayout(toolbar(label("词汇拼写", "Heading"), None, self.spelling_period))
         self.spelling_stats = label("", "Muted")
         self.spelling_stats.setAccessibleName("拼写统计")
         spelling_body.addWidget(self.spelling_stats)
+        grid = QGridLayout()
+        grid.setSpacing(5)
+        self.spelling_tiles = [label("") for _ in range(30)]
+        for index, tile in enumerate(self.spelling_tiles):
+            tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tile.setMinimumHeight(29)
+            tile.setWordWrap(False)
+            grid.addWidget(tile, index // 7, index % 7)
+        spelling_body.addLayout(grid)
+        spelling_body.addWidget(label("累计易错字母", "RowTitle"))
+        self.spelling_mistakes = label("", "Muted")
+        self.spelling_mistakes.setAccessibleName("累计易错字母排行")
+        spelling_body.addWidget(self.spelling_mistakes)
         layout.addWidget(spelling)
         results, chart_body = box("Card", 18, 12)
         chart_body.addWidget(label("各题型正确率", "Heading"))
@@ -239,13 +258,38 @@ class StudyReport(QWidget):
         layout.addWidget(self.results, 1)
         layout.addStretch(0)
 
-    def refresh(self):
-        from vocab_study import daily_summary
-        metrics = daily_summary(self.window.book.study.data, self.period.currentData())
+    def refresh_spelling(self):
+        study = self.window.book.study.data
+        days = self.spelling_period.currentData()
+        metrics = daily_summary(study, days)
         accuracy = f"{metrics['accuracy']}%" if metrics["accuracy"] is not None else "—"
         self.spelling_stats.setText(
             f"拼对 {metrics['words']} 词 · 完成 {metrics['rounds']} 轮 · 按键正确率 {accuracy} · {metrics['wpm']} WPM"
             if metrics["keystrokes"] or metrics["rounds"] else "完成拼写或默写后，这里会汇总练习量与按键正确率。")
+        colors = theme_colors()
+        accent, sheet = QColor(colors["accent"]), QColor(colors["sheet"])
+        fills = [colors["faint"]]
+        for strength in (0.12, 0.22, 0.34):
+            fills.append(QColor.fromRgbF(*(base + strength * (ink - base)
+                                         for base, ink in zip(sheet.getRgbF()[:3], accent.getRgbF()[:3]))).name())
+        activity = spelling_days(study, days)
+        for index, tile in enumerate(self.spelling_tiles):
+            tile.setVisible(index < days)
+            if index < days:
+                day, keys = activity[index]
+                level = 0 if not keys else 1 if keys < 20 else 2 if keys < 60 else 3
+                detail = f"{day.isoformat()} · {keys} 次按键"
+                tile.setText(day.strftime("%m/%d"))
+                tile.setToolTip(detail)
+                tile.setAccessibleName(detail)
+                tile.setStyleSheet(f"background: {fills[level]}; color: {colors['ink']};"
+                                   f"border: 1px solid {colors['border']}; border-radius: 5px;")
+        mistakes = top_missed_letters(study)
+        self.spelling_mistakes.setText("    ".join(f"{index}  {key} × {hits}" for index, (key, hits) in enumerate(mistakes, 1))
+                                       if mistakes else "暂无错按字母。")
+
+    def refresh(self):
+        self.refresh_spelling()
         report = self.window.api.request("stats/study", params={"exam": self.window.exam, "days": self.period.currentData()}) if self.window.api.client else {"rounds": 0, "sections": []}
         self.summary.setText(f"{report['rounds']} 次已交卷练习")
         def total(row):

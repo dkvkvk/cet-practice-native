@@ -28,12 +28,12 @@ from desktop_main import Window, create_application
 from esq import ESQPackage
 from lan import FORMAT, Pairing, Share, current_snapshot, exchange, merge_snapshot
 from markdown_view import render_chat_document, render_markdown_html
-from practice import Practice
+from practice import Practice, QuestionDetail, question_listening_references
 from prompts import build_question_prompt, build_system_prompt, clean_material_excerpt
 from runtime import read_json, write_json
 from tools_dialogs import CloudSyncDialog, LanDialog, UpdateDialog
 from ui import theme_colors
-from updater import API_URL, RELEASES, VERSION, check_update, fetch_installer, release_update
+from updater import API_URL, LATEST_URL, RELEASES, VERSION, check_update, fetch_installer, release_update
 
 
 def wav_data():
@@ -100,10 +100,19 @@ def verify_esq(window, app, temporary, report):
     practice = Practice(window, sid)
     practice.show()
     app.processEvents()
-    assert practice.ask_more.isVisible() and practice.ask_more.isEnabled()
+    assert practice.ask.isVisible() and practice.ask.isEnabled() and practice.ask.text() == "AI 预读选项"
+    assert not practice.ask_more.isVisible()
     practice._populate_ai_menu()
-    menu_labels = [a.text() for a in practice.ask_menu.actions() if not a.isSeparator()]
-    assert len(menu_labels) >= 6 and any("高频词" in t for t in menu_labels) and any("错题" in t for t in menu_labels)
+    assert not practice.ask_menu.actions()
+    with patch.object(window, "show_assistant") as assistant:
+        practice.ask.click()
+        practice.ask_assistant_mode("options")
+        assistant.assert_called_once()
+        prompt = assistant.call_args.args[0]
+        assert assistant.call_args.kwargs["task"] == "listening_preview"
+        assert "Before class." in prompt and "After class." in prompt
+        assert "They practice after class." not in prompt and "【参考答案】" not in prompt
+        assert "【原文材料】" not in prompt and "【本篇听力原文】" not in prompt
     assert practice.image_key() and window.content.esq_asset(practice.image_key()).is_file()
     assert "They practice after class." not in practice.material.toPlainText()
     practice.audio.output.setMuted(True)
@@ -113,10 +122,51 @@ def verify_esq(window, app, temporary, report):
     practice.submit_now()
     assert practice.session["result"]["correct"] == 1
     assert "They practice after class." in practice.material.toPlainText()
+    assert practice.ask.text() == "AI 听力复盘" and practice.ask_more.isVisible()
+    practice._populate_ai_menu()
+    menu_labels = [a.text() for a in practice.ask_menu.actions() if not a.isSeparator()]
+    assert any("高频词" in title for title in menu_labels) and any("错题" in title for title in menu_labels)
+    assert all("解题思路" not in title for title in menu_labels)
+    practice.translation.setChecked(False)
+    assert "They practice after class." not in practice.material.toPlainText()
+    with patch.object(window, "show_assistant") as assistant:
+        practice.ask.click()
+        prompt = assistant.call_args.args[0]
+        assert assistant.call_args.kwargs["task"] == "listening_review"
+        assert "【本篇听力原文】\nThey practice after class." in prompt
+        assert "【本题解析】\nThe text says they practice after class." in prompt and "【参考答案】\nB" in prompt
+        item = window.api.request(f"questions/{practice.current['uid']}", params={"session": sid})
+        detail = QuestionDetail(practice, window.api, item, assistant=assistant)
+        assert detail.help_button.text() == "AI 听力复盘"
+        detail.help_button.click()
+        assert "【本篇听力原文】\nThey practice after class." in assistant.call_args.args[0]
+        detail.close()
+    with patch.object(practice, "listening_references", return_value=("", "")):
+        practice.render_question()
+        assert practice.ask.text() == "AI 解读选项" and not practice.ask_more.isVisible()
+    practice.render_question()
+    practice.translation.setChecked(True)
     assert practice.grab().save(str(report / "esq-practice.png"))
     practice.close()
     QTest.qWait(300)
     return sid
+
+
+def verify_listening_prompt_scope():
+    question = {"group_key": "g7", "q_no": 25, "analysis_text": "The explanation for question 25."}
+    materials = {"main": {"content": {"groups": [
+        {"key": "g1", "from": 1, "to": 2, "lines": [{"en": "A different recording. " * 700}]},
+        {"key": "g7", "from": 22, "to": 25, "lines": [{"speaker": "W", "en": "This is the final recording."}]},
+    ]}}}
+    transcript, analysis = question_listening_references(question, materials)
+    assert "This is the final recording." in transcript and "different recording" not in transcript
+    assert question_listening_references({**question, "q_no": 26}, materials) == ("", analysis)
+    assert question_listening_references(question, {"g1": {"content": {"transcript": "Other recording."}}}) == ("", analysis)
+    preview = build_question_prompt(mode="listening_review", options=[("B", "One option")], material=transcript,
+                                    reference_analysis=analysis, reference_answer="B", reviewing=False)
+    assert "One option" in preview and transcript not in preview and analysis not in preview and "【参考答案】" not in preview
+    review = build_question_prompt(mode="listening_review", reference_analysis=analysis, reviewing=True)
+    assert "【本题解析】" in review and "【本篇听力原文】" not in review
 
 
 class ModelServer(BaseHTTPRequestHandler):
@@ -510,6 +560,62 @@ def verify_updater(window, app, report):
             raise AssertionError("Updater accepted an invalid checksum")
     dialog.close()
 
+    verify_update_fallback(release_update(metadata), payload)
+
+
+def verify_update_fallback(expected, payload):
+    manifest_url = f"{RELEASES}/download/v{expected.version}/SHA256SUMS.txt"
+    checksum = f"{expected.digest}  {expected.filename}\r\n".encode("ascii")
+    latest = f"{RELEASES}/tag/v{expected.version}"
+    cdn = "https://release-assets.githubusercontent.com/demo"
+    calls = []
+
+    def transport(status=403, tag=latest, manifest=checksum, length=str(len(payload))):
+        def respond(request):
+            url = str(request.url)
+            calls.append((request.method, url))
+            if url == API_URL:
+                if status is None:
+                    raise httpx.ConnectError("API unavailable", request=request)
+                return httpx.Response(status)
+            if url == LATEST_URL:
+                return httpx.Response(302, headers={"Location": tag})
+            if url == manifest_url:
+                return httpx.Response(200, content=manifest)
+            if url == expected.url:
+                return httpx.Response(302, headers={"Location": cdn})
+            if url == cdn and request.method == "HEAD":
+                return httpx.Response(200, headers={"Content-Length": length})
+            if url == cdn:
+                return httpx.Response(200, content=payload)
+            raise AssertionError(f"Unexpected update URL: {url}")
+        return httpx.MockTransport(respond)
+
+    for status in (403, 429, None):
+        calls.clear()
+        assert check_update(threading.Event(), transport(status)) == expected
+        assert calls == [("GET", API_URL), ("GET", LATEST_URL), ("GET", manifest_url),
+                         ("HEAD", expected.url), ("HEAD", cdn)]
+
+    calls.clear()
+    assert check_update(threading.Event(), transport(), current=expected.version) is None
+    assert calls == [("GET", API_URL), ("GET", LATEST_URL)]
+
+    for mocked, message in ((transport(tag="https://example.com/releases/tag/v999.0.0"), "正式版"),
+                            (transport(manifest=b"missing checksum"), "SHA-256"),
+                            (transport(length="0"), "大小")):
+        try:
+            check_update(threading.Event(), mocked)
+        except RuntimeError as error:
+            assert message in str(error)
+        else:
+            raise AssertionError("Updater accepted invalid fallback metadata")
+
+    with tempfile.TemporaryDirectory() as folder:
+        update = check_update(threading.Event(), transport())
+        path = fetch_installer(update, Path(folder), lambda _: None, threading.Event(), transport())
+        assert path.read_bytes() == payload
+
 
 def verify_cloud_sync(window, report):
     class GitHubMockHandler(BaseHTTPRequestHandler):
@@ -617,6 +723,7 @@ def main():
         window = Window(temporary / "profile")
         window.show()
         app.processEvents()
+        verify_listening_prompt_scope()
         sid = verify_esq(window, app, temporary, report)
         verify_assistant(window, app, report)
         verify_lan(window, sid, report)

@@ -8,17 +8,18 @@ import re
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, QTimer, Qt
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
-                               QMessageBox, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDialog, QFileDialog,
+                               QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox,
+                               QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from prompts import build_word_prompt
 from runtime import ASSETS, read_json, write_json
 from ui import ChoiceBox, box, button, choose, divider, label, menu_button, progress_bar, reader, set_rows, table, toolbar
 from vocab_audio import Pronunciation
-from vocab_dicts import (CHAPTER_SIZE, MAX_DICT_BYTES, DictionaryCache, chapter_count, chapter_words, dictionary_words,
-                         normalize_word, read_dictionary_bytes, word_key)
+from vocab_dicts import (CHAPTER_SIZE, MAX_DICT_BYTES, WORD_FIELDS, DictionaryCache, catalog, chapter_count,
+                         chapter_words, delimited_words, dictionary_words, normalize_word, read_dictionary_bytes, word_key)
 from vocab_practice import CORRECT_DELAY, MASKS, SRS_INTERVALS, SRS_RESET_ERRORS, WRONG_DELAY, SpellingRound
 from vocab_study import PERSONAL_BOOK, VocabStudy, card_mistakes, merge_card_mistakes, project_word
 from vocab_widgets import SpellingPanel, VocabularyDirectory, open_settings, phonetics
@@ -66,13 +67,17 @@ class WordBook:
     def __init__(self, profile):
         self.path = profile / "vocabulary.json"
         self.study = VocabStudy(profile)
+        starter = delimited_words((ASSETS / "words.tsv").read_text(encoding="utf-8-sig"))
         raw = read_json(self.path, None)
-        if raw is None:
-            raw = [{"term": term, "meaning": meaning}
-                   for term, meaning in (line.split("\t", 1) for line in
-                   (ASSETS / "words.tsv").read_text(encoding="utf-8-sig").splitlines() if "\t" in line)]
         self.items = {}
-        self.merge(raw, save=False)
+        self.merge(starter if raw is None else raw, save=False)
+        if raw is not None:
+            for row in starter:
+                card = self.items.get(row["term"].casefold())
+                if card is not None:
+                    for field in ("usphone", "ukphone"):
+                        if not card.get(field) and row.get(field):
+                            card[field] = row[field]
 
     def merge(self, rows, save=True, synchronize=False):
         fresh = dict(self.items)
@@ -127,15 +132,15 @@ class WordBook:
         self.items = fresh
 
     def edit(self, term, meaning, previous=None):
-        term = term.strip()
-        if not 0 < len(term) <= 160 or not re.search(r"[A-Za-z]", term):
+        row = normalize_word({"term": term, "meaning": meaning})
+        if row is None:
             raise ValueError("请输入英文单词或短语。")
-        key = term.casefold()
+        key = row["term"].casefold()
         fresh = dict(self.items)
         if previous and previous != key and key in fresh:
             raise ValueError("单词本已存在这个词，请先选择它再修改。")
         old = fresh.pop(previous, None) if previous else fresh.get(key)
-        fresh[key] = dict(old or {"stage": 0, "due": 0}, term=term, meaning=meaning.strip()[:3000], updated_at=time.time())
+        fresh[key] = dict(old or {"stage": 0, "due": 0}, **row, updated_at=time.time())
         self._commit(fresh)
         return key
 
@@ -177,6 +182,7 @@ class VocabularyPage(QWidget):
         self.full_round = []
         self.peeking = False
         self.feedback = ""
+        self.active_window = None
         self.audio = Pronunciation(book.path.parent, self)
         self.audio.status.connect(self.audio_message)
         self.round_timer = QTimer(self, singleShot=True)
@@ -225,6 +231,7 @@ class VocabularyPage(QWidget):
         self.chapter_number = QSpinBox(minimum=1, keyboardTracking=False, accessibleName="章节号")
         self.chapter_number.setPrefix("第 ")
         self.chapter_number.setSuffix(" 章")
+        self.chapter_number.setMinimumWidth(100)
         self.prev_chapter = button("上一章", self.chapter_number.stepDown)
         self.next_chapter = button("下一章", self.chapter_number.stepUp)
         self.chapter_errors = button("练本章错词", self.practice_chapter_errors)
@@ -234,6 +241,9 @@ class VocabularyPage(QWidget):
                                        button("整章收入生词本", self.collect_chapter),
                                        button("返回生词本", self.personal_book)))
         review_body.addWidget(self.chapter_bar)
+        self.restore_notice = label("", "Muted")
+        self.restore_notice.hide()
+        review_body.addWidget(self.restore_notice)
         self.progress = label("", "Muted")
         self.progress.setWordWrap(False)
         self.review_progress = progress_bar()
@@ -311,7 +321,7 @@ class VocabularyPage(QWidget):
         self.search.setAccessibleName("搜索单词本")
         self.search.textChanged.connect(lambda _: self.refresh())
         library_body.addWidget(self.search)
-        self.list = table(["单词或短语", "中文释义", "下次复习"])
+        self.list = table(["单词或短语", "中文释义", "错次", "下次复习"])
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.list.cellDoubleClicked.connect(self.load_for_edit)
         library_body.addWidget(self.list, 1)
@@ -326,12 +336,20 @@ class VocabularyPage(QWidget):
         self.mask.currentIndexChanged.connect(self.change_mask)
         self.accent.currentIndexChanged.connect(self.change_accent)
         self.chapter_number.valueChanged.connect(self.select_chapter)
-        for keys, callback in (("Ctrl+J", self.speak), ("Ctrl+V", self.toggle_dictation)):
-            shortcut = QShortcut(QKeySequence(keys), review)
-            shortcut.setAutoRepeat(False)
-            shortcut.activated.connect(callback)
-        self.reload_study()
-        self.start()
+        speak_shortcut = QShortcut(QKeySequence("Ctrl+J"), review)
+        speak_shortcut.setAutoRepeat(False)
+        speak_shortcut.activated.connect(self.speak)
+        self.dictation_shortcut = QShortcut(QKeySequence("Ctrl+V"), review)
+        self.dictation_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.dictation_shortcut.setAutoRepeat(False)
+        self.dictation_shortcut.activated.connect(self.toggle_dictation)
+        QApplication.instance().focusChanged.connect(self.update_dictation_shortcut)
+        if not self.reload_study():
+            self.start()
+
+    def update_dictation_shortcut(self, _, focus):
+        editable = (QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit, QTextEdit)
+        self.dictation_shortcut.setEnabled(focus is self.workout.input or not isinstance(focus, editable))
 
     def switch_view(self, index):
         reviewing = index == 0
@@ -340,8 +358,8 @@ class VocabularyPage(QWidget):
         self.book_toggle.setText("单词本管理" if reviewing else "返回词卡")
         if not reviewing:
             self.pause_typing()
-        elif self.round:
-            self.round.resume()
+        else:
+            self.resume_typing()
         self.refresh()
 
     def refresh(self):
@@ -349,14 +367,21 @@ class VocabularyPage(QWidget):
         self.rows = sorted((key for key, word in self.book.items.items() if not text
                             or text in key or text in word["meaning"].casefold()))
         set_rows(self.list, [(self.book.items[key]["term"], self.book.items[key]["meaning"] or "待补释义",
+                              project_word(self.study.data, self.book.items[key]).get("wrong_count", 0),
                               datetime.fromtimestamp(self.book.items[key]["due"]).strftime("%m/%d %H:%M")
                               if self.book.items[key]["due"] > time.time() else "可以复习")
                              for key in self.rows])
+
+    def refresh_wordbook(self):
+        self.refresh()
+        if not self.chapter_source:
+            self.start()
 
     def start(self, limit=None, *, practice_rows=None):
         self.finish_pending()
         if limit is not None:
             self.chapter_source, self.dictionary = None, []
+            self.restore_notice.hide()
             self.set_mode("flash")
             self.mode.setCurrentIndex(self.mode.findData("due"))
             self.tabs.setCurrentIndex(0)
@@ -411,11 +436,13 @@ class VocabularyPage(QWidget):
         self.progress.setText(f"本轮 {self.finished} / {self.total} · 共 {source_size} 词")
         self.review_progress.setRange(0, max(1, self.total))
         self.review_progress.setValue(self.finished)
-        self.word.setText(card["term"] if card else "本轮结束" if self.total else "当前没有待复习词卡")
+        self.word.setText(card["term"] if card else "本章闪卡已完成" if self.chapter_source
+                          else "本轮结束" if self.total else "当前没有待复习词卡")
         self.phones.setText(phonetics(card) if card else "")
         self.phones.setVisible(bool(card))
         self.flash_status.hide()
-        self.meaning.setPlainText("先回忆中文意思，再揭晓词卡。" if card else "可切换复习范围，也可以导入自己的单词表。")
+        self.meaning.setPlainText("先回忆中文意思，再揭晓词卡。" if card else "" if self.chapter_source
+                                  else "可切换复习范围，也可以导入自己的单词表。")
         for control in (self.reveal, self.listen, self.skip):
             control.setEnabled(self.current is not None)
         self.known.setEnabled(False)
@@ -492,7 +519,7 @@ class VocabularyPage(QWidget):
 
     def maybe_speak(self):
         self.audio.stop()
-        if self.isVisible() and self.study.setting("auto_read"):
+        if self.isVisible() and self.isActiveWindow() and self.tabs.currentIndex() == 0 and self.study.setting("auto_read"):
             self.speak()
 
     def audio_message(self, message):
@@ -502,19 +529,46 @@ class VocabularyPage(QWidget):
         elif self.round and self.round.current:
             self.workout.status.setText(message)
 
-    def reload_study(self):
+    def reload_study(self, *, vocabulary_changed=False):
         for choice, key in ((self.mask, "mask"), (self.accent, "accent")):
             with QSignalBlocker(choice):
                 choice.setCurrentIndex(choice.findData(self.study.setting(key)))
-        if self.chapter_source:
-            chapter = min(chapter_count(self.dictionary), self.study.book(self.active_book()).get("chapter", 1))
-            if self.chapter != chapter:
-                self.chapter = chapter
-                self.start()
-                return
+        restored = self.restore_active_book()
+        if vocabulary_changed:
+            if restored:
+                self.refresh()
+            else:
+                self.refresh_wordbook()
+        if restored:
+            return True
         self.refresh_chapter()
         if self.round and self.round.current:
+            self.round.ignore_case = self.study.setting("ignore_case")
             self.render_typing()
+        return False
+
+    def restore_active_book(self):
+        saved = self.study.setting("active_book")
+        source, words = self.chapter_source, self.dictionary
+        if not source or source["id"] != saved:
+            source, words = None, []
+            if saved:
+                try:
+                    words = self.cache.load(saved)
+                except (OSError, ValueError):
+                    pass
+                else:
+                    info = self.study.book(saved).get("local") or next((book for book in catalog() if book["id"] == saved), {})
+                    source = {**info, "id": saved, "name": info.get("name", "本地词书" if saved.startswith("local-") else saved)}
+        self.restore_notice.setText("上次使用的词书在本机尚未缓存，已打开生词本。")
+        self.restore_notice.setVisible(bool(saved and not source))
+        chapter = min(chapter_count(words), self.study.book(saved).get("chapter", 1)) if source else 1
+        if source is not self.chapter_source or (source and chapter != self.chapter):
+            self.finish_pending()
+            self.chapter_source, self.dictionary, self.chapter = source, words, chapter
+            self.start()
+            return True
+        return False
 
     def open_directory(self):
         dialog = VocabularyDirectory(self.study, self.cache, self)
@@ -532,6 +586,7 @@ class VocabularyPage(QWidget):
         self.chapter_source, self.dictionary = info, words
         self.chapter = min(chapter_count(words), self.study.book(info["id"]).get("chapter", 1))
         self.attempt(lambda: self.study.set_setting("active_book", info["id"]))
+        self.restore_notice.hide()
         self.tabs.setCurrentIndex(0)
         self.start()
 
@@ -539,6 +594,7 @@ class VocabularyPage(QWidget):
         self.finish_pending()
         self.chapter_source, self.dictionary = None, []
         self.attempt(lambda: self.study.set_setting("active_book", ""))
+        self.restore_notice.hide()
         self.start()
 
     def refresh_chapter(self):
@@ -612,6 +668,19 @@ class VocabularyPage(QWidget):
         self.set_mode("dictation")
         self.start(practice_rows=personal_rows or None)
 
+    def continue_round(self):
+        if self.chapter_source:
+            if self.chapter < chapter_count(self.dictionary):
+                self.select_chapter(self.chapter + 1)
+            return
+        available = self.available_words() or list(self.book.items)
+        previous = [row["term"].casefold() for row in self.full_round]
+        offset = available.index(previous[-1]) + 1 if previous and previous[-1] in available else 0
+        remaining = available[offset:] + available[:offset]
+        used = set(previous)
+        remaining.sort(key=used.__contains__)
+        self.start(practice_rows=[self.book.items[key] for key in remaining[:CHAPTER_SIZE]])
+
     def change_mask(self, _):
         self.attempt(lambda: self.study.set_setting("mask", self.mask.currentData()))
         self.reload_study()
@@ -623,8 +692,6 @@ class VocabularyPage(QWidget):
     def edit_settings(self):
         if self.attempt(lambda: open_settings(self, self.study)):
             self.reload_study()
-            if self.round:
-                self.round.ignore_case = self.study.setting("ignore_case")
             self.audio.stop()
 
     def begin_typing(self, rows, wrong_only=False):
@@ -656,13 +723,14 @@ class VocabularyPage(QWidget):
         self.round = None
         self.set_peek(False)
 
-    def new_typing_word(self):
+    def new_typing_word(self, interactive=True):
         self.feedback = ""
         self.peeking = False
         self.context_index = 0
-        self.render_typing(focus=True)
+        self.render_typing(focus=interactive)
         self.refresh_context()
-        self.maybe_speak()
+        if interactive:
+            self.maybe_speak()
 
     def render_typing(self, focus=False):
         exercise = self.round
@@ -673,12 +741,13 @@ class VocabularyPage(QWidget):
         self.review_progress.setRange(0, max(1, size))
         self.review_progress.setValue(exercise.index)
         if not current:
+            panel.input.sync_text("")
             mistakes = []
             for row, count, pairs in exercise.wrong_details:
                 keys = "，".join(f"{pair[0].replace(' ', '空格')} → {pair[2].replace(' ', '空格')} ×{hits}"
                                 for pair, hits in pairs.items())
                 mistakes.append(f"{row['term']} · {count} 次 · {keys}")
-            panel.render_report(exercise, bool(self.chapter_source), mistakes)
+            panel.render_report(exercise, bool(self.chapter_source), mistakes, self.chapter < chapter_count(self.dictionary))
             if not size:
                 panel.metrics.setText("当前范围没有可拼写的单词，请切换复习范围或打开词库。")
             return
@@ -687,15 +756,21 @@ class VocabularyPage(QWidget):
         panel.meaning.setPlainText(current["meaning"] or "暂无释义，可朗读单词。")
         panel.phones.setText(phonetics(current))
         mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""
-        panel.phones.setVisible(mask != "hideAll" or self.peeking)
+        panel.phones.setVisible(self.phones_visible())
         panel.render_slots(exercise, mask)
+        panel.input.sync_text(exercise.typed)
         panel.peek.setVisible(self.peek_available())
         panel.peek_word.setText(current["term"])
         panel.peek_word.setVisible(self.peeking and self.peek_available())
         panel.collect.setVisible(bool(self.chapter_source))
         panel.status.setText(self.feedback)
-        if focus and self.isVisible():
+        if focus and self.isVisible() and self.tabs.currentIndex() == 0:
             panel.input.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def recolor(self):
+        if self.round and self.round.current:
+            mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""
+            self.workout.render_slots(self.round, mask)
 
     def peek_available(self):
         return (self.practice_mode == "dictation" and bool(self.round and self.round.current)
@@ -705,18 +780,21 @@ class VocabularyPage(QWidget):
         self.peeking = enabled and self.peek_available()
         if hasattr(self, "workout"):
             self.workout.peek_word.setVisible(self.peeking)
-            self.workout.phones.setVisible(self.practice_mode != "dictation"
-                                           or self.study.setting("mask") != "hideAll" or self.peeking)
+            self.workout.phones.setVisible(self.phones_visible())
+
+    def phones_visible(self):
+        return (self.practice_mode != "dictation" or self.study.setting("mask") != "hideAll"
+                or self.peeking or self.study.setting("dictation_show_phonetics"))
 
     def show_ime_hint(self):
         if self.round and self.round.phase == "typing":
             self.feedback = "请切换至英文输入法"
             self.workout.status.setText(self.feedback)
 
-    def type_letter(self, letter):
+    def type_letter(self, text):
         if not self.round:
             return
-        outcome, pair = self.round.input(letter)
+        outcome, pair = self.round.input(text)
         if outcome == "ime":
             self.show_ime_hint()
         elif outcome == "typing":
@@ -734,6 +812,7 @@ class VocabularyPage(QWidget):
 
     def backspace(self):
         if self.round:
+            self.resume_typing()
             self.round.backspace()
             self.render_typing()
 
@@ -745,14 +824,14 @@ class VocabularyPage(QWidget):
         elif self.round.phase == "correct":
             self.advance_typing()
 
-    def advance_typing(self, skip=False):
+    def advance_typing(self, skip=False, *, interactive=True):
         if not self.round or not self.round.current:
             return
         self.round_timer.stop()
         self.round.advance(skip)
         self.record_typing()
         self.refresh_chapter()
-        self.new_typing_word()
+        self.new_typing_word(interactive)
 
     def retry_wrong(self):
         if self.round and self.round.wrong_words:
@@ -760,24 +839,44 @@ class VocabularyPage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        window = self.window()
+        if window is not self.active_window:
+            if self.active_window is not None:
+                self.active_window.removeEventFilter(self)
+            self.active_window = window
+            window.installEventFilter(self)
+        restored = self.restore_active_book()
         if self.tabs.currentIndex() == 0:
-            if self.round:
-                self.round.resume()
-            self.maybe_speak()
+            if self.isActiveWindow():
+                self.resume_typing()
+            if not restored:
+                self.maybe_speak()
 
     def hideEvent(self, event):
         self.pause_typing()
         super().hideEvent(event)
 
+    def eventFilter(self, watched, event):
+        if watched is self.active_window and self.isVisible() and self.tabs.currentIndex() == 0:
+            if event.type() == QEvent.Type.WindowDeactivate:
+                self.pause_typing()
+            elif event.type() == QEvent.Type.WindowActivate:
+                self.resume_typing()
+        return super().eventFilter(watched, event)
+
+    def resume_typing(self):
+        if self.round:
+            self.round.resume()
+
     def pause_typing(self):
         self.round_timer.stop()
         if self.round:
+            self.round.pause()
             if self.round.phase == "wrong":
                 self.round.retry()
                 self.render_typing()
             elif self.round.phase == "correct":
-                self.advance_typing()
-            self.round.pause()
+                self.advance_typing(interactive=False)
             self.record_typing()
         self.audio.stop()
         self.set_peek(False)
@@ -797,11 +896,13 @@ class VocabularyPage(QWidget):
 
     def add_word(self):
         if self.attempt(lambda: self.book.edit(self.edit_term.text(), self.edit_meaning.text(), self.editing)):
-            self.refresh()
+            self.refresh_wordbook()
             self.clear_edit()
 
     def add_selected_text(self, text):
-        return self.book.merge([{"term": text}])
+        added = self.book.merge([{"term": text}])
+        self.refresh_wordbook()
+        return added
 
     def delete_word(self):
         index = self.list.currentRow()
@@ -809,9 +910,7 @@ class VocabularyPage(QWidget):
             key = self.rows[index]
             if choose(self, f"删除词卡「{self.book.items[key]['term']}」？", "我的单词本"):
                 if self.attempt(lambda: self.book.remove(key)):
-                    if not self.chapter_source and self.current == key:
-                        self.advance()
-                    self.refresh()
+                    self.refresh_wordbook()
                     self.clear_edit()
 
     def import_words(self):
@@ -828,12 +927,14 @@ class VocabularyPage(QWidget):
                 if isinstance(rows, dict):
                     rows = rows["vocabulary"]
             else:
-                text = path.read_text(encoding="utf-8-sig")
+                with path.open("rb") as file:
+                    data = file.read(MAX_DICT_BYTES + 1)
+                if len(data) > MAX_DICT_BYTES:
+                    raise ValueError("词表文件超过 12 MiB。")
                 delimiter = "," if path.suffix.lower() == ".csv" else "\t"
-                rows = [{"term": r[0], "meaning": r[1] if len(r) > 1 else ""}
-                        for r in csv.reader(text.splitlines(), delimiter=delimiter) if r]
+                rows = delimited_words(data.decode("utf-8-sig"), delimiter)
             count = self.book.merge(rows)
-            self.refresh()
+            self.refresh_wordbook()
             QMessageBox.information(self, "导入词表", f"新增 {count} 个词，已有词卡的复习进度保留。")
 
         self.attempt(load)
@@ -845,7 +946,7 @@ class VocabularyPage(QWidget):
 
         def export():
             with open(filename, "w", encoding="utf-8-sig", newline="") as file:
-                csv.writer(file, delimiter="\t").writerows((row["term"], row["meaning"]) for row in self.book.items.values())
+                csv.writer(file, delimiter="\t").writerows([row.get(key, "") for key in WORD_FIELDS] for row in self.book.items.values())
 
         self.attempt(export)
 

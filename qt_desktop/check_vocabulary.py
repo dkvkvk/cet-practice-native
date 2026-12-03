@@ -12,7 +12,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlparse
 
 import httpx
-from PySide6.QtCore import QCoreApplication, QLocale, QObject, Signal, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QLocale, QObject, Signal, Qt
 from PySide6.QtGui import QInputMethodEvent
 from PySide6.QtNetwork import QNetworkReply
 from PySide6.QtTest import QTest
@@ -21,11 +21,16 @@ from PySide6.QtWidgets import QApplication
 from cloud_sync import apply_remote_payload, build_sync_payload, pull_remote, push_remote
 from lan import FORMAT, current_snapshot, merge_snapshot, pack, unpack
 from runtime import write_json
+from study_plans import StudyReport
+from tools_dialogs import CloudSyncDialog
 from vocab_audio import AudioCache, Pronunciation
-from vocab_dicts import DictionaryCache, catalog, chapter_count, chapter_words, dictionary_words, local_book_id, source_urls
+from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words,
+                         local_book_id, parse_mirror, source_urls)
 from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, masked_letters, pronunciation_url,
                             score, speech_term, spelling_answer)
-from vocab_study import PERSONAL_BOOK, VocabStudy, daily_summary, merge_study, normalize_study, word_mistakes
+from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, daily_summary, merge_study, normalize_study,
+                         spelling_days, top_missed_letters, word_mistakes)
+from vocab_widgets import VocabularyDirectory
 from vocabulary import VocabularyPage, WordBook
 
 
@@ -90,6 +95,42 @@ class VocabChecks(TestCase):
         self.assertEqual(service.open(book), expected)
         self.assertEqual(source_urls(book, "https://dict.example/one.json?v=2"), ("https://dict.example/one.json?v=2",))
 
+    def test_single_file_mirror_is_consumed_for_one_book_and_never_saved_globally(self):
+        base, single = "https://dict.example/books", "https://dict.example/once.JSON?v=2"
+        first, second = catalog()[:2]
+        self.assertEqual(parse_mirror("https://dict.example/once%2Ejson"), ("", "https://dict.example/once%2Ejson"))
+        write_json(self.profile / "vocab_progress.json", {"mirror": single})
+        study = VocabStudy(self.profile)
+        self.assertEqual(study.mirror, "")
+        self.assertEqual(json.loads(study.path.read_text(encoding="utf-8"))["mirror"], "")
+        study.commit(study.data, mirror=base)
+        study.commit(study.data, mirror=single)
+        self.assertEqual(study.mirror, base)
+        self.assertEqual(VocabStudy(self.profile).device, study.device)
+        http = Mock(side_effect=[BytesIO(b'[{"name":"one book"}]'), BytesIO(b'[{"name":"other book"}]')])
+        cache = DictionaryCache(self.profile, opener=http)
+        write_json(cache.path(first["id"]), [{"term": "old cache"}])
+        dialog = VocabularyDirectory(study, cache)
+        self.addCleanup(dialog.close)
+        results = []
+        with patch.object(dialog, "run_job", side_effect=lambda job: results.append(job())):
+            dialog.mirror.setText(single)
+            dialog.save_mirror.click()
+            self.assertEqual(study.mirror, base)
+            self.assertIn("只用于下一次", dialog.status.text())
+            dialog.list.selectRow(0)
+            dialog.load_book()
+            self.assertEqual(dialog.mirror.text(), base)
+            dialog.list.selectRow(1)
+            dialog.load_book()
+        self.assertEqual([(info["id"], words[0]["term"]) for info, words in results],
+                         [(first["id"], "one book"), (second["id"], "other book")])
+        self.assertEqual([call.args[0].full_url for call in http.call_args_list],
+                         [single, base + "/" + second["id"] + ".json"])
+        self.assertEqual(cache.load(first["id"])[0]["term"], "one book")
+        self.assertEqual(cache.load(second["id"])[0]["term"], "other book")
+        self.assertEqual(VocabStudy(self.profile).mirror, base)
+
     def test_wordbook_normalization_and_srs_keep_legacy_schedule(self):
         write_json(self.profile / "vocabulary.json", [{"term": "Echo", "meaning": "", "stage": 3, "due": 20}])
         book = WordBook(self.profile)
@@ -146,6 +187,21 @@ class VocabChecks(TestCase):
         self.assertEqual(exercise.take_delta(), exercise.metrics())
         self.assertFalse(any(exercise.take_delta().values()))
 
+    def test_bulk_ascii_stops_at_the_first_terminal_result(self):
+        exercise = SpellingRound([{"term": "echo"}, {"term": "next"}])
+        self.assertEqual(exercise.input("e中文"), ("ime", ""))
+        self.assertEqual(exercise.input("\n"), ("ignored", ""))
+        self.assertEqual(exercise.totals["keystrokes"], 0)
+        self.assertEqual(exercise.input("extail"), ("wrong", "c>x"))
+        self.assertEqual(exercise.typed, "e")
+        self.assertEqual(exercise.totals["keystrokes"], 2)
+        exercise.retry()
+        self.assertEqual(exercise.input("echo next"), ("correct", ""))
+        self.assertEqual(exercise.totals["keystrokes"], 6)
+        exercise.advance()
+        self.assertEqual(exercise.typed, "")
+        self.assertEqual(exercise.current["term"], "next")
+
     def test_desktop_typing_focus_ime_shortcuts_and_chapter_repractice(self):
         write_json(self.profile / "vocabulary.json", [{"term": "echo", "meaning": "回声", "stage": 2}])
         book = WordBook(self.profile)
@@ -173,13 +229,17 @@ class VocabChecks(TestCase):
         QTest.keyClicks(field, "ex")
         self.assertEqual(book.items["echo"]["stage"], 0)
         QTest.qWait(WRONG_DELAY + 70)
-        QTest.keyClicks(field, "echo")
+        compose = QInputMethodEvent()
+        compose.setCommitString("echo")
+        QCoreApplication.sendEvent(field, compose)
         QTest.qWait(CORRECT_DELAY + 70)
         self.assertTrue(page.workout.results.isVisible())
         self.assertEqual(book.items["echo"]["wrong_count"], 2)
         self.assertEqual(book.items["echo"]["letter_mistakes"], {"c>x": 2})
         self.assertIn("echo", page.workout.wrong.toPlainText())
         self.assertIn("WPM", page.workout.metrics.text())
+        self.assertTrue(page.workout.continue_round.isVisible())
+        self.assertEqual(page.workout.continue_round.text(), "继续下一轮")
         with patch.object(page.audio, "speak") as spoken:
             page.workout.retry.click()
             QTest.keyClick(field, Qt.Key.Key_J, Qt.KeyboardModifier.ControlModifier)
@@ -190,14 +250,152 @@ class VocabChecks(TestCase):
         self.assertTrue(page.workout.peek_word.isVisible())
         QTest.keyRelease(field, Qt.Key.Key_Tab)
         self.assertFalse(page.workout.peek_word.isVisible())
+        self.assertFalse(page.workout.phones.isVisible())
+        book.study.set_setting("dictation_show_phonetics", True)
+        page.reload_study()
+        self.assertTrue(page.workout.phones.isVisible())
+        self.assertTrue(normalize_study(book.study.data, strict=True)["settings"]["dictation_show_phonetics"]["value"])
         rows = dictionary_words([{"name": "word" + str(i), "ukphone": "uk", "usphone": "us"} for i in range(21)], "CET4_T")
         page.activate_book(catalog()[0], rows)
         self.assertEqual(len(page.round.cards), 20)
         page.collect_chapter()
         self.assertEqual(len(book.items), 21)
-        page.next_chapter.click()
+        page.chapter_number.setFocus()
+        APP.processEvents()
+        self.assertFalse(page.dictation_shortcut.isEnabled())
+        QTest.keyClick(page.chapter_number, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(page.practice_mode, "dictation")
+        for _ in range(20):
+            page.advance_typing(skip=True)
+        self.assertTrue(page.workout.continue_round.isVisible())
+        self.assertEqual(page.workout.continue_round.text(), "练习下一章")
+        page.workout.continue_round.click()
         self.assertEqual(len(page.round.cards), 1)
         self.assertEqual(VocabStudy(self.profile).book("CET4_T")["chapter"], 2)
+        page.advance_typing(skip=True)
+        self.assertFalse(page.workout.continue_round.isVisible())
+        page.switch_mode("flash")
+        page.advance()
+        self.assertEqual(page.word.text(), "本章闪卡已完成")
+
+    def test_window_deactivation_excludes_idle_time_from_review_and_daily_sync(self):
+        write_json(self.profile / "vocabulary.json", [{"term": "echo"}])
+        page = VocabularyPage(WordBook(self.profile))
+        self.addCleanup(page.close)
+        page.show()
+        APP.processEvents()
+        page.switch_mode("spelling")
+        clock = [0.0]
+        page.round.clock = lambda: clock[0]
+        page.type_letter("e")
+        clock[0] = 0.2
+        QCoreApplication.sendEvent(page.window(), QEvent(QEvent.Type.WindowDeactivate))
+        self.assertEqual(page.round.metrics()["elapsed_ms"], 200)
+        clock[0] = 600.2
+        QCoreApplication.sendEvent(page.window(), QEvent(QEvent.Type.WindowActivate))
+        clock[0] = 600.7
+        page.type_letter("cho")
+        clock[0] = 600.8
+        QCoreApplication.sendEvent(page.window(), QEvent(QEvent.Type.WindowDeactivate))
+        clock[0] = 1200.8
+        self.assertEqual(page.round.metrics()["elapsed_ms"], 800)
+        QCoreApplication.sendEvent(page.window(), QEvent(QEvent.Type.WindowActivate))
+        self.assertEqual(page.round.metrics()["elapsed_ms"], 800)
+        page.record_typing()
+        self.assertEqual(daily_summary(page.study.data, 1)["elapsed_ms"], 800)
+        self.assertEqual(daily_summary(page.study.data, 1)["wpm"], 60)
+
+    def test_active_cached_book_and_last_chapter_restore_on_reopen(self):
+        book = WordBook(self.profile)
+        info = catalog()[0]
+        book.study.set_chapter(info["id"], 2)
+        book.study.set_setting("active_book", info["id"])
+        page = VocabularyPage(WordBook(self.profile))
+        self.addCleanup(page.close)
+        self.assertIsNone(page.chapter_source)
+        self.assertIn("尚未缓存", page.restore_notice.text())
+        self.assertFalse(page.restore_notice.isHidden())
+        self.assertEqual(page.study.setting("active_book"), info["id"])
+        write_json(page.cache.path(info["id"]), [{"name": "word" + str(i)} for i in range(21)])
+        with patch.object(page.cache, "open", side_effect=AssertionError("Unexpected download")):
+            page.show()
+            APP.processEvents()
+        self.assertEqual(page.active_book(), info["id"])
+        self.assertEqual(page.chapter, 2)
+        self.assertEqual(page.active_card()["term"], "word20")
+        self.assertTrue(page.restore_notice.isHidden())
+        fresh = VocabularyPage(WordBook(self.profile))
+        self.addCleanup(fresh.close)
+        self.assertEqual(fresh.active_card()["term"], "word20")
+
+    def test_wordbook_edits_deletes_imports_and_lan_word_only_merges_refresh_review(self):
+        write_json(self.profile / "vocabulary.json", [{"term": "echo"}, {"term": "aside"}])
+        book = WordBook(self.profile)
+        page = VocabularyPage(book)
+        self.addCleanup(page.close)
+        page.switch_mode("spelling")
+        self.assertEqual(page.active_card()["term"], "echo")
+        page.refresh()
+        page.list.selectRow(page.rows.index("echo"))
+        with patch("vocabulary.choose", return_value=True):
+            page.delete_word()
+        self.assertEqual(page.active_card()["term"], "aside")
+        self.assertNotIn("echo", [row["term"] for row, _ in page.round.cards])
+        page.refresh()
+        page.load_for_edit(0, 0)
+        page.edit_term.setText("apart")
+        page.edit_meaning.setText("在一旁")
+        page.add_word()
+        self.assertEqual(page.active_card()["term"], "apart")
+        self.assertEqual(page.workout.meaning.toPlainText(), "在一旁")
+        saved = self.profile / "import.tsv"
+        saved.write_text("imported\t导入\tUS\tUK\n", encoding="utf-8")
+        with patch("vocabulary.QFileDialog.getOpenFileName", return_value=(str(saved), "")), \
+                patch("vocabulary.QMessageBox.information"):
+            page.import_words()
+        self.assertEqual(book.items["imported"]["ukphone"], "UK")
+        self.assertIn("imported", [row["term"] for row, _ in page.round.cards])
+        window = SimpleNamespace(book=book, words=page, api=SimpleNamespace(client=None))
+        incoming = {"format": FORMAT, "study": None, "vocabulary": [{"term": "remotely", "meaning": "远程"}]}
+        self.assertEqual(merge_snapshot(window, incoming), (0, 1))
+        self.assertIn("remotely", [row["term"] for row, _ in page.round.cards])
+        page.switch_mode("flash")
+        self.assertEqual(page.active_card()["term"], "apart")
+        self.assertIn("remotely", page.queue)
+        self.assertEqual(delimited_words("old\t旧\n"), [{"term": "old", "meaning": "旧"}])
+
+    def test_starter_dual_phones_and_spelling_report_grid(self):
+        book = WordBook(self.profile)
+        self.assertGreaterEqual(len(book.items), 60)
+        self.assertTrue(all(row.get("usphone") and row.get("ukphone") for row in book.items.values()))
+        book.study.record(PERSONAL_BOOK, book.items["schedule"], pair="S>x", delta={"keystrokes": 4, "errors": 1})
+        activity = spelling_days(book.study.data, 14)
+        self.assertEqual(activity[-1], (date.today(), 4))
+        self.assertEqual(top_missed_letters(book.study.data), [("S", 1)])
+        report = StudyReport(SimpleNamespace(book=book, api=SimpleNamespace(client=None)))
+        self.addCleanup(report.close)
+        report.refresh()
+        self.assertEqual(sum(not tile.isHidden() for tile in report.spelling_tiles), 14)
+        self.assertIn("4 次按键", report.spelling_tiles[13].accessibleName())
+        self.assertIn("S × 1", report.spelling_mistakes.text())
+        report.spelling_period.setCurrentIndex(1)
+        self.assertEqual(sum(not tile.isHidden() for tile in report.spelling_tiles), 30)
+        write_json(book.path, [{"term": "schedule", "meaning": "日程"}])
+        self.assertEqual(WordBook(self.profile).items["schedule"]["ukphone"], book.items["schedule"]["ukphone"])
+
+    def test_cloud_callbacks_report_apply_and_payload_errors(self):
+        dialog = SimpleNamespace(window=object(), status=Mock(), run_job=Mock())
+        remote = {"payload": {"vocabulary": []}}
+        with patch("tools_dialogs.apply_remote_payload", side_effect=ValueError("记录格式无效")):
+            CloudSyncDialog._pulled(dialog, {}, "test", remote)
+            self.assertIn("记录格式无效", dialog.status.setText.call_args.args[0])
+            CloudSyncDialog._finish_two_way(dialog, {}, "test", remote)
+            self.assertIn("记录格式无效", dialog.status.setText.call_args.args[0])
+        with patch("tools_dialogs.apply_remote_payload"), \
+                patch("tools_dialogs.build_sync_payload", side_effect=OSError("暂时无法读取记录")):
+            CloudSyncDialog._finish_two_way(dialog, {}, "test", remote)
+        self.assertIn("暂时无法读取记录", dialog.status.setText.call_args.args[0])
+        dialog.run_job.assert_not_called()
 
     def test_pronunciation_uses_bounded_cache_and_matching_local_voice(self):
         self.assertEqual(speech_term(" “…rock & roll (n.)/rock’n’roll!” "), "rock and roll")
@@ -277,10 +475,51 @@ class VocabChecks(TestCase):
                 unpack(pack(invalid))
         self.assertEqual(merge_study(snapshot["vocab_study"], {}), normalize_study(snapshot["vocab_study"]))
 
+    def test_replica_overflow_compacts_through_record_merge_and_strict_lan(self):
+        day = date.today().isoformat()
+
+        def old_snapshot(first, count):
+            devices = [f"device-{number:02}" for number in range(first, first + count)]
+            return {
+                "book_progress": {PERSONAL_BOOK: {"wrong": {"echo": {
+                    key: {"count": 1, "letters": {"c>x": 1}} for key in devices}}}},
+                "daily_stats": {day: {key: {"keystrokes": 2, "errors": 1, "elapsed_ms": 20} for key in devices}},
+            }
+
+        left, right = old_snapshot(0, 32), old_snapshot(16, 32)
+        merged = merge_study(left, right)
+        self.assertEqual(merged, merge_study(right, left))
+        self.assertEqual(merged, normalize_study(old_snapshot(0, 48), strict=True))
+        self.assertEqual(merged["daily_stats"][day]["archived"]["keystrokes"], 34)
+        self.assertEqual(merged["book_progress"][PERSONAL_BOOK]["wrong"]["echo"]["archived"]["count"], 17)
+        book = WordBook(self.profile)
+        book.study.commit(merged)
+        card = {"term": "echo"}
+        for replica in ("web-new", "device-45"):
+            book.study.device = replica
+            book.study.record(PERSONAL_BOOK, card, pair="c>x", delta={"keystrokes": 2, "errors": 1, "elapsed_ms": 20})
+        window = SimpleNamespace(book=book, api=SimpleNamespace(client=None))
+        current = current_snapshot(window)
+        decoded = unpack(pack(current))["vocab_study"]
+        self.assertEqual(decoded, normalize_study(decoded, strict=True))
+        self.assertEqual(len(decoded["daily_stats"][day]), MAX_REPLICAS)
+        self.assertEqual(len(decoded["book_progress"][PERSONAL_BOOK]["wrong"]["echo"]), MAX_REPLICAS)
+        self.assertEqual(daily_summary(decoded, 1)["keystrokes"], 100)
+        self.assertEqual(daily_summary(decoded, 1)["elapsed_ms"], 1000)
+        self.assertEqual(word_mistakes(decoded, PERSONAL_BOOK, "echo"), {"wrong_count": 50, "letter_mistakes": {"c>x": 50}})
+        self.assertEqual(merge_study(decoded, right), decoded)
+        echo_from_legacy = json.loads(json.dumps(decoded))
+        del echo_from_legacy["daily_stats"][day]["archived"]["members"]
+        del echo_from_legacy["book_progress"][PERSONAL_BOOK]["wrong"]["echo"]["archived"]["members"]
+        self.assertEqual(merge_study(decoded, echo_from_legacy), decoded)
+        with self.assertRaises(ValueError):
+            normalize_study({"daily_stats": {day: {"archived": {"members": {"bad_id": {"keystrokes": 1}}}}}}, strict=True)
+
     def test_browser_to_desktop_roundtrip_through_gist_and_repository(self):
         book = WordBook(self.profile)
         book.merge([{"name": "echo", "trans": ["回声"], "ukphone": "ˈekəʊ", "book_id": "CET6_T"}])
         book.study.set_chapter("CET6_T", 2)
+        book.study.set_setting("dictation_show_phonetics", True)
         book.study.record("CET6_T", {"term": "echo"}, learned=True)
         book.study.record(PERSONAL_BOOK, book.items["echo"], pair="c>x", delta={"keystrokes": 2, "errors": 1})
         day = date.today().isoformat()
@@ -290,7 +529,7 @@ class VocabChecks(TestCase):
         bridge = r"""
 const fs = require("node:fs");
 global.window = globalThis;
-for (const name of ["vocab-core", "vocab-study", "sync"]) require("./web/" + name + ".js");
+for (const name of ["vocab-core", "vocab-study", "sync", "dicts-store"]) require("./web/" + name + ".js");
 const { desktop, day } = JSON.parse(fs.readFileSync(0, "utf8"));
 const local = VerbaVocabStudy.normalize({});
 VerbaVocabStudy.setChapter(local, "CET6_T", 4, Date.now() + 10000);
@@ -300,17 +539,27 @@ VerbaVocabStudy.record(local, "web-test", "wordbook", { term: "echo" }, false, "
   { keystrokes: 3, errors: 1 }, day);
 const merged = VerbaSync.mergeState({ vocabulary: [{ term: "echo", stage: 3, updated_at: 7, usphone: "ˈekoʊ" }],
   vocab_study: local }, { notes: [{ uid: "only-web", note: "hello" }] }, desktop);
-process.stdout.write(JSON.stringify({
+const raw = [{ name: "echo", trans: ["回声"], ukphone: "ˈekəʊ" },
+  { name: "\uFEFFexample\u00A0", trans: ["含🎵", "包含引号\"\n和换行", "\u0085边界\u0085"] }];
+const rows = VerbaVocabCore.dictionaryWords(raw);
+const overflow = VerbaVocabStudy.normalize({});
+for (let i = 0; i < 40; i++) VerbaVocabStudy.record(overflow, "test-" + i, "wordbook", { term: "echo" }, false, "c>x",
+  { keystrokes: 1, errors: 1 }, day);
+VerbaDicts.localBookId(rows, null).then((id) => process.stdout.write(JSON.stringify({
   upload: VerbaSync.buildPayload(merged.snapshot, merged.web_records, ""),
   mask: [...VerbaVocabCore.maskedLetters("A-be 2", "randomHide")],
-  local: VerbaVocabCore.canonicalBook(VerbaVocabCore.dictionaryWords([{ name: "echo", trans: ["回声"] }])),
-}));
+  id, raw, overflow,
+})));
 """
         result = subprocess.run(["node", "-e", bridge], check=True, cwd=ROOT, input=json.dumps({"desktop": desktop, "day": day},
                                 ensure_ascii=False), text=True, encoding="utf-8", capture_output=True)
         interop = json.loads(result.stdout)
         self.assertEqual(set(interop["mask"]), masked_letters("A-be 2", "randomHide"))
-        self.assertEqual(interop["local"], '[["echo","回声","",""]]')
+        self.assertEqual(interop["id"], local_book_id(dictionary_words(interop["raw"])))
+        overflow = normalize_study(interop["overflow"], strict=True)
+        self.assertEqual(overflow, interop["overflow"])
+        self.assertEqual(daily_summary(overflow, 1)["errors"], 40)
+        self.assertEqual(word_mistakes(overflow, PERSONAL_BOOK, "echo")["wrong_count"], 40)
         card = next(row for row in interop["upload"]["snapshot"]["vocabulary"] if row["term"] == "echo")
         self.assertEqual((card["usphone"], card["ukphone"]), ("ˈekoʊ", "ˈekəʊ"))
         remote = {}
@@ -348,6 +597,7 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(entry["book_progress"]["CET6_T"]["chapter"], 4)
         self.assertEqual(entry["book_progress"]["CET6_T"]["learned"], ["aside", "echo"])
         self.assertEqual(entry["settings"]["accent"]["value"], "uk")
+        self.assertTrue(entry["settings"]["dictation_show_phonetics"]["value"])
         self.assertEqual(final["snapshot"]["study"], desktop["snapshot"]["study"])
         self.assertEqual(final["web_records"]["notes"][0]["uid"], "only-web")
         self.assertEqual(book.items["echo"]["wrong_count"], 2)

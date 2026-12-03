@@ -2,13 +2,42 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createHash, webcrypto } = require("node:crypto");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "vocab-study", "vocab-audio", "sync"]) require("../web/" + file + ".js");
+for (const file of ["vocab-core", "vocab-study", "vocab-audio", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
 const core = VerbaVocabCore;
 const study = VerbaVocabStudy;
 const sync = VerbaSync;
+const dicts = VerbaDicts;
+const page = VerbaVocabPage;
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+function storage(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    getItem: (key) => data.get(key) || null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: (key) => data.delete(key),
+  };
+}
+
+test("reloads keep one valid device; invalid and reserved stored ids are replaced", () => {
+  const key = "verba_folio_device_id_v1";
+  const localStorage = storage({ [key]: "bad_DEVICE" });
+  let draws = 0;
+  const crypto = { getRandomValues: (bytes) => bytes.fill(++draws) };
+  const get = () => page.replicaId({ localStorage, crypto });
+  const first = get();
+  assert.equal(first, "0101010101010101");
+  for (let i = 0; i < 80; i += 1) assert.equal(get(), first);
+  assert.equal(draws, 1);
+  localStorage.setItem(key, "my-device");
+  assert.equal(get(), "my-device");
+  localStorage.setItem(key, "archived");
+  assert.notEqual(get(), "archived");
+  assert.equal(localStorage.getItem(key), "0202020202020202");
+});
 
 test("catalog contains only fixed-version metadata for 12 books", () => {
   const books = JSON.parse(fs.readFileSync(path.join(__dirname, "../web/dicts-catalog.json")));
@@ -98,6 +127,33 @@ test("error locks input, retries the whole word, excludes IME, and computes accu
   assert.deepEqual(round.takeDelta(), core.emptyMetrics());
 });
 
+test("bulk printable ASCII stops at a wrong or complete word and paused time stays excluded", () => {
+  let now = 0;
+  const round = new core.SpellingRound([{ term: "echo" }], true, () => now);
+  assert.deepEqual(round.input("e中文"), { type: "ime" });
+  assert.equal(round.totals.keystrokes, 0);
+  assert.deepEqual(round.input("\n"), { type: "ignored" });
+  assert.deepEqual(round.input("extail"), { type: "wrong", pair: "c>x" });
+  assert.equal(round.typed, "e");
+  assert.equal(round.totals.keystrokes, 2);
+  round.retry();
+  assert.equal(round.input("ec").type, "typing");
+  round.backspace();
+  assert.equal(round.typed, "e");
+  now = 500;
+  round.pause();
+  now = 600500;
+  assert.equal(round.input("cho next word").type, "correct");
+  assert.equal(round.totals.keystrokes, 7);
+  now += 300;
+  round.pause();
+  now += 600000;
+  round.advance();
+  round.resume();
+  assert.equal(round.metrics().elapsed_ms, 800);
+  assert.equal(round.takeDelta().elapsed_ms, 800);
+});
+
 test("SRS matches the desktop intervals and resets after repeated errors", () => {
   const card = { stage: 0, due: 0 };
   for (const [i, days] of [1, 3, 7, 14, 30].entries()) {
@@ -132,12 +188,147 @@ test("merges chapter LWW, learned union and additive yet idempotent counters", (
     { keystrokes: 11, errors: 2, words: 2, rounds: 0, elapsed_ms: 1400, accuracy: 82, wpm: 77 });
 });
 
+test("replica overflow compacts legacy, linked and stale records into at most 32 wire replicas", () => {
+  const day = "2026-12-03";
+  const now = new Date(2026, 11, 3, 12);
+  const card = { term: "echo" };
+  const keys = (start, length) => Array.from({ length }, (_, i) => `device-${String(i + start).padStart(2, "0")}`);
+  const raw = (devices) => ({
+    book_progress: { wordbook: { wrong: { echo: Object.fromEntries(devices.map((id) => [id, { count: 1, letters: { "c>x": 1 } }])) } } },
+    daily_stats: { [day]: Object.fromEntries(devices.map((id) => [id, { keystrokes: 2, errors: 1, elapsed_ms: 20 }])) },
+  });
+  const left = raw(keys(0, 32));
+  const right = raw(keys(16, 32));
+  const legacyOverflow = raw(keys(0, 48));
+  const merged = study.merge(left, right);
+  assert.deepEqual(plain(study.normalize(legacyOverflow, true)), plain(merged));
+  assert.deepEqual(plain(study.merge(right, left)), plain(merged));
+  assert.equal(Object.keys(merged.daily_stats[day]).length, 32);
+  assert.equal(Object.keys(merged.book_progress.wordbook.wrong.echo).length, 32);
+  assert.equal(merged.daily_stats[day].archived.keystrokes, 34);
+  assert.equal(merged.book_progress.wordbook.wrong.echo.archived.count, 17);
+
+  // Record on a new replica and on one that already lives inside the archive.
+  for (const device of ["web-new", "device-45"]) {
+    study.record(merged, device, "wordbook", card, false, "c>x", { keystrokes: 2, errors: 1, elapsed_ms: 20 }, day);
+  }
+  const payload = sync.buildPayload({ vocabulary: [card], vocab_study: merged }, {}, "");
+  const decoded = sync.normalizeSnapshot(payload.snapshot, true).vocab_study;
+  assert.equal(Object.keys(decoded.daily_stats[day]).length, 32);
+  assert.equal(Object.keys(decoded.book_progress.wordbook.wrong.echo).length, 32);
+  assert.equal(study.dailySummary(decoded, 1, now).keystrokes, 100);
+  assert.equal(study.dailySummary(decoded, 1, now).elapsed_ms, 1000);
+  assert.deepEqual(study.wordMistakes(decoded, "wordbook", "echo"), { wrong_count: 50, letter_mistakes: { "c>x": 50 } });
+  assert.deepEqual(study.topMissedLetters(decoded), [["C", 50]]);
+  assert.deepEqual(study.spellingDays(decoded, 14, now).at(-1), { day, keystrokes: 100 });
+  assert.deepEqual(study.spellingDays(decoded, 30, now)[0], { day: "2026-11-04", keystrokes: 0 });
+  assert.deepEqual(plain(study.merge(decoded, right)), plain(decoded));
+  const oldClient = plain(decoded);
+  delete oldClient.daily_stats[day].archived.members;
+  delete oldClient.book_progress.wordbook.wrong.echo.archived.members;
+  assert.deepEqual(plain(study.merge(oldClient, decoded)), plain(decoded));
+  assert.throws(() => study.normalize({ daily_stats: { [day]: { archived: { members: { "bad_id": { keystrokes: 1 } } } } } }, true));
+});
+
+test("keeps saved mirrors as directory bases and a single file affects only the selected cache key", async (t) => {
+  const key = "verba-folio-dictionary-mirror";
+  const single = "https://dict.example/one.JSON?version=2";
+  const base = "https://dict.example/books";
+  const local = storage({ [key]: single });
+  assert.equal(page.readMirror(local), "");
+  assert.equal(local.getItem(key), null);
+  local.setItem(key, base);
+  assert.equal(page.readMirror(local), base);
+  assert.equal(core.parseMirror("https://dict.example/one%2Ejson").directory, "");
+
+  const originalFetch = global.fetch;
+  const originalDb = global.indexedDB;
+  t.after(() => { global.fetch = originalFetch; global.indexedDB = originalDb; });
+  const stored = new Map();
+  const db = {
+    transaction() {
+      const transaction = { objectStore: () => ({
+        get: (id) => request(stored.get(id)),
+        put: (value, id) => request(stored.set(id, value)),
+      }) };
+      function request(result) {
+        queueMicrotask(() => transaction.oncomplete());
+        return { result };
+      }
+      return transaction;
+    },
+  };
+  global.indexedDB = { open() {
+    const request = { result: db };
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  } };
+  const [first, second] = JSON.parse(fs.readFileSync(path.join(__dirname, "../web/dicts-catalog.json")));
+  const requests = [];
+  global.fetch = async (url) => {
+    requests.push(url);
+    return new Response(JSON.stringify([{ name: url === single ? "one book" : "another book" }]));
+  };
+  await dicts.openBook(first, base);
+  await dicts.openBook(first, single);
+  await dicts.openBook(second, page.readMirror(local));
+  assert.deepEqual(requests, [base + "/" + first.id + ".json", single, base + "/" + second.id + ".json"]);
+  const progress = study.normalize({});
+  study.setSetting(progress, "active_book", first.id, 1);
+  const restored = await page.restoreCachedBook(study.setting(progress, "active_book"), progress, {
+    loadCached: dicts.loadCached, cachedCatalog: () => [first, second],
+  });
+  assert.equal(restored.book.name, first.name);
+  assert.equal(restored.words[0].term, "one book");
+  assert.equal((await dicts.loadCached(second.id)).words[0].term, "another book");
+  assert.equal(await page.restoreCachedBook("missing", progress, dicts), null);
+  assert.equal(requests.length, 3);
+});
+
+test("personal wordbook searches, edits, deletes and imports all word-list formats", () => {
+  const cards = [];
+  for (const [ext, text] of [
+    ["txt", "alpha\n# 注释\nbeta"],
+    ["tsv", "\ufeffterm\tmeaning\tusphone\tukphone\necho\t回声\tˈekoʊ\tˈekəʊ"],
+    ["csv", 'phrase,"含有,逗号和""引号""\n也可换行"\r\n'],
+    ["json", JSON.stringify([{ name: "aside", trans: ["在旁"] }])],
+  ]) assert.ok(page.addWords(cards, core.parseWordList(text, ext)));
+  assert.equal(page.searchWords(cards, "ECHO")[0].term, "echo");
+  assert.equal(page.searchWords(cards, "回声")[0].usphone, "ˈekoʊ");
+  assert.equal(page.searchWords(cards, "逗号")[0].meaning, '含有,逗号和"引号"\n也可换行');
+  const echo = page.searchWords(cards, "echo")[0];
+  Object.assign(echo, { stage: 3, due: 1200, wrong_count: 4 });
+  page.editWord(cards, "echo", { term: "Echoes", meaning: "回音" }, 1000);
+  assert.deepEqual(page.searchWords(cards, "回音").map((row) => [row.term, row.due, row.stage, row.wrong_count]), [["Echoes", 1200, 3, 4]]);
+  assert.throws(() => page.editWord(cards, "echoes", { term: "alpha" }));
+  page.editWord(cards, null, { term: "brand new", meaning: "全新" }, 1001);
+  assert.equal(page.deleteWord(cards, "beta").term, "beta");
+  assert.equal(page.searchWords(cards, "beta").length, 0);
+  assert.deepEqual(core.parseWordList(core.wordListTsv(cards)).map((row) => core.normalizeWord(row)),
+    cards.map((card) => core.normalizeWord(card)));
+  const starter = core.parseWordList(fs.readFileSync(path.join(__dirname, "../qt_desktop/assets/words.tsv"), "utf8"));
+  assert.ok(starter.length >= 60 && starter.every((word) => word.usphone && word.ukphone));
+  assert.equal(core.parseWordList("old\t旧")[0].meaning, "旧");
+});
+
+test("the pure-JS SHA-256 produces the same local ID as native hashing", async () => {
+  for (const size of [1, 34, 35, 99, 4000]) {
+    const words = core.dictionaryWords([{ term: "echo", meaning: "a".repeat(size), usphone: "ˈekoʊ", ukphone: "ˈekəʊ" },
+      { name: "phrase", trans: ["\"引号\"", "🎵", "带换行\n和反斜线\\"] }]);
+    const expected = "local-" + createHash("sha256").update(core.canonicalBook(words), "utf8").digest("hex");
+    assert.equal(await dicts.localBookId(words, null), expected);
+    assert.equal(await dicts.localBookId(words, webcrypto.subtle), expected);
+  }
+});
+
 test("cross-client merge retains old cards, phone metadata, contexts, and only the study metadata", () => {
   const context = { uid: "x", paper_key: "key", title: "真题", sentence: "An echo." };
   const desktop = { format: sync.LAN_FORMAT, study: { sessions: [] }, vocabulary: [
     { term: "echo", meaning: "回声", stage: 4, due: 8000, updated_at: 10, contexts: [context] },
   ] };
   const p = study.normalize({});
+  assert.equal(study.setting(p, "dictation_show_phonetics"), false);
+  study.setSetting(p, "dictation_show_phonetics", true, 10);
   study.record(p, "web", "wordbook", { term: "echo" }, false, "c>x", { keystrokes: 2, errors: 1 }, "2026-12-03");
   const web = { format: sync.SYNC_FORMAT, snapshot: { vocabulary: [
     { term: "ECHO", usphone: "ekoʊ", ukphone: "ekəʊ", book_id: "CET4_T", updated_at: 1 },
@@ -151,11 +342,13 @@ test("cross-client merge retains old cards, phone metadata, contexts, and only t
   assert.equal(merged.snapshot.vocabulary[0].contexts[0].sentence, context.sentence);
   assert.equal(merged.snapshot.vocabulary[0].wrong_count, 1);
   assert.equal(merged.snapshot.vocabulary[0].letter_mistakes["c>x"], 1);
+  assert.equal(study.setting(merged.snapshot.vocab_study, "dictation_show_phonetics"), true);
   const payload = sync.buildPayload(merged.snapshot, merged.web_records, "qa");
   assert.equal(payload.format, "verba-folio-sync-1");
   assert.ok(!JSON.stringify(payload).includes("dictionary_cache"));
   assert.deepEqual(plain(sync.mergeState(merged.snapshot, {}, payload)), plain(merged));
   assert.ok(sync.mergeState(merged.snapshot, {}, desktop).snapshot.vocab_study);
+  assert.equal(study.setting(sync.normalizeSnapshot(payload.snapshot, true).vocab_study, "dictation_show_phonetics"), true);
   assert.throws(() => sync.mergeState(desktop, {}, { vocab_study: { daily_stats: { "2026-12-03": { web: { errors: 2 } } } } }));
   assert.throws(() => study.normalize({ book_progress: { "../a": {} } }, true));
   assert.throws(() => study.checkSyncStudy({ invalid: "x".repeat(2 * 1024 * 1024) }));

@@ -1159,6 +1159,10 @@ class Window(QMainWindow):
             control.setIcon(navigation_icon(key, key == self.current, dark_val))
         if self.assistant is not None:
             self.assistant.recolor()
+        if getattr(self, "words", None) is not None:
+            self.words.recolor()
+        if getattr(self, "study", None) is not None:
+            self.study.refresh_spelling()
         if getattr(self, "preferences", None) is not None and self.current == "settings":
             self.preferences._update_preview()
         if save:
