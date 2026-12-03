@@ -777,7 +777,10 @@ class VocabularyPage(QWidget):
                 and self.study.setting("peek"))
 
     def set_peek(self, enabled):
-        self.peeking = enabled and self.peek_available()
+        visible = bool(enabled and self.peek_available())
+        if visible == self.peeking:
+            return
+        self.peeking = visible
         if hasattr(self, "workout"):
             self.workout.peek_word.setVisible(self.peeking)
             self.workout.phones.setVisible(self.phones_visible())

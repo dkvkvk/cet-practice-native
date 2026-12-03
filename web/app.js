@@ -202,14 +202,13 @@
 
   function updateSyncBadge() {
     const badge = document.getElementById("sync-badge");
-    if (state.cloud.user) {
-      const when = state.cloud.lastSyncAt
+    if (!badge) return;
+    const text = state.cloud.user
+      ? `GitHub @${state.cloud.user} · ${state.cloud.lastSyncAt
         ? new Date(state.cloud.lastSyncAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-        : "未同步";
-      badge.textContent = `GitHub @${state.cloud.user} · ${when}`;
-    } else {
-      badge.textContent = "本地学习 · 未登录云端";
-    }
+        : "未同步"}`
+      : "本地学习 · 未登录云端";
+    if (badge.textContent !== text) badge.textContent = text;
   }
 
   async function loadStarterVocab() {

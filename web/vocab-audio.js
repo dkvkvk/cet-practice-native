@@ -14,6 +14,7 @@
       this.timer = null;
       this.generation = 0;
       this.context = null;
+      this.voices = null;
     }
 
     stopAudio() {
@@ -24,7 +25,6 @@
         audio.onplaying = audio.onerror = null;
         audio.pause();
         audio.removeAttribute("src");
-        audio.load();
       }
     }
 
@@ -71,7 +71,14 @@
       }
       const voice = new this.platform.SpeechSynthesisUtterance(word);
       voice.lang = accent === "uk" ? "en-GB" : "en-US";
-      const english = engine.getVoices().filter((item) => /^en\b/i.test(item.lang));
+      if (!this.voices || !this.voices.length) {
+        this.voices = engine.getVoices();
+        if (engine.addEventListener && !this._voicesBound) {
+          this._voicesBound = true;
+          engine.addEventListener("voiceschanged", () => { this.voices = engine.getVoices(); });
+        }
+      }
+      const english = this.voices.filter((item) => /^en\b/i.test(item.lang));
       const matching = english.filter((item) => item.lang.replace("_", "-").toLowerCase() === voice.lang.toLowerCase());
       const candidates = matching.length ? matching : english;
       if (candidates.length) voice.voice = candidates.find((item) => item.localService) || candidates[0];

@@ -157,7 +157,8 @@ class TypingInput(QLineEdit):
         if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
                 and event.key() == Qt.Key.Key_Tab and event.modifiers() == Qt.KeyboardModifier.NoModifier
                 and self.page.peek_available()):
-            self.page.set_peek(event.type() == QEvent.Type.KeyPress)
+            if not event.isAutoRepeat():
+                self.page.set_peek(event.type() == QEvent.Type.KeyPress)
             return True
         if event.type() == QEvent.Type.ShortcutOverride and event.key() == Qt.Key.Key_V and (
                 event.modifiers() == Qt.KeyboardModifier.ControlModifier):

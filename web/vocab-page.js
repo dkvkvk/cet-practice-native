@@ -121,6 +121,11 @@
       this.fullRound = [];
       this.round = null;
       this.timer = null;
+      this.slotNodes = null;
+      this.slotWord = "";
+      this.slotMask = "";
+      this.slotHidden = null;
+      this._peeking = false;
       this.notification = "";
       this.restoreToken = 0;
       this.backgrounded = document.hidden;
@@ -334,6 +339,8 @@
           if (!this.setting("peek")) this.peek(false);
           const peek = this.el("vocab-peek-button");
           if (peek) peek.hidden = !this.peekAvailable();
+          const peekWrap = this.root && this.root.querySelector(".vocab-peek-wrap");
+          if (peekWrap) peekWrap.hidden = !this.peekAvailable();
           if (key === "repeat_audio" || key === "auto_read") this.audio.stop();
           this.save();
           if (key === "dictation_show_phonetics") this.refreshTyping();
@@ -897,9 +904,9 @@
       stage.innerHTML = `<section class="vocab-card" aria-label="拼写区">
         <p class="muted" id="vocab-typing-progress"></p>
         <p class="vocab-meaning" id="vocab-typing-meaning"></p>
-        <p class="muted vocab-phones" id="vocab-typing-phones"></p>
+        <div class="vocab-phones-wrap"><p class="muted vocab-phones" id="vocab-typing-phones"></p></div>
         <div class="vocab-slots" id="vocab-slots" aria-label="字母槽位"></div>
-        <p id="vocab-peek-original" class="vocab-peek-original mono" hidden></p>
+        <div class="vocab-peek-wrap"><p id="vocab-peek-original" class="vocab-peek-original mono" hidden></p></div>
         <input id="vocab-input" class="input-control vocab-typing-input" aria-label="拼写输入" type="text"
           inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="在这里输入英文" />
         <p id="vocab-feedback" role="status"></p>
@@ -913,6 +920,11 @@
         <div id="vocab-audio-status" class="muted" role="status"></div>
         <div id="vocab-typing-context"></div>
       </section>`;
+      this.slotNodes = null;
+      this.slotWord = "";
+      this.slotMask = "";
+      this.slotHidden = null;
+      this._peeking = false;
       this.bindInput();
       const peek = this.el("vocab-peek-button");
       peek.onpointerenter = () => this.peek(true);
@@ -995,9 +1007,18 @@
 
     typingCard() {
       const current = this.round.current;
+      this._peeking = false;
+      this.slotNodes = null;
       this.el("vocab-typing-meaning").textContent = current.meaning || "暂无释义，可朗读单词。";
       this.el("vocab-typing-phones").innerHTML = this.phonetics(current);
+      const peekWrap = this.root && this.root.querySelector(".vocab-peek-wrap");
+      if (peekWrap) peekWrap.hidden = !this.peekAvailable();
       this.el("vocab-peek-button").hidden = !this.peekAvailable();
+      const peekText = this.el("vocab-peek-original");
+      if (peekText) {
+        peekText.hidden = true;
+        peekText.textContent = "";
+      }
       this.el("vocab-audio-status").textContent = "";
       this.el("vocab-typing-context").innerHTML = this.contexts(current);
       this.bindCardActions(current);
@@ -1010,25 +1031,51 @@
       const slots = this.el("vocab-slots");
       if (!exercise || !slots) return;
       const mask = this.mode === "dictation" ? this.setting("mask") : "";
-      const hidden = core.maskedLetters(exercise.answer, mask);
-      this.el("vocab-typing-phones").hidden = !this.phonesVisible();
-      const letters = Array.from(exercise.answer, (char, index) => {
-        let style = "";
-        if (index < exercise.typed.length) {
-          char = exercise.typed[index];
-          style = "slot-typed";
-        } else if (index === exercise.typed.length && exercise.badKey) {
-          char = exercise.badKey;
-          style = "slot-wrong";
+      const phones = this.el("vocab-typing-phones");
+      const phonesHidden = !this.phonesVisible();
+      if (phones.hidden !== phonesHidden) phones.hidden = phonesHidden;
+      const answer = exercise.answer;
+      if (!this.slotNodes || this.slotWord !== answer || this.slotMask !== mask || this.slotNodes.length !== answer.length) {
+        this.slotWord = answer;
+        this.slotMask = mask;
+        this.slotHidden = core.maskedLetters(answer, mask);
+        const frag = document.createDocumentFragment();
+        this.slotNodes = Array.from(answer, () => {
+          const span = document.createElement("span");
+          span.className = "vocab-slot";
+          frag.appendChild(span);
+          return span;
+        });
+        slots.replaceChildren(frag);
+      }
+      const hidden = this.slotHidden;
+      const typed = exercise.typed;
+      const typedLen = typed.length;
+      const badKey = exercise.badKey;
+      for (let index = 0; index < answer.length; index += 1) {
+        const node = this.slotNodes[index];
+        let char = answer[index];
+        let cls = "vocab-slot";
+        if (index < typedLen) {
+          char = typed[index];
+          cls = "vocab-slot slot-typed";
+        } else if (index === typedLen && badKey) {
+          char = badKey;
+          cls = "vocab-slot slot-wrong";
         } else if (hidden.has(index)) {
           char = "_";
         }
-        return `<span class="vocab-slot ${style}">${char === " " ? "·" : this.escape(char)}</span>`;
-      });
-      slots.innerHTML = letters.join("");
-      this.el("vocab-typing-progress").textContent = "本轮 " + exercise.index + " / " + exercise.cards.length +
+        const display = char === " " ? "·" : char;
+        if (node.className !== cls) node.className = cls;
+        if (node.textContent !== display) node.textContent = display;
+      }
+      const progressText = "本轮 " + exercise.index + " / " + exercise.cards.length +
         " · " + exercise.totals.errors + " 次错按";
-      this.el("vocab-feedback").textContent = message || ROUND_LABELS[exercise.phase];
+      const progress = this.el("vocab-typing-progress");
+      if (progress.textContent !== progressText) progress.textContent = progressText;
+      const feedbackText = message || ROUND_LABELS[exercise.phase];
+      const feedback = this.el("vocab-feedback");
+      if (feedback.textContent !== feedbackText) feedback.textContent = feedbackText;
     }
 
     imeHint() {
@@ -1146,15 +1193,18 @@
     peek(value) {
       const text = this.el("vocab-peek-original");
       if (!text) return;
-      const visible = value && this.peekAvailable();
+      const visible = Boolean(value && this.peekAvailable());
+      if (this._peeking === visible && text.hidden === !visible) return;
+      this._peeking = visible;
       text.hidden = !visible;
       text.textContent = visible ? this.round.current.term : "";
-      this.el("vocab-typing-phones").hidden = !this.phonesVisible();
+      const phones = this.el("vocab-typing-phones");
+      if (phones) phones.hidden = !this.phonesVisible();
     }
 
     phonesVisible() {
       return this.mode !== "dictation" || this.setting("mask") !== "hideAll" ||
-        this.setting("dictation_show_phonetics") || !this.el("vocab-peek-original").hidden;
+        this.setting("dictation_show_phonetics") || this._peeking;
     }
 
     keydown(event) {
@@ -1162,7 +1212,7 @@
       const input = this.el("vocab-input");
       if (event.target === input && event.key === "Tab" && !event.shiftKey && this.peekAvailable()) {
         event.preventDefault();
-        this.peek(true);
+        if (!event.repeat) this.peek(true);
       } else if (event.target === input && event.key === "Backspace" && !event.isComposing) {
         event.preventDefault();
         this.backspace();
