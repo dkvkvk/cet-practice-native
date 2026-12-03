@@ -20,9 +20,9 @@ from ui import ChoiceBox, box, button, choose, divider, label, menu_button, prog
 from vocab_audio import KeySoundPlayer, Pronunciation
 from vocab_dicts import (CHAPTER_SIZE, MAX_DICT_BYTES, WORD_FIELDS, DictionaryCache, catalog, chapter_count,
                          chapter_words, delimited_words, dictionary_words, normalize_word, read_dictionary_bytes, word_key)
-from vocab_practice import CORRECT_DELAY, MASKS, SRS_INTERVALS, SRS_RESET_ERRORS, WRONG_DELAY, SpellingRound
-from vocab_study import PERSONAL_BOOK, VocabStudy, card_mistakes, merge_card_mistakes, project_word
-from vocab_widgets import SpellingPanel, VocabularyDirectory, open_settings, phonetics
+from vocab_practice import CORRECT_DELAY, MASKS, SRS_INTERVALS, SRS_RESET_ERRORS, WRONG_DELAY, SpellingRound, score
+from vocab_study import PERSONAL_BOOK, VocabStudy, card_mistakes, error_words, merge_card_mistakes, project_word
+from vocab_widgets import ErrorBookDialog, SpellingPanel, VocabularyDirectory, WordListDialog, open_settings, phonetics
 
 
 def word_contexts(*groups):
@@ -188,6 +188,9 @@ class VocabularyPage(QWidget):
         self.sfx = KeySoundPlayer(book.path.parent, self)
         self.round_timer = QTimer(self, singleShot=True)
         self.round_timer.timeout.connect(self.after_letter)
+        self.speed_timer = QTimer(self)
+        self.speed_timer.setInterval(1000)
+        self.speed_timer.timeout.connect(self.update_speed_bar)
         self.current = None
         self.editing = None
         self.rows = []
@@ -207,9 +210,10 @@ class VocabularyPage(QWidget):
         self.mode.setAccessibleName("词卡复习范围")
         self.restart = button("开始一轮", self.start)
         self.book_toggle = button("单词本管理", lambda: self.tabs.setCurrentIndex(1 - self.tabs.currentIndex()))
+        self.error_book_btn = button("错词集中营", self.open_error_book)
         transfer = menu_button("导入 / 导出", (("导入到生词本", self.import_words), ("导出词表", self.export_words)))
-        panel.addLayout(toolbar(self.mode, self.restart, None, button("精选词库", self.open_directory),
-                                 self.book_toggle, transfer))
+        panel.addLayout(toolbar(self.mode, self.restart, None, self.error_book_btn,
+                                 button("精选词库", self.open_directory), self.book_toggle, transfer))
         self.tabs = QStackedWidget()
         panel.addWidget(self.tabs, 1)
 
@@ -222,11 +226,16 @@ class VocabularyPage(QWidget):
         self.mask.setAccessibleName("默写档位")
         for key, title in MASKS.items():
             self.mask.addItem(title, key)
+        self.loop_select = ChoiceBox()
+        self.loop_select.setAccessibleName("单词循环次数")
+        for times, title in ((1, "单次"), (3, "连拼 3 遍"), (5, "连拼 5 遍"), (0, "无限循环")):
+            self.loop_select.addItem(title, times)
         self.accent = ChoiceBox()
         self.accent.setAccessibleName("发音口音")
         self.accent.addItem("美式发音", "us")
         self.accent.addItem("英式发音", "uk")
-        review_body.addLayout(toolbar(self.study_mode, self.mask, None, self.accent, button("练习设置", self.edit_settings)))
+        review_body.addLayout(toolbar(self.study_mode, self.mask, self.loop_select, None, self.accent,
+                                      button("练习设置", self.edit_settings)))
         self.chapter_bar, chapter_body = box("Flat", 0, 4)
         self.chapter_info = label("", "Muted")
         self.chapter_number = QSpinBox(minimum=1, keyboardTracking=False, accessibleName="章节号")
@@ -335,6 +344,7 @@ class VocabularyPage(QWidget):
         self.tabs.currentChanged.connect(self.switch_view)
         self.study_mode.currentIndexChanged.connect(self.change_mode)
         self.mask.currentIndexChanged.connect(self.change_mask)
+        self.loop_select.currentIndexChanged.connect(self.change_loop)
         self.accent.currentIndexChanged.connect(self.change_accent)
         self.chapter_number.valueChanged.connect(self.select_chapter)
         speak_shortcut = QShortcut(QKeySequence("Ctrl+J"), review)
@@ -391,6 +401,7 @@ class VocabularyPage(QWidget):
         self.rating_row.setVisible(is_flash)
         self.workout.widget.setVisible(not is_flash)
         self.mask.setVisible(self.practice_mode == "dictation")
+        self.loop_select.setVisible(not is_flash)
         self.mode.setVisible(self.tabs.currentIndex() == 0 and not self.chapter_source)
         self.refresh_chapter()
         if self.chapter_source:
@@ -531,7 +542,7 @@ class VocabularyPage(QWidget):
             self.workout.status.setText(message)
 
     def reload_study(self, *, vocabulary_changed=False):
-        for choice, key in ((self.mask, "mask"), (self.accent, "accent")):
+        for choice, key in ((self.mask, "mask"), (self.accent, "accent"), (self.loop_select, "loop_times")):
             with QSignalBlocker(choice):
                 choice.setCurrentIndex(choice.findData(self.study.setting(key)))
         restored = self.restore_active_book()
@@ -545,6 +556,7 @@ class VocabularyPage(QWidget):
         self.refresh_chapter()
         if self.round and self.round.current:
             self.round.ignore_case = self.study.setting("ignore_case")
+            self.round.set_loop_times(self.study.setting("loop_times"))
             self.render_typing()
         return False
 
@@ -657,6 +669,7 @@ class VocabularyPage(QWidget):
         if keep_round:
             self.set_peek(False)
             self.mask.setVisible(mode == "dictation")
+            self.loop_select.setVisible(True)
             self.render_typing(focus=True)
         else:
             self.start()
@@ -686,6 +699,13 @@ class VocabularyPage(QWidget):
         self.attempt(lambda: self.study.set_setting("mask", self.mask.currentData()))
         self.reload_study()
 
+    def change_loop(self, _):
+        times = self.loop_select.currentData()
+        self.attempt(lambda: self.study.set_setting("loop_times", times))
+        if self.round:
+            self.round.set_loop_times(times)
+            self.render_typing(focus=True)
+
     def change_accent(self, _):
         self.attempt(lambda: self.study.set_setting("accent", self.accent.currentData()))
         self.audio.stop()
@@ -702,8 +722,14 @@ class VocabularyPage(QWidget):
         if self.study.setting("shuffle"):
             random.shuffle(rows)
         self.current = None
-        self.round = SpellingRound(rows, ignore_case=self.study.setting("ignore_case"))
+        self.round = SpellingRound(
+            rows,
+            ignore_case=self.study.setting("ignore_case"),
+            loop_times=self.study.setting("loop_times"),
+        )
         self.new_typing_word()
+        if self.round.current and self.isVisible() and self.tabs.currentIndex() == 0:
+            self.speed_timer.start()
 
     def record_typing(self, outcome="", pair=""):
         if not self.round:
@@ -720,9 +746,75 @@ class VocabularyPage(QWidget):
 
     def finish_pending(self):
         self.round_timer.stop()
+        self.speed_timer.stop()
         self.record_typing()
         self.round = None
         self.set_peek(False)
+
+    def update_speed_bar(self):
+        if not self.round or not self.round.current:
+            self.speed_timer.stop()
+            return
+        metrics = self.round.metrics()
+        result = score(metrics)
+        acc = "—" if result["accuracy"] is None else f"{result['accuracy']}%"
+        sec = metrics["elapsed_ms"] // 1000
+        self.workout.speed_bar.setText(f"用时 {sec // 60:02d}:{sec % 60:02d} · {result['wpm']} WPM · 正确率 {acc}")
+
+    def jump_to_word(self, index):
+        if not self.round or not self.round.jump(index):
+            return
+        self.round_timer.stop()
+        self.set_peek(False)
+        self.new_typing_word(interactive=True)
+        if self.isVisible() and self.tabs.currentIndex() == 0:
+            self.speed_timer.start()
+
+    def jump_prev(self):
+        if self.round and self.round.index > 0:
+            self.jump_to_word(self.round.index - 1)
+
+    def jump_next(self):
+        if self.round and self.round.index + 1 < len(self.round.cards):
+            self.jump_to_word(self.round.index + 1)
+
+    def open_wordlist(self):
+        if not self.round or not self.round.cards:
+            return
+        self.pause_typing()
+        dialog = WordListDialog(
+            self.round,
+            dictation=(self.practice_mode == "dictation"),
+            speak=lambda term: self.audio.speak(term, self.study.setting("accent"), False),
+            parent=self,
+        )
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.chosen_index is not None:
+                self.jump_to_word(dialog.chosen_index)
+            else:
+                self.resume_typing()
+        finally:
+            dialog.deleteLater()
+
+    def open_error_book(self):
+        self.pause_typing()
+        loaded = {self.active_book(): self.dictionary} if self.chapter_source else {}
+        rows = error_words(self.study.data, list(self.book.items.values()), loaded)
+        dialog = ErrorBookDialog(
+            rows,
+            speak=lambda term: self.audio.speak(term, self.study.setting("accent"), False),
+            parent=self,
+        )
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.start_practice and rows:
+                self.tabs.setCurrentIndex(0)
+                if self.practice_mode == "flash":
+                    self.set_mode("spelling")
+                self.start(practice_rows=rows[:CHAPTER_SIZE])
+            else:
+                self.resume_typing()
+        finally:
+            dialog.deleteLater()
 
     def new_typing_word(self, interactive=True):
         self.feedback = ""
@@ -738,10 +830,13 @@ class VocabularyPage(QWidget):
         panel = self.workout
         size = len(exercise.cards)
         current = exercise.current
-        self.progress.setText(f"本轮 {exercise.index} / {size} · {exercise.totals['errors']} 次错按")
+        loop_suffix = (f" · 无限循环 第 {exercise.loop_count} 遍" if exercise.loop_times == 0
+                       else f" · 第 {exercise.loop_count} / {exercise.loop_times} 遍" if exercise.loop_times > 1 else "")
+        self.progress.setText(f"本轮 {exercise.index} / {size} · {exercise.totals['errors']} 次错按{loop_suffix}")
         self.review_progress.setRange(0, max(1, size))
         self.review_progress.setValue(exercise.index)
         if not current:
+            self.speed_timer.stop()
             panel.input.sync_text("")
             mistakes = []
             for row, count, pairs in exercise.wrong_details:
@@ -763,6 +858,19 @@ class VocabularyPage(QWidget):
         panel.peek.setVisible(self.peek_available())
         panel.collect.setVisible(bool(self.chapter_source))
         panel.status.setText(self.feedback)
+        prev_card = exercise.prev_card
+        panel.prev_btn.setVisible(bool(prev_card))
+        if prev_card:
+            panel.prev_btn.setText(f"← {prev_card['term']}")
+        next_card = exercise.next_card
+        panel.next_btn.setVisible(bool(next_card))
+        if next_card:
+            if self.practice_mode == "dictation":
+                preview = re.split(r"[；;，,\n]", next_card.get("meaning") or "下一词")[0][:10] or "下一词"
+                panel.next_btn.setText(f"{preview} →")
+            else:
+                panel.next_btn.setText(f"{next_card['term']} →")
+        self.update_speed_bar()
         if focus and self.isVisible() and self.tabs.currentIndex() == 0:
             panel.input.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -876,9 +984,12 @@ class VocabularyPage(QWidget):
     def resume_typing(self):
         if self.round:
             self.round.resume()
+            if self.round.current and self.isVisible() and self.tabs.currentIndex() == 0:
+                self.speed_timer.start()
 
     def pause_typing(self):
         self.round_timer.stop()
+        self.speed_timer.stop()
         if self.round:
             self.round.pause()
             if self.round.phase == "wrong":

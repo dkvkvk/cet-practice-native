@@ -66,11 +66,13 @@ def score(metrics):
 
 
 class SpellingRound:
-    def __init__(self, rows, ignore_case=True, clock=time.monotonic):
+    def __init__(self, rows, ignore_case=True, clock=time.monotonic, loop_times=1):
         targets = [(row, spelling_answer(row["term"])) for row in rows]
         self.cards = [(row, answer) for row, answer in targets if ALPHABET.search(answer)]
         self.ignore_case = ignore_case
         self.clock = clock
+        self.loop_times = loop_times if loop_times in (0, 1, 3, 5) else 1
+        self.loop_count = 1
         self.started = None
         self.ended = None
         self.paused = None
@@ -80,6 +82,7 @@ class SpellingRound:
         self.bad_key = ""
         self.phase = "typing" if self.cards else "finished"
         self.mistakes = {}
+        self.completed = set()
         self.word_errors = 0
         self.skipped = 0
         self.totals = dict.fromkeys(METRICS, 0)
@@ -88,6 +91,14 @@ class SpellingRound:
     @property
     def current(self):
         return self.cards[self.index][0] if self.index < len(self.cards) else None
+
+    @property
+    def prev_card(self):
+        return self.cards[self.index - 1][0] if 0 < self.index <= len(self.cards) else None
+
+    @property
+    def next_card(self):
+        return self.cards[self.index + 1][0] if self.index + 1 < len(self.cards) else None
 
     @property
     def answer(self):
@@ -133,6 +144,7 @@ class SpellingRound:
         self.typed += key
         if len(self.typed) == len(self.answer):
             self.phase = "correct"
+            self.completed.add(self.index)
             self.totals["words"] += 1
         return self.phase, ""
 
@@ -145,11 +157,34 @@ class SpellingRound:
             self.typed = self.bad_key = ""
             self.phase = "typing"
 
+    def set_loop_times(self, times):
+        if times in (0, 1, 3, 5):
+            self.loop_times = times
+            if times and self.loop_count > times:
+                self.loop_count = times
+
+    def jump(self, index):
+        if not self.cards or index < 0 or index >= len(self.cards):
+            return False
+        self.index = index
+        self.loop_count = 1
+        self.typed = self.bad_key = ""
+        self.word_errors = 0
+        self.ended = None
+        self.phase = "typing"
+        return True
+
     def advance(self, skip=False):
         if self.phase == "finished" or (self.phase != "correct" and not skip):
             return
+        if not skip and self.phase == "correct" and (self.loop_times == 0 or self.loop_count < self.loop_times):
+            self.loop_count += 1
+            self.typed = self.bad_key = ""
+            self.phase = "typing"
+            return
         self.skipped += self.phase != "correct"
         self.index += 1
+        self.loop_count = 1
         self.typed = self.bad_key = ""
         self.word_errors = 0
         self.phase = "typing" if self.index < len(self.cards) else "finished"

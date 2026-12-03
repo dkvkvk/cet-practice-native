@@ -18,7 +18,7 @@
   const SETTINGS = {
     accent: "us", auto_read: false, repeat_audio: false, key_sound: true, error_sound: false,
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
-    dictation_show_phonetics: false,
+    dictation_show_phonetics: false, loop_times: 1,
   };
   const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
   const lookup = (map, key, fallback) => own(map, key) ? map[key] : fallback;
@@ -62,6 +62,7 @@
     if (key === "accent") return value === "us" || value === "uk";
     if (key === "mask") return typeof value === "string" && own(core.MASKS, value);
     if (key === "active_book") return value === "" || core.validBookId(value);
+    if (key === "loop_times") return Number.isInteger(value) && [0, 1, 3, 5].includes(value);
     return typeof value === "boolean";
   }
 
@@ -446,7 +447,7 @@
     });
   }
 
-  function topMissedLetters(study, limit = 5) {
+  function allMissedLetters(study) {
     const counts = {};
     for (const book of Object.values(study.book_progress)) {
       for (const replicas of Object.values(book.wrong || {})) {
@@ -460,11 +461,56 @@
         }
       }
     }
-    return Object.entries(counts).sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).slice(0, limit);
+    return counts;
+  }
+
+  function topMissedLetters(study, limit = 5) {
+    return Object.entries(allMissedLetters(study)).sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).slice(0, limit);
+  }
+
+  function errorWords(study, personalRows = [], loadedBooks = {}) {
+    const metaByKey = newMap();
+    for (const rows of Object.values(loadedBooks || {})) {
+      for (const row of rows || []) {
+        const key = core.wordKey(row.term);
+        if (!metaByKey[key] || (!metaByKey[key].meaning && row.meaning)) metaByKey[key] = row;
+      }
+    }
+    const entries = newMap();
+    for (const row of personalRows || []) {
+      const projected = projectWord(study, row);
+      const key = core.wordKey(projected.term);
+      metaByKey[key] = projected;
+      if ((projected.wrong_count || 0) > 0) entries[key] = { ...projected };
+    }
+    for (const [bookId, progress] of Object.entries(study.book_progress)) {
+      const bookRows = newMap();
+      for (const row of (loadedBooks && loadedBooks[bookId]) || []) bookRows[core.wordKey(row.term)] = row;
+      for (const termKey of Object.keys(progress.wrong || {})) {
+        const mistakes = wordMistakes(study, bookId, termKey);
+        if (!mistakes.wrong_count) continue;
+        const base = bookRows[termKey] || metaByKey[termKey] || { term: termKey, meaning: "" };
+        if (!entries[termKey]) {
+          entries[termKey] = { ...base, ...mistakes };
+        } else if (bookId !== PERSONAL_BOOK) {
+          const existing = entries[termKey];
+          const merged = { ...(existing.letter_mistakes || {}) };
+          for (const [pair, hits] of Object.entries(mistakes.letter_mistakes || {})) {
+            merged[pair] = Math.min(MAX_COUNT, (merged[pair] || 0) + hits);
+          }
+          existing.wrong_count = Math.min(MAX_COUNT, (existing.wrong_count || 0) + mistakes.wrong_count);
+          const kept = {};
+          for (const k of Object.keys(merged).sort().slice(0, MAX_PAIRS)) kept[k] = merged[k];
+          existing.letter_mistakes = kept;
+        }
+      }
+    }
+    return Object.values(entries).sort((a, b) => (b.wrong_count || 0) - (a.wrong_count || 0) || (a.term.toLowerCase() < b.term.toLowerCase() ? -1 : 1));
   }
 
   root.VerbaVocabStudy = {
     PERSONAL_BOOK, normalize, merge, checkSyncStudy, cardMistakes, mergeCardMistakes, projectWord,
-    book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, spellingDays, topMissedLetters,
+    book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, spellingDays,
+    allMissedLetters, topMissedLetters, errorWords,
   };
 })(typeof window !== "undefined" ? window : globalThis);

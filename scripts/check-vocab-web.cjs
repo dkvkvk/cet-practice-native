@@ -384,3 +384,62 @@ test("pronunciation falls back to the selected local voice and ignores late medi
   assert.equal(utterances[0].voice.lang, "en-GB");
   audio.stop();
 });
+
+test("spelling loop_times, jump, errorWords, and allMissedLetters work and sync strictly", () => {
+  let now = 0;
+  const rows = [
+    { term: "hi", meaning: "你好" },
+    { term: "go", meaning: "走" },
+  ];
+  const round = new core.SpellingRound(rows, true, () => now, 3);
+  assert.equal(round.prevCard, null);
+  assert.equal(round.nextCard.term, "go");
+  assert.equal(round.loopTimes, 3);
+  assert.equal(round.loopCount, 1);
+  assert.equal(round.input("hi").type, "correct");
+  assert.equal(round.completed.has(0), true);
+  round.advance(false);
+  assert.equal(round.index, 0);
+  assert.equal(round.loopCount, 2);
+  assert.equal(round.input("hi").type, "correct");
+  round.advance(false);
+  assert.equal(round.index, 0);
+  assert.equal(round.loopCount, 3);
+  assert.equal(round.input("hi").type, "correct");
+  round.advance(false);
+  assert.equal(round.index, 1);
+  assert.equal(round.loopCount, 1);
+  assert.equal(round.prevCard.term, "hi");
+  assert.equal(round.nextCard, null);
+
+  round.setLoopTimes(0);
+  assert.equal(round.input("go").type, "correct");
+  round.advance(false);
+  assert.equal(round.index, 1);
+  assert.equal(round.loopCount, 2);
+  round.advance(true);
+  assert.equal(round.phase, "finished");
+
+  assert.equal(round.jump(0), true);
+  assert.equal(round.index, 0);
+  assert.equal(round.phase, "typing");
+  assert.equal(round.jump(99), false);
+
+  const p = study.normalize({});
+  assert.equal(study.setting(p, "loop_times"), 1);
+  study.setSetting(p, "loop_times", 5, 10);
+  assert.equal(study.setting(study.normalize(p, true), "loop_times"), 5);
+  assert.throws(() => study.normalize({ settings: { loop_times: { value: 9, at: 1 } } }, true));
+
+  study.record(p, "web", "wordbook", { term: "hi" }, false, "h>j", { keystrokes: 2, errors: 1 }, "2026-12-03");
+  study.record(p, "web", "CET4_T", { term: "go" }, false, "g>h", { keystrokes: 2, errors: 1 }, "2026-12-03");
+  study.record(p, "web", "CET4_T", { term: "go" }, false, "o>p", { keystrokes: 2, errors: 1 }, "2026-12-03");
+  const missed = study.allMissedLetters(p);
+  assert.deepEqual(missed, { H: 1, G: 1, O: 1 });
+  const errs = study.errorWords(p, [{ term: "hi", meaning: "你好" }], { CET4_T: [{ term: "go", meaning: "走" }] });
+  assert.equal(errs.length, 2);
+  assert.equal(errs[0].term, "go");
+  assert.equal(errs[0].wrong_count, 2);
+  assert.equal(errs[1].term, "hi");
+  assert.equal(errs[1].wrong_count, 1);
+});

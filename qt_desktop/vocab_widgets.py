@@ -214,11 +214,120 @@ class PeekButton(QPushButton):
         super().leaveEvent(event)
 
 
+class WordListDialog(QDialog):
+    def __init__(self, exercise, *, dictation=False, speak=None, parent=None):
+        super().__init__(parent)
+        self.exercise = exercise
+        self.speak = speak
+        self.chosen_index = None
+        self.setWindowTitle(f"本轮词表（{len(exercise.cards)} 词）")
+        self.resize(640, 500)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(22, 20, 22, 20)
+        body.addWidget(label(f"本轮词表（{len(exercise.cards)} 词）", "Heading"))
+        hint = "默写模式下未拼完的词条已隐藏英文，点击可朗读或跳转练习。" if dictation else "双击或选中词条即可跳转练习，也可随时朗读发音。"
+        body.addWidget(label(hint, "Muted"))
+        self.list = table(["#", "单词", "中文释义", "状态"])
+        self.list.setAccessibleName("本轮词表")
+        self.list.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        rows = []
+        for idx, (row, _) in enumerate(exercise.cards):
+            done = idx in exercise.completed
+            wrong = sum(exercise.mistakes.get(idx, {}).values())
+            masked = dictation and not done
+            status = []
+            if idx == exercise.index:
+                status.append("当前")
+            elif done:
+                status.append("已拼")
+            if wrong:
+                status.append(f"错 {wrong} 次")
+            rows.append((
+                str(idx + 1),
+                "••••••" if masked else row["term"],
+                row.get("meaning") or "暂无释义",
+                " · ".join(status) or "待练",
+            ))
+        set_rows(self.list, rows)
+        if exercise.cards and exercise.index < len(exercise.cards):
+            self.list.selectRow(exercise.index)
+        self.list.cellDoubleClicked.connect(lambda row, *_: self.choose(row))
+        body.addWidget(self.list, 1)
+        speak_btn = button("朗读选中", self.speak_selected, "AccentSoft")
+        jump_btn = button("跳到此词", lambda: self.choose(self.list.currentRow()), "Primary")
+        close_btn = button("关闭", self.reject, "Quiet")
+        body.addLayout(toolbar(speak_btn, None, close_btn, jump_btn))
+
+    def speak_selected(self):
+        row = self.list.currentRow()
+        if self.speak and 0 <= row < len(self.exercise.cards):
+            self.speak(self.exercise.cards[row][0]["term"])
+
+    def choose(self, row):
+        if 0 <= row < len(self.exercise.cards):
+            self.chosen_index = row
+            self.accept()
+
+
+class ErrorBookDialog(QDialog):
+    def __init__(self, rows, *, speak=None, parent=None):
+        super().__init__(parent)
+        self.rows = rows
+        self.speak = speak
+        self.start_practice = False
+        self.setWindowTitle(f"错词集中营（{len(rows)} 词）")
+        self.resize(680, 520)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(22, 20, 22, 20)
+        body.addWidget(label(f"错词集中营（{len(rows)} 词）", "Heading"))
+        body.addWidget(label("按累计错按次数倒序排列，支持一键开启高频错词专练。", "Muted"))
+        self.list = table(["单词", "中文释义", "错次", "常见错按"])
+        self.list.setAccessibleName("错词集中营列表")
+        self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        table_rows = []
+        for row in rows:
+            pairs = "，".join(
+                f"{p[0].replace(' ', '空格')}→{p[2].replace(' ', '空格')}×{hits}"
+                for p, hits in list(row.get("letter_mistakes", {}).items())[:4]
+            )
+            table_rows.append((
+                row["term"],
+                row.get("meaning") or "暂无释义",
+                str(row.get("wrong_count", 0)),
+                pairs or "—",
+            ))
+        set_rows(self.list, table_rows)
+        if rows:
+            self.list.selectRow(0)
+        body.addWidget(self.list, 1)
+        speak_btn = button("朗读选中", self.speak_selected, "AccentSoft")
+        speak_btn.setEnabled(bool(rows))
+        practice_btn = button("开始专练错词", self.begin_practice, "Primary")
+        practice_btn.setEnabled(bool(rows))
+        close_btn = button("关闭", self.reject, "Quiet")
+        body.addLayout(toolbar(speak_btn, None, close_btn, practice_btn))
+
+    def speak_selected(self):
+        row = self.list.currentRow()
+        if self.speak and 0 <= row < len(self.rows):
+            self.speak(self.rows[row]["term"])
+
+    def begin_practice(self):
+        if self.rows:
+            self.start_practice = True
+            self.accept()
+
+
 class SpellingPanel:
     def __init__(self, page):
         self.widget, body = box("Flashcard", 22, 10)
-        self.exercise, content = box("Flat", 0, 11)
+        self.exercise, content = box("Flat", 0, 10)
         body.addWidget(self.exercise, 1)
+        self.prev_btn = button("", page.jump_prev, "Quiet")
+        self.next_btn = button("", page.jump_next, "Quiet")
+        self.prev_btn.hide()
+        self.next_btn.hide()
+        content.addLayout(toolbar(self.prev_btn, None, self.next_btn))
         content.addStretch(1)
         self.meaning = reader()
         self.meaning.setObjectName("CardMeaning")
@@ -251,9 +360,16 @@ class SpellingPanel:
         content.addWidget(self.status)
         content.addStretch(1)
         self.audio = button("朗读 · Ctrl+J", page.speak, "AccentSoft")
+        self.wordlist = button("本轮词表", page.open_wordlist, "Quiet")
         self.collect = button("收入生词本", page.collect_word)
         self.skip = button("跳过", lambda: page.advance_typing(skip=True), "Quiet")
-        content.addLayout(toolbar(self.audio, self.peek, None, self.collect, self.skip))
+        content.addLayout(toolbar(self.audio, self.peek, self.wordlist, None, self.collect, self.skip))
+        self.speed_bar = label("", "Muted")
+        self.speed_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        speed_font = QFont("Consolas", 9)
+        speed_font.setStyleHint(QFont.StyleHint.Monospace)
+        self.speed_bar.setFont(speed_font)
+        content.addWidget(self.speed_bar)
         self.results, summary = box("Flat", 0, 8)
         self.metrics = label("", "Heading")
         self.wrong = reader()

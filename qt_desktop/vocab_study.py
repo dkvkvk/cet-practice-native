@@ -25,7 +25,7 @@ LOCAL_BOOK = re.compile(r"local-[0-9a-f]{64}", re.ASCII)
 SETTINGS = {
     "accent": "us", "auto_read": False, "repeat_audio": False, "key_sound": True, "error_sound": False,
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
-    "dictation_show_phonetics": False,
+    "dictation_show_phonetics": False, "loop_times": 1,
 }
 
 
@@ -77,6 +77,8 @@ def _valid_setting(key, value):
         return isinstance(value, str) and value in MASKS
     if key == "active_book":
         return value == "" or valid_book_id(value)
+    if key == "loop_times":
+        return type(value) is int and value in {0, 1, 3, 5}
     return type(value) is bool
 
 
@@ -352,7 +354,7 @@ def spelling_days(study, days, today=None):
                       _unfold_replicas(study["daily_stats"].get(day.isoformat(), {})).values())) for day in dates]
 
 
-def top_missed_letters(study, limit=5):
+def all_missed_letters(study):
     counts = Counter()
     for book in study["book_progress"].values():
         for replicas in book.get("wrong", {}).values():
@@ -360,7 +362,45 @@ def top_missed_letters(study, limit=5):
                 for pair, hits in row.get("letters", {}).items():
                     if pair[0].isascii() and pair[0].isalpha():
                         counts[pair[0].upper()] += hits
-    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
+    return dict(counts)
+
+
+def top_missed_letters(study, limit=5):
+    return sorted(all_missed_letters(study).items(), key=lambda item: (-item[1], item[0]))[:limit]
+
+
+def error_words(study, personal_rows=(), loaded_books=None):
+    loaded = loaded_books or {}
+    meta_by_key = {}
+    for rows in loaded.values():
+        for row in rows:
+            key = word_key(row["term"])
+            if key not in meta_by_key or (not meta_by_key[key].get("meaning") and row.get("meaning")):
+                meta_by_key[key] = row
+    entries = {}
+    for row in personal_rows:
+        projected = project_word(study, row)
+        key = word_key(projected["term"])
+        meta_by_key[key] = projected
+        if projected.get("wrong_count", 0) > 0:
+            entries[key] = dict(projected)
+    for book_id, book in study["book_progress"].items():
+        book_rows = {word_key(r["term"]): r for r in loaded.get(book_id, ())}
+        for term_key in book.get("wrong", {}):
+            mistakes = word_mistakes(study, book_id, term_key)
+            if not mistakes["wrong_count"]:
+                continue
+            base = book_rows.get(term_key) or meta_by_key.get(term_key) or {"term": term_key, "meaning": ""}
+            if term_key not in entries:
+                entries[term_key] = dict(base, **mistakes)
+            elif book_id != PERSONAL_BOOK:
+                existing = entries[term_key]
+                merged_letters = dict(existing.get("letter_mistakes", {}))
+                for pair, hits in mistakes["letter_mistakes"].items():
+                    merged_letters[pair] = min(MAX_COUNT, merged_letters.get(pair, 0) + hits)
+                existing["wrong_count"] = min(MAX_COUNT, existing.get("wrong_count", 0) + mistakes["wrong_count"])
+                existing["letter_mistakes"] = {k: merged_letters[k] for k in sorted(merged_letters)[:MAX_PAIRS]}
+    return sorted(entries.values(), key=lambda item: (-item.get("wrong_count", 0), item["term"].lower()))
 
 
 class VocabStudy:

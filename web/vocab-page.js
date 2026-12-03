@@ -6,6 +6,7 @@
   const scores = window.VerbaVocabStudy;
   const dicts = window.VerbaDicts;
   const MODES = [["flash", "闪卡回忆"], ["spelling", "拼写练习"], ["dictation", "默写模式"]];
+  const LOOP_OPTIONS = [[1, "1 次"], [3, "3 次"], [5, "5 次"], [0, "无限循环"]];
   const OPTIONS = [
     ["auto_read", "自动朗读下一词"], ["repeat_audio", "循环朗读"], ["key_sound", "打字按键音效"],
     ["error_sound", "错误提示音"], ["peek", "按住 Tab 或悬停偷看"], ["ignore_case", "忽略大小写"],
@@ -121,6 +122,7 @@
       this.fullRound = [];
       this.round = null;
       this.timer = null;
+      this.speedTimer = null;
       this.slotNodes = null;
       this.slotWord = "";
       this.slotMask = "";
@@ -183,6 +185,7 @@
 
     parkRound() {
       clearTimeout(this.timer);
+      this.stopSpeedTimer();
       if (this.round) this.round.pause();
       if (this.round && this.round.phase === "wrong") this.round.retry();
       if (this.round && this.round.phase === "correct") this.round.advance();
@@ -193,6 +196,7 @@
 
     suspend() {
       this.backgrounded = true;
+      this.stopSpeedTimer();
       if (this.round) this.round.pause();
       if (this.root) this.record();
       this.peek(false);
@@ -201,7 +205,38 @@
     resume() {
       if (document.hidden) return;
       this.backgrounded = false;
-      if (this.root && !this.library && this.round) this.round.resume();
+      if (this.root && !this.library && this.round) {
+        this.round.resume();
+        if (this.round.current && this.el("vocab-speed-bar")) this.startSpeedTimer();
+      }
+    }
+
+    startSpeedTimer() {
+      this.stopSpeedTimer();
+      this.updateSpeedBar();
+      this.speedTimer = setInterval(() => this.updateSpeedBar(), 1000);
+    }
+
+    stopSpeedTimer() {
+      if (this.speedTimer !== null) {
+        clearInterval(this.speedTimer);
+        this.speedTimer = null;
+      }
+    }
+
+    updateSpeedBar() {
+      const bar = this.el("vocab-speed-bar");
+      if (!bar || !this.round || !this.round.current) {
+        this.stopSpeedTimer();
+        return;
+      }
+      const metrics = this.round.metrics();
+      const s = core.score(metrics);
+      const sec = Math.floor(metrics.elapsed_ms / 1000);
+      const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+      const ss = String(sec % 60).padStart(2, "0");
+      const text = `用时 ${mm}:${ss} · ${s.wpm} WPM · 正确率 ${accuracy(s.accuracy)}`;
+      if (bar.textContent !== text) bar.textContent = text;
     }
 
     async restoreOnEntry() {
@@ -271,6 +306,7 @@
               <p class="page-sub" id="vocab-personal-count">待复习 ${this.due().length} 词 · 生词本 ${this.snapshot.vocabulary.length} 词</p>
             </div>
             <div class="row">
+              <button class="btn-quiet" id="vocab-errorbook-open">错词集中营</button>
               ${this.source ? "" : `<button class="btn-quiet" id="vocab-library-open">${this.library ? "返回练习" : "生词本管理"}</button>`}
               <button class="btn-secondary" id="vocab-directory-open">精选词库</button>
             </div>
@@ -289,6 +325,9 @@
               ${this.mode === "dictation" ? `<label class="vocab-inline">默写档位 <select class="select-control" id="vocab-mask">
                 ${Object.entries(core.MASKS).map(([value, name]) => `<option value="${value}">${name}</option>`).join("")}
               </select></label>` : ""}
+              ${flash ? "" : `<label class="vocab-inline">循环 <select class="select-control" id="vocab-loop">
+                ${LOOP_OPTIONS.map(([value, name]) => `<option value="${value}">${name}</option>`).join("")}
+              </select></label>`}
               <details id="vocab-options">
                 <summary>练习设置</summary>
                 <div class="vocab-preferences">
@@ -302,8 +341,11 @@
           <div id="vocab-exercise-page"></div>`}
           <p id="vocab-notice" class="muted" role="status">${this.escape(this.notification)}</p>
           <dialog id="vocab-directory" aria-labelledby="vocab-directory-title" class="vocab-directory"></dialog>
+          <dialog id="vocab-wordlist" aria-labelledby="vocab-wordlist-title" class="vocab-directory vocab-sheet"></dialog>
+          <dialog id="vocab-errorbook" aria-labelledby="vocab-errorbook-title" class="vocab-directory vocab-sheet"></dialog>
         </div>`;
       this.el("vocab-directory-open").onclick = () => this.openDirectory();
+      this.el("vocab-errorbook-open").onclick = () => this.openErrorBook();
       const library = this.el("vocab-library-open");
       if (library) library.onclick = () => this.toggleLibrary();
       if (this.library) {
@@ -325,6 +367,19 @@
         mask.value = this.setting("mask");
         mask.onchange = () => {
           scores.setSetting(this.study, "mask", mask.value);
+          this.save();
+          this.refreshTyping();
+          const input = this.el("vocab-input");
+          if (input) input.focus({ preventScroll: true });
+        };
+      }
+      const loopSelect = this.el("vocab-loop");
+      if (loopSelect) {
+        loopSelect.value = String(this.setting("loop_times"));
+        loopSelect.onchange = () => {
+          const times = Number(loopSelect.value);
+          scores.setSetting(this.study, "loop_times", times);
+          if (this.round) this.round.setLoopTimes(times);
           this.save();
           this.refreshTyping();
           const input = this.el("vocab-input");
@@ -863,7 +918,7 @@
       const source = rows || (this.source ? this.chapterRows() : this.personalPool().slice(0, core.CHAPTER_SIZE));
       if (!wrongOnly) this.fullRound = source.slice();
       const ordered = this.setting("shuffle") ? shuffle(source.slice()) : source;
-      this.round = new core.SpellingRound(ordered, this.setting("ignore_case"));
+      this.round = new core.SpellingRound(ordered, this.setting("ignore_case"), undefined, this.setting("loop_times"));
     }
 
     continueRound() {
@@ -887,6 +942,7 @@
 
     finishRound() {
       clearTimeout(this.timer);
+      this.stopSpeedTimer();
       this.record();
       this.round = null;
       this.peek(false);
@@ -900,7 +956,11 @@
         return;
       }
       stage.innerHTML = `<section class="vocab-card" aria-label="拼写区">
-        <p class="muted" id="vocab-typing-progress"></p>
+        <div class="vocab-card-top">
+          <button type="button" class="vocab-neighbor-btn" id="vocab-prev-word" hidden></button>
+          <p class="muted" id="vocab-typing-progress"></p>
+          <button type="button" class="vocab-neighbor-btn" id="vocab-next-word" hidden></button>
+        </div>
         <p class="vocab-meaning" id="vocab-typing-meaning"></p>
         <div class="vocab-phones-wrap"><p class="muted vocab-phones" id="vocab-typing-phones"></p></div>
         <div class="vocab-slots" id="vocab-slots" aria-label="字母槽位"></div>
@@ -910,10 +970,12 @@
         <div class="row vocab-centered">
           <button id="vocab-speak" class="btn-secondary">朗读 · Ctrl+J</button>
           <button id="vocab-peek-button" class="btn-quiet">按住 Tab / 悬停偷看</button>
+          <button id="vocab-wordlist-open" class="btn-quiet">本轮词表</button>
           ${this.source ? '<button id="vocab-collect" class="btn-quiet">收入生词本</button>' : ""}
           <button id="vocab-skip" class="btn-quiet">跳过</button>
           <button id="ask-word-ai" class="btn-quiet">问 AI 助记</button>
         </div>
+        <div class="vocab-speed-bar mono muted" id="vocab-speed-bar"></div>
         <div id="vocab-audio-status" class="muted" role="status"></div>
         <div id="vocab-typing-context"></div>
       </section>`;
@@ -931,7 +993,11 @@
       peek.onkeydown = (event) => { if (event.key === " " || event.key === "Enter") this.peek(true); };
       peek.onkeyup = (event) => { if (event.key === " " || event.key === "Enter") this.peek(false); };
       this.el("vocab-skip").onclick = () => this.advanceTyping(true);
+      this.el("vocab-wordlist-open").onclick = () => this.openWordList();
+      this.el("vocab-prev-word").onclick = () => { if (this.round && this.round.index > 0) this.jumpToWord(this.round.index - 1); };
+      this.el("vocab-next-word").onclick = () => { if (this.round && this.round.index + 1 < this.round.cards.length) this.jumpToWord(this.round.index + 1); };
       this.typingCard();
+      this.startSpeedTimer();
     }
 
     bindInput() {
@@ -1060,13 +1126,151 @@
         if (node.className !== cls) node.className = cls;
         if (node.textContent !== display) node.textContent = display;
       }
+      const loopSuffix = exercise.loopTimes === 0
+        ? " · 无限循环 第 " + exercise.loopCount + " 遍"
+        : exercise.loopTimes > 1 ? " · 第 " + exercise.loopCount + " / " + exercise.loopTimes + " 遍" : "";
       const progressText = "本轮 " + exercise.index + " / " + exercise.cards.length +
-        " · " + exercise.totals.errors + " 次错按";
+        " · " + exercise.totals.errors + " 次错按" + loopSuffix;
       const progress = this.el("vocab-typing-progress");
       if (progress.textContent !== progressText) progress.textContent = progressText;
+      const prevBtn = this.el("vocab-prev-word");
+      if (prevBtn) {
+        const prev = exercise.prevCard;
+        prevBtn.hidden = !prev;
+        if (prev) {
+          const text = "← " + prev.term;
+          if (prevBtn.textContent !== text) prevBtn.textContent = text;
+          prevBtn.title = "跳回上一词：" + prev.term;
+        }
+      }
+      const nextBtn = this.el("vocab-next-word");
+      if (nextBtn) {
+        const next = exercise.nextCard;
+        nextBtn.hidden = !next;
+        if (next) {
+          const preview = this.mode === "dictation"
+            ? ((next.meaning || "下一词").split(/[；;，,\n]/)[0].slice(0, 10) || "下一词")
+            : next.term;
+          const text = preview + " →";
+          if (nextBtn.textContent !== text) nextBtn.textContent = text;
+          nextBtn.title = this.mode === "dictation" ? "跳至下一词" : "跳至下一词：" + next.term;
+        }
+      }
       const feedbackText = message || ROUND_LABELS[exercise.phase];
       const feedback = this.el("vocab-feedback");
       if (feedback.textContent !== feedbackText) feedback.textContent = feedbackText;
+      this.updateSpeedBar();
+    }
+
+    jumpToWord(index) {
+      if (!this.round || !this.round.jump(index)) return;
+      clearTimeout(this.timer);
+      this.peek(false);
+      this.typingCard();
+      const input = this.el("vocab-input");
+      if (input && !this.backgrounded) input.focus({ preventScroll: true });
+      this.nextAudio();
+    }
+
+    openWordList() {
+      const dialog = this.el("vocab-wordlist");
+      if (!dialog || !this.round) return;
+      const e = this.escape;
+      const dictation = this.mode === "dictation";
+      const rows = this.round.cards.map(({ row }, index) => {
+        const isCurrent = index === this.round.index;
+        const done = this.round.completed.has(index);
+        const mistakes = this.round.mistakes.get(index);
+        const wrongCount = mistakes ? Object.values(mistakes).reduce((sum, n) => sum + n, 0) : 0;
+        const masked = dictation && !done;
+        const badge = isCurrent ? '<span class="vocab-badge badge-active">当前</span>'
+          : done ? '<span class="vocab-badge badge-done">已拼</span>' : "";
+        const wrongBadge = wrongCount ? `<span class="vocab-badge badge-warn">错 ${wrongCount} 次</span>` : "";
+        const termText = masked ? "••••••" : e(row.term);
+        return `<li class="${isCurrent ? "is-current" : ""}">
+          <div class="vocab-sheet-main">
+            <div class="row vocab-sheet-title"><span class="mono muted">${index + 1}.</span><strong>${termText}</strong>${badge}${wrongBadge}</div>
+            ${!masked && (row.usphone || row.ukphone) ? `<div class="muted vocab-sheet-phone">${this.phonetics(row)}</div>` : ""}
+            <div class="muted">${e(row.meaning || "暂无释义")}</div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn-quiet" data-wl-speak="${index}">朗读</button>
+            <button type="button" class="btn-secondary" data-wl-jump="${index}" ${isCurrent ? "disabled" : ""}>跳转</button>
+          </div>
+        </li>`;
+      }).join("");
+      dialog.innerHTML = `
+        <form method="dialog" class="row space-between">
+          <h2 class="card-title" id="vocab-wordlist-title">本轮词表（${this.round.cards.length} 词）</h2>
+          <button class="btn-quiet">关闭</button>
+        </form>
+        <p class="muted">${dictation ? "默写模式下未拼完的词条已隐藏英文，点击可朗读或跳转练习。" : "点击朗读发音，或直接跳转到任意词条练习。"}</p>
+        <ul class="vocab-sheet-list">${rows}</ul>`;
+      dialog.onclick = (event) => {
+        const speakBtn = event.target.closest("[data-wl-speak]");
+        if (speakBtn) {
+          const item = this.round && this.round.cards[Number(speakBtn.dataset.wlSpeak)];
+          if (item) this.audio.speak(item.row.term, this.setting("accent"), false);
+          return;
+        }
+        const jumpBtn = event.target.closest("[data-wl-jump]");
+        if (jumpBtn) {
+          dialog.close();
+          this.jumpToWord(Number(jumpBtn.dataset.wlJump));
+        }
+      };
+      dialog.showModal();
+    }
+
+    openErrorBook() {
+      const dialog = this.el("vocab-errorbook");
+      if (!dialog) return;
+      const e = this.escape;
+      const loaded = this.source ? { [this.id]: this.source.words } : {};
+      const list = scores.errorWords(this.study, this.snapshot.vocabulary, loaded);
+      const labelKey = (char) => char === " " ? "空格" : e(char);
+      const rows = list.length ? list.map((row, index) => {
+        const pairs = Object.entries(row.letter_mistakes || {}).slice(0, 4)
+          .map(([pair, hits]) => `${labelKey(pair[0])} → ${labelKey(pair[2])} ×${hits}`).join("，");
+        return `<li>
+          <div class="vocab-sheet-main">
+            <div class="row vocab-sheet-title"><span class="mono muted">${index + 1}.</span><strong>${e(row.term)}</strong>
+              <span class="vocab-badge badge-warn">错 ${row.wrong_count} 次</span></div>
+            <div class="muted">${e(row.meaning || "暂无释义")}</div>
+            ${pairs ? `<div class="muted vocab-sheet-pairs">${pairs}</div>` : ""}
+          </div>
+          <div class="row">
+            <button type="button" class="btn-quiet" data-eb-speak="${index}">朗读</button>
+          </div>
+        </li>`;
+      }).join("") : '<li class="muted">目前没有错词记录，继续保持！</li>';
+      dialog.innerHTML = `
+        <form method="dialog" class="row space-between">
+          <h2 class="card-title" id="vocab-errorbook-title">错词集中营（${list.length} 词）</h2>
+          <button class="btn-quiet">关闭</button>
+        </form>
+        <div class="row space-between vocab-sheet-head">
+          <p class="muted" style="margin:0;">按累计错按次数倒序排列，支持一键专练高频错词。</p>
+          <button type="button" id="vocab-errorbook-start" class="btn-primary" ${list.length ? "" : "disabled"}>开始专练错词</button>
+        </div>
+        <ul class="vocab-sheet-list">${rows}</ul>`;
+      const startBtn = dialog.querySelector("#vocab-errorbook-start");
+      if (startBtn) {
+        startBtn.onclick = () => {
+          dialog.close();
+          const batch = list.slice(0, core.CHAPTER_SIZE);
+          if (this.mode === "flash") this.setMode("spelling", batch);
+          else this.startTyping(batch, true);
+        };
+      }
+      dialog.onclick = (event) => {
+        const speakBtn = event.target.closest("[data-eb-speak]");
+        if (speakBtn) {
+          const item = list[Number(speakBtn.dataset.ebSpeak)];
+          if (item) this.audio.speak(item.term, this.setting("accent"), false);
+        }
+      };
+      dialog.showModal();
     }
 
     imeHint() {
@@ -1142,6 +1346,7 @@
     }
 
     renderReport(stage) {
+      this.stopSpeedTimer();
       const run = this.round;
       if (!run.cards.length) {
         stage.innerHTML = '<div class="card"><p class="muted">当前范围没有可拼写的单词。可添加生词或打开精选词库。</p></div>';
@@ -1197,7 +1402,11 @@
     }
 
     keydown(event) {
-      if (!this.root || this.library || this.el("vocab-directory").open) return;
+      if (!this.root || this.library) return;
+      for (const id of ["vocab-directory", "vocab-wordlist", "vocab-errorbook"]) {
+        const dlg = this.el(id);
+        if (dlg && dlg.open) return;
+      }
       const input = this.el("vocab-input");
       if (event.target === input && event.key === "Tab" && !event.shiftKey && this.peekAvailable()) {
         event.preventDefault();

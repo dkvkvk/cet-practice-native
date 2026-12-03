@@ -615,6 +615,10 @@
     const spelling = skills.dailySummary(study, spellingDays);
     const activity = skills.spellingDays(study, spellingDays);
     const mistakes = skills.topMissedLetters(study);
+    const allMissed = skills.allMissedLetters(study);
+    const maxMissed = Math.max(0, ...Object.values(allMissed));
+    const keyLevel = (count) => !count || !maxMissed ? 0 : count / maxMissed <= 0.34 ? 1 : count / maxMissed <= 0.67 ? 2 : 3;
+    const qwertyRows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
     const level = (keys) => keys === 0 ? 0 : keys < 20 ? 1 : keys < 60 ? 2 : 3;
     root.innerHTML = `
       <div class="page-header">
@@ -649,6 +653,14 @@
         <h3 class="spelling-mistakes-title">累计易错字母</h3>
         ${mistakes.length ? `<ol class="spelling-mistakes">${mistakes.map(([letter, count]) =>
           `<li><strong>${letter}</strong> <span>${count} 次</span></li>`).join("")}</ol>` : '<p class="muted">暂无错按字母。</p>'}
+        <h3 class="spelling-mistakes-title" style="margin-top:14px;">QWERTY 键位错按热力图</h3>
+        <div class="qwerty-heatmap" role="group" aria-label="QWERTY 键盘键位错按热力图">
+          ${qwertyRows.map((row) => `<div class="qwerty-row">${Array.from(row, (ch) => {
+            const count = allMissed[ch] || 0;
+            const detail = `${ch} 键 · 累计错按 ${count} 次`;
+            return `<span class="qwerty-key" data-level="${keyLevel(count)}" title="${detail}" aria-label="${detail}"><span>${ch}</span>${count ? `<small>${count}</small>` : ""}</span>`;
+          }).join("")}</div>`).join("")}
+        </div>
       </section>
       <div class="card">
         <h2 class="card-title">跨端数据状态</h2>

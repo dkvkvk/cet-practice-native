@@ -28,8 +28,8 @@ from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words,
                          local_book_id, parse_mirror, source_urls)
 from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, masked_letters, pronunciation_url,
                             score, speech_term, spelling_answer)
-from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, daily_summary, merge_study, normalize_study,
-                         spelling_days, top_missed_letters, word_mistakes)
+from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, all_missed_letters, daily_summary, error_words,
+                         merge_study, normalize_study, spelling_days, top_missed_letters, word_mistakes)
 from vocab_widgets import VocabularyDirectory
 from vocabulary import VocabularyPage, WordBook
 
@@ -609,6 +609,49 @@ VerbaDicts.localBookId(rows, null).then((id) => process.stdout.write(JSON.string
         self.assertEqual(word_mistakes(stored, PERSONAL_BOOK, "echo")["letter_mistakes"], {"c>x": 2})
         self.assertEqual(daily_summary(stored, 1)["keystrokes"], 5)
         self.assertEqual(daily_summary(stored, 1)["errors"], 2)
+
+    def test_loop_times_jump_error_book_and_qwerty_heatmap(self):
+        rows = [{"term": "hi", "meaning": "你好"}, {"term": "go", "meaning": "走"}]
+        run = SpellingRound(rows, loop_times=3)
+        self.assertIsNone(run.prev_card)
+        self.assertEqual(run.next_card["term"], "go")
+        self.assertEqual(run.input("hi")[0], "correct")
+        self.assertIn(0, run.completed)
+        run.advance(False)
+        self.assertEqual((run.index, run.loop_count), (0, 2))
+        self.assertEqual(run.input("hi")[0], "correct")
+        run.advance(False)
+        self.assertEqual((run.index, run.loop_count), (0, 3))
+        self.assertEqual(run.input("hi")[0], "correct")
+        run.advance(False)
+        self.assertEqual((run.index, run.loop_count), (1, 1))
+        self.assertEqual(run.prev_card["term"], "hi")
+        self.assertIsNone(run.next_card)
+
+        run.set_loop_times(0)
+        self.assertEqual(run.input("go")[0], "correct")
+        run.advance(False)
+        self.assertEqual((run.index, run.loop_count), (1, 2))
+        run.advance(True)
+        self.assertEqual(run.phase, "finished")
+
+        self.assertTrue(run.jump(0))
+        self.assertEqual((run.index, run.phase), (0, "typing"))
+        self.assertFalse(run.jump(99))
+
+        study = VocabStudy(self.profile)
+        self.assertEqual(study.setting("loop_times"), 1)
+        study.set_setting("loop_times", 5)
+        self.assertEqual(normalize_study(study.data, strict=True)["settings"]["loop_times"]["value"], 5)
+        with self.assertRaises(ValueError):
+            normalize_study({"settings": {"loop_times": {"value": 9, "at": 1}}}, strict=True)
+
+        study.record(PERSONAL_BOOK, {"term": "hi"}, pair="h>j", delta={"keystrokes": 2, "errors": 1})
+        study.record("CET4_T", {"term": "go"}, pair="g>h", delta={"keystrokes": 2, "errors": 1})
+        study.record("CET4_T", {"term": "go"}, pair="o>p", delta={"keystrokes": 2, "errors": 1})
+        self.assertEqual(all_missed_letters(study.data), {"H": 1, "G": 1, "O": 1})
+        errs = error_words(study.data, [{"term": "hi", "meaning": "你好"}], {"CET4_T": [{"term": "go", "meaning": "走"}]})
+        self.assertEqual([(r["term"], r["wrong_count"]) for r in errs], [("go", 2), ("hi", 1)])
 
 
 if __name__ == "__main__":

@@ -3,12 +3,13 @@ from datetime import date, datetime
 import time
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractSpinBox, QDialog, QFormLayout, QGridLayout, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (QAbstractSpinBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from runtime import EXAMS, exam_of, paper_title, section_title
 from ui import SegmentedOptions, box, button, divider, label, progress_bar, scroll_body, set_rows, table, theme_colors, toolbar
-from vocab_study import daily_summary, spelling_days, top_missed_letters
+from vocab_study import all_missed_letters, daily_summary, spelling_days, top_missed_letters
 
 
 def duration(seconds):
@@ -232,6 +233,28 @@ class StudyReport(QWidget):
         self.spelling_mistakes = label("", "Muted")
         self.spelling_mistakes.setAccessibleName("累计易错字母排行")
         spelling_body.addWidget(self.spelling_mistakes)
+        spelling_body.addWidget(label("QWERTY 键位错按热力图", "RowTitle"))
+        self.qwerty_keys = {}
+        key_font = QFont("Consolas", 9)
+        key_font.setStyleHint(QFont.StyleHint.Monospace)
+        key_font.setBold(True)
+        qwerty_box = QVBoxLayout()
+        qwerty_box.setSpacing(5)
+        for row_keys in ("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"):
+            row_layout = QHBoxLayout()
+            row_layout.setSpacing(5)
+            row_layout.addStretch(1)
+            for ch in row_keys:
+                keycap = label(ch)
+                keycap.setFont(key_font)
+                keycap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                keycap.setFixedSize(40, 36)
+                keycap.setWordWrap(False)
+                row_layout.addWidget(keycap)
+                self.qwerty_keys[ch] = keycap
+            row_layout.addStretch(1)
+            qwerty_box.addLayout(row_layout)
+        spelling_body.addLayout(qwerty_box)
         layout.addWidget(spelling)
         results, chart_body = box("Card", 18, 12)
         chart_body.addWidget(label("各题型正确率", "Heading"))
@@ -287,6 +310,23 @@ class StudyReport(QWidget):
         mistakes = top_missed_letters(study)
         self.spelling_mistakes.setText("    ".join(f"{index}  {key} × {hits}" for index, (key, hits) in enumerate(mistakes, 1))
                                        if mistakes else "暂无错按字母。")
+        all_missed = all_missed_letters(study)
+        max_missed = max(all_missed.values(), default=0)
+        danger = QColor(colors["danger"])
+        key_fills = [colors["faint"]]
+        for strength in (0.15, 0.30, 0.46):
+            key_fills.append(QColor.fromRgbF(*(base + strength * (ink - base)
+                                             for base, ink in zip(sheet.getRgbF()[:3], danger.getRgbF()[:3]))).name())
+        for ch, keycap in self.qwerty_keys.items():
+            hits = all_missed.get(ch, 0)
+            lvl = 0 if not hits or not max_missed else 1 if hits / max_missed <= 0.34 else 2 if hits / max_missed <= 0.67 else 3
+            detail = f"{ch} 键 · 累计错按 {hits} 次"
+            keycap.setText(f"{ch}\n{hits}" if hits else ch)
+            keycap.setToolTip(detail)
+            keycap.setAccessibleName(detail)
+            border = colors["danger"] if lvl >= 2 else colors["border"]
+            keycap.setStyleSheet(f"background: {key_fills[lvl]}; color: {colors['ink']};"
+                                 f"border: 1px solid {border}; border-radius: 8px; font-size: 11px;")
 
     def refresh(self):
         self.refresh_spelling()
