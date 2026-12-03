@@ -66,6 +66,15 @@ async function checkLayout(page, selectors) {
   assert.ok(layout.scrollWidth <= layout.width + 1, "document scrolls horizontally: " + JSON.stringify(layout));
 }
 
+async function navigate(page, name, useMobile) {
+  if (useMobile) await page.locator("#menu-toggle").click();
+  await page.locator(".nav-item").filter({ hasText: name }).click();
+  if (useMobile) {
+    // The new page renders before the sidebar finishes sliding out.
+    await page.waitForFunction(() => document.getElementById("sidebar").getBoundingClientRect().right <= 0.5);
+  }
+}
+
 function stubSpeech() {
   const now = performance.now.bind(performance);
   window.simulatedIdle = 0;
@@ -106,10 +115,7 @@ async function run(browser, base, viewport, useMobile = false) {
   const report = page.getByRole("heading", { name: "本章结算" });
   const storedDevice = () => page.evaluate(() => localStorage.getItem("verba_folio_device_id_v1"));
   const ready = (button) => page.locator(button + ":enabled").waitFor();
-  const nav = async (name) => {
-    if (useMobile) await page.locator("#menu-toggle").click();
-    await page.locator(".nav-item").filter({ hasText: name }).click();
-  };
+  const nav = (name) => navigate(page, name, useMobile);
   const day = new Date();
   const localDate = day.getFullYear() + "-" + String(day.getMonth() + 1).padStart(2, "0") + "-" + String(day.getDate()).padStart(2, "0");
   let remote = {
@@ -446,10 +452,7 @@ async function checkVersion28(browser, base, viewport, useMobile) {
   const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile });
   const page = await context.newPage();
   page.setDefaultTimeout(8500);
-  const nav = async (name) => {
-    if (useMobile) await page.locator("#menu-toggle").click();
-    await page.getByRole("button", { name, exact: true }).click();
-  };
+  const nav = (name) => navigate(page, name, useMobile);
   try {
     await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
     await page.addInitScript(() => {
