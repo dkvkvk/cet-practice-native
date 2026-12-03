@@ -178,6 +178,7 @@
       if (!this.root) return;
       this.restoreToken += 1;
       this.parkRound();
+      this.audio.releaseKeySounds();
       this.notification = "";
       this.library = false;
       this.root = null;
@@ -191,6 +192,7 @@
       if (this.round && this.round.phase === "correct") this.round.advance();
       this.record();
       this.audio.stop();
+      this.audio.stopKeySounds();
       this.peek(false);
     }
 
@@ -332,6 +334,11 @@
                 <summary>练习设置</summary>
                 <div class="vocab-preferences">
                   ${OPTIONS.map(([key, name]) => `<label><input type="checkbox" data-vocab-setting="${key}" ${this.setting(key) ? "checked" : ""}> ${name}</label>`).join("")}
+                  <label class="vocab-inline">按键音色 <select class="select-control" id="vocab-sound-style">
+                    <option value="mechanical">清脆机械</option><option value="soft">柔和木质</option>
+                  </select></label>
+                  <label class="vocab-inline">按键音量 <input class="input-control vocab-sound-volume"
+                    id="vocab-sound-volume" type="number" min="0" max="100" step="1"> %</label>
                 </div>
               </details>
               ${flash ? "" : '<button id="vocab-restart" class="btn-quiet">重新开始本轮</button>'}
@@ -395,10 +402,25 @@
           const peek = this.el("vocab-peek-button");
           if (peek) peek.hidden = !this.peekAvailable();
           if (key === "repeat_audio" || key === "auto_read") this.audio.stop();
+          if (key === "key_sound" || key === "error_sound") this.prepareKeySounds();
           this.save();
           if (key === "dictation_show_phonetics") this.refreshTyping();
         };
       });
+      for (const [id, key, numeric] of [
+        ["vocab-sound-style", "key_sound_style", false], ["vocab-sound-volume", "key_sound_volume", true],
+      ]) {
+        const control = this.el(id);
+        control.value = this.setting(key);
+        control.onchange = () => {
+          if (control.value && control.validity.valid) {
+            scores.setSetting(this.study, key, numeric ? Number(control.value) : control.value);
+            this.prepareKeySounds();
+            this.save();
+          }
+          control.value = this.setting(key);
+        };
+      }
       if (this.source) this.bindChapter();
       else this.el("vocab-add").onsubmit = (event) => {
         event.preventDefault();
@@ -413,7 +435,7 @@
       };
       if (flash) this.renderFlash();
       else {
-        this.el("vocab-restart").onclick = () => this.startTyping();
+        this.el("vocab-restart").onclick = () => this.restartRound();
         if (this.round) this.renderTyping();
         else this.startTyping();
       }
@@ -891,7 +913,7 @@
       this.bindCardActions(card);
     }
 
-    setMode(mode, rows) {
+    setMode(mode, rows, mastery = false) {
       if (this.mode === mode && !rows) return;
       const keepRound = !rows && mode !== "flash" && this.mode !== "flash" && this.round && this.round.current;
       if (!keepRound) this.finishRound();
@@ -902,7 +924,7 @@
         this.render(this.root);
         this.nextAudio();
       } else {
-        if (!keepRound) this.newRound(rows);
+        if (!keepRound) this.newRound(rows, false, mastery);
         this.render(this.root);
         const input = this.el("vocab-input");
         if (input) input.focus({ preventScroll: true });
@@ -914,11 +936,11 @@
       this.setMode(this.mode === "dictation" ? "spelling" : "dictation");
     }
 
-    newRound(rows, wrongOnly) {
+    newRound(rows, wrongOnly, mastery = false) {
       const source = rows || (this.source ? this.chapterRows() : this.personalPool().slice(0, core.CHAPTER_SIZE));
       if (!wrongOnly) this.fullRound = source.slice();
-      const ordered = this.setting("shuffle") ? shuffle(source.slice()) : source;
-      this.round = new core.SpellingRound(ordered, this.setting("ignore_case"), undefined, this.setting("loop_times"));
+      const ordered = !mastery && this.setting("shuffle") ? shuffle(source.slice()) : source;
+      this.round = new core.SpellingRound(ordered, this.setting("ignore_case"), undefined, this.setting("loop_times"), mastery);
     }
 
     continueRound() {
@@ -931,13 +953,23 @@
       this.startTyping([...remaining.filter((row) => !wasUsed(row)), ...remaining.filter(wasUsed)].slice(0, core.CHAPTER_SIZE));
     }
 
-    startTyping(rows, wrongOnly) {
+    startTyping(rows, wrongOnly, mastery = false) {
       this.finishRound();
-      this.newRound(rows, wrongOnly);
+      this.newRound(rows, wrongOnly, mastery);
       this.renderTyping();
       const input = this.el("vocab-input");
       if (input) input.focus({ preventScroll: true });
       this.nextAudio();
+    }
+
+    restartRound() {
+      if (this.round?.mastery && this.round.current) {
+        const pending = this.round.cards.map(({ row }) => row)
+          .filter((row) => !this.study.cleared?.[core.wordKey(row.term)]?.value);
+        this.startTyping(pending, false, true);
+      } else {
+        this.startTyping();
+      }
     }
 
     finishRound() {
@@ -947,10 +979,13 @@
       this.round = null;
       this.peek(false);
       this.audio.stop();
+      this.audio.stopKeySounds();
     }
 
     renderTyping() {
       const stage = this.el("vocab-exercise-page");
+      const loop = this.el("vocab-loop");
+      if (loop) loop.closest("label").hidden = Boolean(this.round.mastery && this.round.current);
       if (!this.round.current) {
         this.renderReport(stage);
         return;
@@ -986,10 +1021,15 @@
       this._peeking = false;
       this.bindInput();
       const peek = this.el("vocab-peek-button");
-      peek.onpointerenter = () => this.peek(true);
-      peek.onpointerdown = () => this.peek(true);
+      peek.onpointermove = (event) => {
+        if (event.pointerType === "mouse" && (event.movementX || event.movementY)) this.peek(true);
+      };
+      peek.onpointerdown = (event) => {
+        if (event.pointerType !== "mouse") peek.setPointerCapture(event.pointerId);
+        this.peek(true);
+      };
       peek.onpointerup = (event) => { if (event.pointerType !== "mouse") this.peek(false); };
-      peek.onpointerleave = peek.onpointercancel = peek.onblur = () => this.peek(false);
+      peek.onpointerleave = peek.onpointercancel = peek.onlostpointercapture = peek.onblur = () => this.peek(false);
       peek.onkeydown = (event) => { if (event.key === " " || event.key === "Enter") this.peek(true); };
       peek.onkeyup = (event) => { if (event.key === " " || event.key === "Enter") this.peek(false); };
       this.el("vocab-skip").onclick = () => this.advanceTyping(true);
@@ -1048,7 +1088,12 @@
         this.syncInput();
       };
       field.onpaste = field.ondrop = (event) => event.preventDefault();
-      field.onfocus = () => this.syncInput();
+      field.onfocus = () => {
+        this.syncInput();
+        this.prepareKeySounds();
+      };
+      field.onpointerdown = () => this.prepareKeySounds();
+      field.onkeydown = () => this.audio.unlockKeySounds();
       field.onblur = () => this.peek(false);
     }
 
@@ -1126,9 +1171,12 @@
         if (node.className !== cls) node.className = cls;
         if (node.textContent !== display) node.textContent = display;
       }
-      const loopSuffix = exercise.loopTimes === 0
+      let loopSuffix = exercise.loopTimes === 0
         ? " · 无限循环 第 " + exercise.loopCount + " 遍"
         : exercise.loopTimes > 1 ? " · 第 " + exercise.loopCount + " / " + exercise.loopTimes + " 遍" : "";
+      if (exercise.mastery) {
+        loopSuffix = exercise.cleanStreak >= 2 ? " · 已攻克" : ` · 连续无错 ${exercise.cleanStreak}/2`;
+      }
       const progressText = "本轮 " + exercise.index + " / " + exercise.cards.length +
         " · " + exercise.totals.errors + " 次错按" + loopSuffix;
       const progress = this.el("vocab-typing-progress");
@@ -1193,7 +1241,7 @@
             ${!masked && (row.usphone || row.ukphone) ? `<div class="muted vocab-sheet-phone">${this.phonetics(row)}</div>` : ""}
             <div class="muted">${e(row.meaning || "暂无释义")}</div>
           </div>
-          <div class="row">
+          <div class="row vocab-sheet-actions">
             <button type="button" class="btn-quiet" data-wl-speak="${index}">朗读</button>
             <button type="button" class="btn-secondary" data-wl-jump="${index}" ${isCurrent ? "disabled" : ""}>跳转</button>
           </div>
@@ -1204,7 +1252,7 @@
           <h2 class="card-title" id="vocab-wordlist-title">本轮词表（${this.round.cards.length} 词）</h2>
           <button class="btn-quiet">关闭</button>
         </form>
-        <p class="muted">${dictation ? "默写模式下未拼完的词条已隐藏英文，点击可朗读或跳转练习。" : "点击朗读发音，或直接跳转到任意词条练习。"}</p>
+        ${dictation ? '<p class="muted">未拼完的词条已隐藏英文。</p>' : ""}
         <ul class="vocab-sheet-list">${rows}</ul>`;
       dialog.onclick = (event) => {
         const speakBtn = event.target.closest("[data-wl-speak]");
@@ -1222,12 +1270,13 @@
       dialog.showModal();
     }
 
-    openErrorBook() {
+    openErrorBook(selected) {
       const dialog = this.el("vocab-errorbook");
       if (!dialog) return;
       const e = this.escape;
       const loaded = this.source ? { [this.id]: this.source.words } : {};
       const list = scores.errorWords(this.study, this.snapshot.vocabulary, loaded);
+      const pending = list.filter((row) => !row.cleared);
       const labelKey = (char) => char === " " ? "空格" : e(char);
       const rows = list.length ? list.map((row, index) => {
         const pairs = Object.entries(row.letter_mistakes || {}).slice(0, 4)
@@ -1235,32 +1284,35 @@
         return `<li>
           <div class="vocab-sheet-main">
             <div class="row vocab-sheet-title"><span class="mono muted">${index + 1}.</span><strong>${e(row.term)}</strong>
-              <span class="vocab-badge badge-warn">错 ${row.wrong_count} 次</span></div>
+              <span class="vocab-badge ${row.cleared ? "" : "badge-warn"}">错 ${row.wrong_count} 次</span>
+              ${row.cleared ? '<span class="vocab-badge badge-active">已攻克</span>' : ""}</div>
             <div class="muted">${e(row.meaning || "暂无释义")}</div>
             ${pairs ? `<div class="muted vocab-sheet-pairs">${pairs}</div>` : ""}
           </div>
-          <div class="row">
+          <div class="row vocab-sheet-actions">
             <button type="button" class="btn-quiet" data-eb-speak="${index}">朗读</button>
+            <button type="button" class="btn-quiet" data-eb-toggle="${index}"
+              aria-label="${row.cleared ? "恢复" : "移出"} ${e(row.term)}">${row.cleared ? "恢复" : "移出"}</button>
           </div>
         </li>`;
       }).join("") : '<li class="muted">目前没有错词记录，继续保持！</li>';
       dialog.innerHTML = `
         <form method="dialog" class="row space-between">
-          <h2 class="card-title" id="vocab-errorbook-title">错词集中营（${list.length} 词）</h2>
+          <h2 class="card-title" id="vocab-errorbook-title">错词集中营（${pending.length} 待攻克）</h2>
           <button class="btn-quiet">关闭</button>
         </form>
         <div class="row space-between vocab-sheet-head">
-          <p class="muted" style="margin:0;">按累计错按次数倒序排列，支持一键专练高频错词。</p>
-          <button type="button" id="vocab-errorbook-start" class="btn-primary" ${list.length ? "" : "disabled"}>开始专练错词</button>
+          <p class="muted vocab-sheet-rule">专练中连续两遍无错按即可攻克。</p>
+          <button type="button" id="vocab-errorbook-start" class="btn-primary" ${pending.length ? "" : "disabled"}>开始专练错词</button>
         </div>
         <ul class="vocab-sheet-list">${rows}</ul>`;
       const startBtn = dialog.querySelector("#vocab-errorbook-start");
       if (startBtn) {
         startBtn.onclick = () => {
           dialog.close();
-          const batch = list.slice(0, core.CHAPTER_SIZE);
-          if (this.mode === "flash") this.setMode("spelling", batch);
-          else this.startTyping(batch, true);
+          const batch = pending.slice(0, core.CHAPTER_SIZE);
+          this.library = false;
+          this.setMode(this.mode === "flash" ? "spelling" : this.mode, batch, true);
         };
       }
       dialog.onclick = (event) => {
@@ -1269,12 +1321,33 @@
           const item = list[Number(speakBtn.dataset.ebSpeak)];
           if (item) this.audio.speak(item.term, this.setting("accent"), false);
         }
+        const toggle = event.target.closest("[data-eb-toggle]");
+        if (toggle) {
+          const item = list[Number(toggle.dataset.ebToggle)];
+          this.api.mergeSavedProgress();
+          try {
+            scores.setCleared(this.study, item.term, !item.cleared);
+            this.save();
+            this.openErrorBook(item.term);
+          } catch (error) {
+            this.api.toast(error.message);
+          }
+        }
       };
-      dialog.showModal();
+      if (!dialog.open) dialog.showModal();
+      if (selected) {
+        const index = list.findIndex((row) => row.term === selected);
+        dialog.querySelector(`[data-eb-toggle="${index}"]`)?.focus();
+      }
     }
 
     imeHint() {
       if (this.round && this.round.phase === "typing") this.refreshTyping("请切换至英文输入法");
+    }
+
+    prepareKeySounds() {
+      const enabled = this.setting("key_sound") || this.setting("error_sound");
+      this.audio.prepareKeySounds(enabled ? this.setting("key_sound_volume") : 0);
     }
 
     type(text) {
@@ -1288,9 +1361,9 @@
       } else if (result.type !== "ignored") {
         this.refreshTyping();
         if (result.type === "typing") {
-          if (this.setting("key_sound")) this.audio.keyClick();
+          if (this.setting("key_sound")) this.audio.keyClick(this.setting("key_sound_style"), this.setting("key_sound_volume"));
         } else if (result.type === "wrong") {
-          if (this.setting("error_sound")) this.audio.beep();
+          if (this.setting("error_sound")) this.audio.beep(this.setting("key_sound_volume"));
           this.record(result);
           this.updateChapter();
           this.timer = setTimeout(() => {
@@ -1300,7 +1373,7 @@
             this.refreshTyping("请重新输入整词");
           }, core.WRONG_DELAY);
         } else if (result.type === "correct") {
-          if (this.setting("key_sound")) this.audio.wordComplete();
+          if (this.setting("key_sound")) this.audio.wordComplete(this.setting("key_sound_volume"));
           this.record(result);
           this.timer = setTimeout(() => {
             if (this.round === exercise) this.advanceTyping(false);
@@ -1316,8 +1389,14 @@
       if (!core.METRICS.some((key) => delta[key])) return;
       this.api.mergeSavedProgress();
       const correct = outcome.type === "correct";
-      scores.record(this.study, this.device, this.id, row, correct, outcome.pair, delta);
-      if (!this.source && row && (correct || outcome.pair)) {
+      if (row && this.round.mastery) {
+        const card = this.snapshot.vocabulary.find((card) => core.wordKey(card.term) === core.wordKey(row.term));
+        scores.record(this.study, this.device, scores.PERSONAL_BOOK, card || { term: row.term }, false, outcome.pair, delta);
+        if (correct && this.round.cleanStreak === 2) scores.setCleared(this.study, row.term, true);
+      } else {
+        scores.record(this.study, this.device, this.id, row, correct, outcome.pair, delta);
+      }
+      if (!this.source && row && !this.round.mastery && (correct || outcome.pair)) {
         const card = this.snapshot.vocabulary.find((card) => core.wordKey(card.term) === core.wordKey(row.term));
         if (card) {
           Object.assign(card, scores.projectWord(this.study, card));
@@ -1347,6 +1426,8 @@
 
     renderReport(stage) {
       this.stopSpeedTimer();
+      const loop = this.el("vocab-loop");
+      if (loop) loop.closest("label").hidden = false;
       const run = this.round;
       if (!run.cards.length) {
         stage.innerHTML = '<div class="card"><p class="muted">当前范围没有可拼写的单词。可添加生词或打开精选词库。</p></div>';

@@ -33,10 +33,12 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Verify native JavaScript before deployment
-        run: |
-          for file in web/*.js; do node --check "$file" || exit 1; done
-          node --test scripts/check-vocab-web.cjs
+      - name: Check JavaScript syntax before deployment
+        shell: bash
+        run: for file in web/*.js; do node --check "$file"; done
+
+      - name: Run vocabulary regression tests before deployment
+        run: node --test scripts/check-vocab-web.cjs
 
       - name: Prepare static site assets
         run: |

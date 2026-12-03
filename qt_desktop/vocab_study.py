@@ -26,6 +26,7 @@ SETTINGS = {
     "accent": "us", "auto_read": False, "repeat_audio": False, "key_sound": True, "error_sound": False,
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
     "dictation_show_phonetics": False, "loop_times": 1,
+    "key_sound_style": "mechanical", "key_sound_volume": 70,
 }
 
 
@@ -79,6 +80,10 @@ def _valid_setting(key, value):
         return value == "" or valid_book_id(value)
     if key == "loop_times":
         return type(value) is int and value in {0, 1, 3, 5}
+    if key == "key_sound_style":
+        return isinstance(value, str) and value in {"soft", "mechanical"}
+    if key == "key_sound_volume":
+        return type(value) is int and 0 <= value <= 100
     return type(value) is bool
 
 
@@ -190,7 +195,18 @@ def normalize_study(raw, strict=False):
             raise ValueError("拼写练习设置无效。")
     if strict:
         _object(raw.get("settings", {}), True)
-    return {"book_progress": books, "daily_stats": daily, "settings": settings}
+    cleared = {}
+    for term, raw_entry in _entries(raw.get("cleared", {}), _valid_term, MAX_WORDS, strict):
+        entry = _object(raw_entry, strict)
+        stamp = _integer(entry.get("at"), MAX_TIMESTAMP, strict)
+        if stamp and type(entry.get("value")) is bool:
+            cleared[term] = {"value": entry["value"], "at": stamp}
+        elif strict:
+            raise ValueError("错词攻克记录无效。")
+    result = {"book_progress": books, "daily_stats": daily, "settings": settings}
+    if cleared:
+        result["cleared"] = cleared
+    return result
 
 
 def check_sync_study(study):
@@ -311,6 +327,14 @@ def merge_study(left, right):
     ab, bb = a["book_progress"], b["book_progress"]
     ad, bd = a["daily_stats"], b["daily_stats"]
     aset, bset = a["settings"], b["settings"]
+    ac, bc = a.get("cleared", {}), b.get("cleared", {})
+    cleared_terms = ac.keys() | bc.keys()
+    if len(cleared_terms) > MAX_WORDS:
+        raise ValueError("错词攻克记录已达上限。")
+    # Retain both cleared and restored values so an older backup cannot undo either action.
+    cleared = {term: max((source[term] for source in (ac, bc) if term in source),
+                         key=lambda entry: (entry["at"], entry["value"]))
+               for term in sorted(cleared_terms)}
     return {
         "book_progress": {key: _merge_book(ab.get(key, {}), bb.get(key, {}))
                           for key in sorted(ab.keys() | bb.keys())[:MAX_BOOKS]},
@@ -319,6 +343,7 @@ def merge_study(left, right):
         "settings": {key: max((source[key] for source in (aset, bset) if key in source),
                               key=lambda entry: (entry["at"], entry["value"]))
                      for key in sorted(aset.keys() | bset.keys())},
+        **({"cleared": cleared} if cleared else {}),
     }
 
 
@@ -369,6 +394,11 @@ def top_missed_letters(study, limit=5):
     return sorted(all_missed_letters(study).items(), key=lambda item: (-item[1], item[0]))[:limit]
 
 
+def error_word_order(row):
+    # UTF-16 code unit order matches the Web client's term tie-breaker.
+    return row["cleared"], -row["wrong_count"], word_key(row["term"]).encode("utf-16-be", errors="surrogatepass")
+
+
 def error_words(study, personal_rows=(), loaded_books=None):
     loaded = loaded_books or {}
     meta_by_key = {}
@@ -400,7 +430,22 @@ def error_words(study, personal_rows=(), loaded_books=None):
                     merged_letters[pair] = min(MAX_COUNT, merged_letters.get(pair, 0) + hits)
                 existing["wrong_count"] = min(MAX_COUNT, existing.get("wrong_count", 0) + mistakes["wrong_count"])
                 existing["letter_mistakes"] = {k: merged_letters[k] for k in sorted(merged_letters)[:MAX_PAIRS]}
-    return sorted(entries.values(), key=lambda item: (-item.get("wrong_count", 0), item["term"].lower()))
+    cleared = study.get("cleared", {})
+    for term, row in entries.items():
+        row["cleared"] = cleared.get(term, {}).get("value", False)
+    return sorted(entries.values(), key=error_word_order)
+
+
+def _set_cleared(study, term, value):
+    key = word_key(term)
+    cleared = study.get("cleared", {})
+    previous = cleared.get(key, {})
+    if not _valid_term(key) or type(value) is not bool or previous.get("value", False) == value:
+        return study
+    if not previous and len(cleared) >= MAX_WORDS:
+        raise ValueError("错词攻克记录已达上限。")
+    stamp = min(MAX_TIMESTAMP, max(milliseconds(), previous.get("at", 0) + 1))
+    return dict(study, cleared={**cleared, key: {"value": value, "at": stamp}})
 
 
 class VocabStudy:
@@ -431,6 +476,11 @@ class VocabStudy:
 
     def set_setting(self, key, value):
         self.set_settings({key: value})
+
+    def set_cleared(self, term, value):
+        fresh = _set_cleared(self.data, term, value)
+        if fresh is not self.data:
+            self.commit(fresh)
 
     def set_settings(self, values):
         settings = self.data["settings"].copy()
@@ -463,7 +513,7 @@ class VocabStudy:
                 "name": name, "length": info["length"], "at": max(milliseconds(), old.get("at", 0) + 1),
             })))
 
-    def record(self, book_id, row=None, learned=False, pair="", delta=None):
+    def record(self, book_id, row=None, learned=False, pair="", delta=None, *, mastered=False):
         fresh = self.data
         if row and (pair or (learned and book_id != PERSONAL_BOOK)):
             book = self.book(book_id).copy()
@@ -494,5 +544,7 @@ class VocabStudy:
             replicas[self.device] = {key: value for key, value in metrics.items() if value}
             daily[today] = _compact_replicas(replicas, False)
             fresh = dict(fresh, daily_stats={key: daily[key] for key in sorted(daily)[-MAX_DAYS:]})
+        if mastered and row:
+            fresh = _set_cleared(fresh, row["term"], True)
         if fresh != self.data:
             self.commit(fresh)

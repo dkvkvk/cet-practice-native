@@ -19,6 +19,7 @@
     accent: "us", auto_read: false, repeat_audio: false, key_sound: true, error_sound: false,
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
     dictation_show_phonetics: false, loop_times: 1,
+    key_sound_style: "mechanical", key_sound_volume: 70,
   };
   const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
   const lookup = (map, key, fallback) => own(map, key) ? map[key] : fallback;
@@ -63,6 +64,8 @@
     if (key === "mask") return typeof value === "string" && own(core.MASKS, value);
     if (key === "active_book") return value === "" || core.validBookId(value);
     if (key === "loop_times") return Number.isInteger(value) && [0, 1, 3, 5].includes(value);
+    if (key === "key_sound_style") return value === "soft" || value === "mechanical";
+    if (key === "key_sound_volume") return Number.isInteger(value) && value >= 0 && value <= 100;
     return typeof value === "boolean";
   }
 
@@ -176,7 +179,14 @@
       if (validSetting(key, entry.value)) settings[key] = { value: entry.value, at: stamp };
       else if (strict) throw new Error("拼写练习设置无效。");
     }
-    return { book_progress, daily_stats, settings };
+    const cleared = newMap();
+    for (const [term, rawEntry] of entries(lookup(raw, "cleared", {}), validTerm, core.MAX_WORDS, strict)) {
+      const entry = object(rawEntry, strict);
+      const stamp = integer(entry.at, MAX_TIMESTAMP, strict);
+      if (stamp && typeof entry.value === "boolean") cleared[term] = { value: entry.value, at: stamp };
+      else if (strict) throw new Error("错词攻克记录无效。");
+    }
+    return { book_progress, daily_stats, settings, ...(Object.keys(cleared).length ? { cleared } : {}) };
   }
 
   function checkSyncStudy(study) {
@@ -329,7 +339,16 @@
       daily_stats[day] = mergeReplicas(lookup(a.daily_stats, day, {}), lookup(b.daily_stats, day, {}));
     }
     for (const key of union(a.settings, b.settings)) settings[key] = newer(a.settings[key], b.settings[key], ["at", "value"]);
-    return { book_progress, daily_stats, settings };
+    const ac = a.cleared || newMap();
+    const bc = b.cleared || newMap();
+    const cleared = newMap();
+    const clearedTerms = union(ac, bc);
+    if (clearedTerms.length > core.MAX_WORDS) throw new Error("错词攻克记录已达上限。");
+    // Restores also carry timestamps so an older backup cannot undo either action.
+    for (const term of clearedTerms) {
+      cleared[term] = newer(ac[term], bc[term], ["at", "value"]);
+    }
+    return { book_progress, daily_stats, settings, ...(Object.keys(cleared).length ? { cleared } : {}) };
   }
 
   function book(study, id) {
@@ -341,10 +360,22 @@
   }
 
   function setSetting(study, key, value, now = Date.now()) {
-    if (setting(study, key) !== value) {
+    if (own(SETTINGS, key) && validSetting(key, value) && setting(study, key) !== value) {
       const previous = lookup(study.settings, key, { at: 0 }).at;
       study.settings[key] = { value, at: Math.max(now, previous + 1) };
     }
+  }
+
+  function setCleared(study, term, value, now = Date.now()) {
+    const key = core.wordKey(term);
+    const cleared = study.cleared && Object.getPrototypeOf(study.cleared) === null
+      ? study.cleared : Object.assign(newMap(), study.cleared);
+    const previous = lookup(cleared, key, null);
+    if (!validTerm(key) || typeof value !== "boolean" || (previous?.value ?? false) === value) return false;
+    if (!previous && Object.keys(cleared).length >= core.MAX_WORDS) throw new Error("错词攻克记录已达上限。");
+    cleared[key] = { value, at: Math.min(MAX_TIMESTAMP, Math.max(now, (previous?.at || 0) + 1)) };
+    study.cleared = cleared;
+    return true;
   }
 
   function setChapter(study, id, chapter, now = Date.now()) {
@@ -505,12 +536,16 @@
         }
       }
     }
-    return Object.values(entries).sort((a, b) => (b.wrong_count || 0) - (a.wrong_count || 0) || (a.term.toLowerCase() < b.term.toLowerCase() ? -1 : 1));
+    for (const [term, row] of Object.entries(entries)) {
+      row.cleared = lookup(study.cleared || newMap(), term, null)?.value ?? false;
+    }
+    return Object.values(entries).sort((a, b) => Number(a.cleared) - Number(b.cleared) ||
+      b.wrong_count - a.wrong_count || (core.wordKey(a.term) < core.wordKey(b.term) ? -1 : 1));
   }
 
   root.VerbaVocabStudy = {
     PERSONAL_BOOK, normalize, merge, checkSyncStudy, cardMistakes, mergeCardMistakes, projectWord,
     book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, spellingDays,
-    allMissedLetters, topMissedLetters, errorWords,
+    allMissedLetters, topMissedLetters, errorWords, setCleared,
   };
 })(typeof window !== "undefined" ? window : globalThis);

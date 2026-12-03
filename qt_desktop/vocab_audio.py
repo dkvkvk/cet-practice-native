@@ -8,7 +8,7 @@ from uuid import uuid4
 import wave
 
 from PySide6.QtCore import QLocale, QObject, QTimer, QUrl, Signal
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QSoundEffect
+from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer, QSoundEffect
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtTextToSpeech import QTextToSpeech
 
@@ -104,12 +104,15 @@ def _build_sfx_files(root):
     sr = 22050
     seed = 0x51A7
     click_samples = []
+    soft_samples = []
     for i in range(int(sr * 0.026)):
         seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
         noise = ((seed / 0xFFFFFFFF) * 2.0 - 1.0) * math.exp(-i / (sr * 0.0022))
         thock = math.sin(2.0 * math.pi * 310.0 * i / sr) * math.exp(-i / (sr * 0.0068))
         snap = math.sin(2.0 * math.pi * 1950.0 * i / sr) * math.exp(-i / (sr * 0.0014))
         click_samples.append((noise * 0.32 + thock * 0.55 + snap * 0.25) * 0.42)
+        wood = math.sin(2.0 * math.pi * 240.0 * i / sr) * math.exp(-i / (sr * 0.0078))
+        soft_samples.append((noise * 0.12 + wood * 0.68) * 0.38)
 
     correct_samples = []
     total_correct = int(sr * 0.145)
@@ -134,60 +137,75 @@ def _build_sfx_files(root):
         wrong_samples.append(math.sin(2.0 * math.pi * freq * i / sr) * env * 0.28)
 
     return {
-        "click": _write_pcm_wav(root / "sfx_click_v1.wav", click_samples, sr),
+        "mechanical": _write_pcm_wav(root / "sfx_click_v1.wav", click_samples, sr),
+        "soft": _write_pcm_wav(root / "sfx_soft_v1.wav", soft_samples, sr),
         "correct": _write_pcm_wav(root / "sfx_correct_v1.wav", correct_samples, sr),
         "wrong": _write_pcm_wav(root / "sfx_wrong_v1.wav", wrong_samples, sr),
     }
 
 
 class KeySoundPlayer(QObject):
-    """Low-latency synthesized mechanical keystroke, completion, and error SFX."""
+    """Preload bounded sound pools outside the typing path."""
 
     def __init__(self, profile, parent=None):
         super().__init__(parent)
         self.root = profile / "audio_cache"
-        self._ready = False
-        self._clicks = []
-        self._click_idx = 0
-        self._correct = None
-        self._wrong = None
+        self.style = "mechanical"
+        self.volume = 0
+        self.effects = {}
+        self.click_index = 0
+        self.devices = QMediaDevices(self)
+        self.devices.audioOutputsChanged.connect(self.reload_devices)
 
-    def _ensure(self):
-        if self._ready:
-            return bool(self._clicks)
-        self._ready = True
-        try:
-            paths = _build_sfx_files(self.root)
-            for _ in range(3):
-                fx = QSoundEffect(self)
-                fx.setSource(QUrl.fromLocalFile(str(paths["click"])))
-                fx.setVolume(0.65)
-                self._clicks.append(fx)
-            self._correct = QSoundEffect(self)
-            self._correct.setSource(QUrl.fromLocalFile(str(paths["correct"])))
-            self._correct.setVolume(0.55)
-            self._wrong = QSoundEffect(self)
-            self._wrong.setSource(QUrl.fromLocalFile(str(paths["wrong"])))
-            self._wrong.setVolume(0.60)
-            return True
-        except Exception:
-            self._clicks = []
-            self._correct = self._wrong = None
-            return False
+    def configure(self, style, volume):
+        self.style, self.volume = style, volume
+        if not volume:
+            self.stop()
+            return
+        if not self.effects and not QMediaDevices.defaultAudioOutput().isNull():
+            try:
+                paths = _build_sfx_files(self.root)
+            except OSError:
+                return
+            for key, path in paths.items():
+                pool = [QSoundEffect(self) for _ in range(3 if key in ("soft", "mechanical") else 1)]
+                for effect in pool:
+                    effect.setSource(QUrl.fromLocalFile(str(path)))
+                self.effects[key] = pool
+        for pool in self.effects.values():
+            for effect in pool:
+                effect.setVolume(volume / 100)
+
+    def reload_devices(self):
+        self.stop()
+        for pool in self.effects.values():
+            for effect in pool:
+                effect.deleteLater()
+        self.effects.clear()
+        self.configure(self.style, self.volume)
+
+    def stop(self):
+        for pool in self.effects.values():
+            for effect in pool:
+                if effect.isPlaying():
+                    effect.stop()
+
+    def _play(self, key, index=0):
+        pool = self.effects.get(key)
+        if pool and self.volume:
+            effect = pool[index % len(pool)]
+            if effect.status() == QSoundEffect.Status.Ready:
+                effect.play()
 
     def click(self):
-        if self._ensure():
-            fx = self._clicks[self._click_idx % len(self._clicks)]
-            self._click_idx += 1
-            fx.play()
+        self._play(self.style, self.click_index)
+        self.click_index = (self.click_index + 1) % 3
 
     def correct(self):
-        if self._ensure() and self._correct is not None:
-            self._correct.play()
+        self._play("correct")
 
     def wrong(self):
-        if self._ensure() and self._wrong is not None:
-            self._wrong.play()
+        self._play("wrong")
 
 
 class Pronunciation(QObject):

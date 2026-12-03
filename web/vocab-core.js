@@ -202,13 +202,16 @@
   }
 
   class SpellingRound {
-    constructor(rows, ignoreCase = true, clock = () => performance.now(), loopTimes = 1) {
+    constructor(rows, ignoreCase = true, clock = () => performance.now(), loopTimes = 1, mastery = false) {
       this.cards = rows.map((row) => ({ row, answer: spellingAnswer(row.term) }))
         .filter((target) => ALPHABET.test(target.answer));
       this.ignoreCase = ignoreCase;
       this.clock = clock;
       this.loopTimes = [0, 1, 3, 5].includes(loopTimes) ? loopTimes : 1;
       this.loopCount = 1;
+      this.mastery = mastery;
+      this.cleanStreak = 0;
+      this.attemptStartErrors = 0;
       this.started = null;
       this.ended = null;
       this.paused = null;
@@ -258,6 +261,7 @@
         this.badKey = key;
         this.phase = "wrong";
         this.wordErrors += 1;
+        this.cleanStreak = 0;
         const pair = expected + ">" + key;
         const letters = this.mistakes.get(this.index) || {};
         letters[pair] = (letters[pair] || 0) + 1;
@@ -268,6 +272,9 @@
       this.typed += key;
       if (this.typed.length === this.answer.length) {
         this.phase = "correct";
+        if (this.mastery) {
+          this.cleanStreak = this.wordErrors === this.attemptStartErrors ? this.cleanStreak + 1 : 0;
+        }
         this.completed.add(this.index);
         this.totals.words += 1;
       }
@@ -297,7 +304,7 @@
       this.index = index;
       this.loopCount = 1;
       this.typed = this.badKey = "";
-      this.wordErrors = 0;
+      this.wordErrors = this.cleanStreak = this.attemptStartErrors = 0;
       this.ended = null;
       this.phase = "typing";
       return true;
@@ -305,17 +312,19 @@
 
     advance(skip = false) {
       if (this.phase === "finished" || (this.phase !== "correct" && !skip)) return;
-      if (!skip && this.phase === "correct" && (this.loopTimes === 0 || this.loopCount < this.loopTimes)) {
+      const repeat = this.mastery ? this.cleanStreak < 2 : this.loopTimes === 0 || this.loopCount < this.loopTimes;
+      if (!skip && this.phase === "correct" && repeat) {
         this.loopCount += 1;
+        this.attemptStartErrors = this.wordErrors;
         this.typed = this.badKey = "";
         this.phase = "typing";
         return;
       }
-      if (this.phase !== "correct") this.skipped += 1;
+      if (this.phase !== "correct" || (this.mastery && this.cleanStreak < 2)) this.skipped += 1;
       this.index += 1;
       this.loopCount = 1;
       this.typed = this.badKey = "";
-      this.wordErrors = 0;
+      this.wordErrors = this.cleanStreak = this.attemptStartErrors = 0;
       this.phase = this.index < this.cards.length ? "typing" : "finished";
       if (this.phase === "finished") {
         this.ended = this.paused === null ? this.clock() : this.paused;

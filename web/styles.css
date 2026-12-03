@@ -617,12 +617,6 @@ body {
   color: transparent;
 }
 
-.vocab-peek-original {
-  margin: 0;
-  color: var(--accent);
-  font-weight: 600;
-}
-
 #vocab-feedback {
   min-height: 1.4em;
   margin: 7px 0 10px;
@@ -849,6 +843,10 @@ body {
   gap: 10px;
 }
 
+.vocab-sheet-rule { margin: 0; }
+.vocab-sound-volume { width: 5ch; box-sizing: content-box; }
+.vocab-inline[hidden] { display: none; }
+
 .vocab-sheet-list {
   list-style: none;
   margin: 10px 0 0;
@@ -880,6 +878,11 @@ body {
 .vocab-sheet-title {
   gap: 6px;
   align-items: baseline;
+}
+
+.vocab-sheet-actions {
+  flex: 0 0 auto;
+  gap: 4px;
 }
 
 .vocab-sheet-phone,
@@ -970,6 +973,9 @@ body {
 .spelling-mistakes { display: flex; flex-wrap: wrap; gap: 6px 28px; padding-left: 24px; }
 
 @media (max-width: 580px) {
+  .vocab-sheet { max-height: calc(100dvh - 28px); }
+  .vocab-sheet-main { flex-basis: 0; }
+  .vocab-sheet-actions button { padding-inline: 8px; white-space: nowrap; }
   .vocab-card-top { gap: 4px; }
   .vocab-neighbor-btn { font-size: 11px; padding: 1px 3px; }
   .vocab-speed-bar { margin-top: 8px; padding-top: 7px; font-size: 11.5px; }

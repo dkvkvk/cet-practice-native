@@ -13,6 +13,120 @@ const dicts = VerbaDicts;
 const page = VerbaVocabPage;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
+test("mastery survives older error counters and a newer restore survives replay", () => {
+  const old = study.normalize({});
+  const echo = { term: "echo", meaning: "回声", wrong_count: 1 };
+  study.record(old, "desktop", "CET4_T", echo, false, "c>x");
+  const next = study.normalize({});
+  assert.equal(study.setting(next, "key_sound_style"), "mechanical");
+  assert.equal(study.setting(next, "key_sound_volume"), 70);
+  assert.equal(study.setCleared(next, " ECHO ", true, 10), true);
+  assert.equal(study.setCleared(next, "echo", true, 11), false);
+  study.setSetting(next, "key_sound_style", "soft", 10);
+  study.setSetting(next, "key_sound_volume", 35, 10);
+  const previous = { format: sync.LAN_FORMAT, study: null, vocabulary: [echo], vocab_study: old };
+  const incoming = sync.buildPayload({ ...previous, vocab_study: next }, {}, "");
+  const merged = sync.mergeState(previous, {}, incoming);
+  const progress = merged.snapshot.vocab_study;
+  assert.deepEqual(plain(progress.cleared), { echo: { value: true, at: 10 } });
+  assert.deepEqual(study.errorWords(progress, [echo]).map(({ cleared, wrong_count }) => [cleared, wrong_count]), [[true, 2]]);
+  assert.equal(study.setting(progress, "key_sound_style"), "soft");
+  assert.equal(study.setting(progress, "key_sound_volume"), 35);
+  assert.deepEqual(plain(study.merge(progress, old)), plain(progress));
+  const restored = study.normalize(plain(progress), true);
+  study.setCleared(restored, "echo", false, 10);
+  assert.equal(restored.cleared.echo.at, 11);
+  assert.equal(study.merge(next, restored).cleared.echo.value, false);
+  assert.deepEqual(plain(study.merge(restored, progress)), plain(restored));
+  assert.equal(study.merge({ cleared: { echo: { at: 10, value: false } } }, next).cleared.echo.value, true);
+  for (const invalid of [
+    { cleared: { "ECHO": { value: true, at: 10 } } },
+    { cleared: { echo: { at: 10, value: 1 } } },
+    { cleared: { echo: { at: 0, value: false } } },
+    { cleared: { echo: { value: true } } },
+    { settings: { key_sound_volume: { value: 101, at: 10 } } },
+    { settings: { key_sound_style: { value: "other", at: 10 } } },
+  ]) {
+    assert.throws(() => study.normalize(invalid, true));
+  }
+});
+
+test("error practice requires two consecutive clean passes for the same word", () => {
+  const run = new core.SpellingRound([{ term: "go" }, { term: "hi" }], true, undefined, 0, true);
+  assert.equal(run.input("go").type, "correct");
+  assert.equal(run.cleanStreak, 1);
+  run.advance();
+  assert.equal(run.input("gx").type, "wrong");
+  run.retry();
+  assert.equal(run.input("go").type, "correct");
+  assert.equal(run.cleanStreak, 0);
+  run.advance();
+  run.input("go");
+  run.advance();
+  assert.equal(run.current.term, "go");
+  run.input("go");
+  assert.equal(run.cleanStreak, 2);
+  run.advance();
+  assert.equal(run.current.term, "hi");
+  assert.equal(run.cleanStreak, 0);
+  run.input("hi");
+  run.jump(0);
+  assert.equal(run.cleanStreak, 0);
+  run.advance(true);
+  assert.equal(run.current.term, "hi");
+});
+
+test("typing sound buffers are prepared once, playback is bounded, and no audio is safe", () => {
+  let made = 0;
+  let nodes = 0;
+  let maxNodes = 0;
+  let closed = 0;
+  let lastGain;
+  class Context {
+    sampleRate = 22050;
+    state = "running";
+
+    createBuffer(_channels, length) {
+      made += 1;
+      const samples = new Float32Array(length);
+      return { getChannelData: () => samples };
+    }
+
+    createBufferSource() {
+      return {
+        connect: (gain) => gain,
+        disconnect: () => { nodes -= 1; },
+        start: () => { nodes += 1; maxNodes = Math.max(maxNodes, nodes); },
+        stop() {},
+      };
+    }
+
+    createGain() {
+      const gain = { gain: {}, connect() {}, disconnect() {} };
+      lastGain = gain.gain;
+      return gain;
+    }
+
+    async close() { closed += 1; }
+  }
+  const quiet = new VerbaPronunciation(() => {}, {});
+  quiet.prepareKeySounds();
+  quiet.keyClick("soft", 35);
+  quiet.releaseKeySounds();
+  const audio = new VerbaPronunciation(() => {}, { AudioContext: Context });
+  audio.prepareKeySounds(35);
+  assert.notDeepEqual(audio.buffers.mechanical.getChannelData(), audio.buffers.soft.getChannelData());
+  for (let i = 0; i < 100; i += 1) audio.keyClick("soft", 35);
+  assert.equal(made, 4);
+  assert.equal(maxNodes, 3);
+  assert.equal(lastGain.value, 0.35);
+  audio.prepareKeySounds(0);
+  audio.keyClick("soft", 0);
+  assert.equal(nodes, 0);
+  audio.releaseKeySounds();
+  assert.equal(closed, 1);
+});
+
 function storage(initial = {}) {
   const data = new Map(Object.entries(initial));
   return {

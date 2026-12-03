@@ -19,18 +19,19 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from cloud_sync import apply_remote_payload, build_sync_payload, pull_remote, push_remote
+from desktop_main import Window
 from lan import FORMAT, current_snapshot, merge_snapshot, pack, unpack
 from runtime import write_json
 from study_plans import StudyReport
 from tools_dialogs import CloudSyncDialog
-from vocab_audio import AudioCache, Pronunciation
+from vocab_audio import AudioCache, KeySoundPlayer, Pronunciation
 from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words,
                          local_book_id, parse_mirror, source_urls)
 from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, masked_letters, pronunciation_url,
                             score, speech_term, spelling_answer)
 from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, all_missed_letters, daily_summary, error_words,
                          merge_study, normalize_study, spelling_days, top_missed_letters, word_mistakes)
-from vocab_widgets import VocabularyDirectory
+from vocab_widgets import ErrorBookDialog, VocabularyDirectory, WordListDialog
 from vocabulary import VocabularyPage, WordBook
 
 
@@ -455,6 +456,7 @@ class VocabChecks(TestCase):
         book.merge([{"name": "echo", "usphone": "us", "ukphone": "uk", "book_id": "CET4_T"}])
         book.study.set_chapter("CET4_T", 3)
         book.study.record(PERSONAL_BOOK, book.items["echo"], pair="e>x", delta={"keystrokes": 1, "errors": 1})
+        book.study.set_cleared("echo", True)
         window = SimpleNamespace(book=book, api=SimpleNamespace(client=None))
         snapshot = current_snapshot(window)
         restored = unpack(pack(snapshot))
@@ -471,6 +473,11 @@ class VocabChecks(TestCase):
             {**legacy, "vocab_study": {"book_progress": {"CET4_T": {"chapter": 0}}}},
             {**legacy, "vocab_study": {"daily_stats": {"2026-02-30": {}}}},
             {**legacy, "vocab_study": {"daily_stats": {date.today().isoformat(): {"bad": {"keystrokes": 0, "errors": 1}}}}},
+            {**legacy, "vocab_study": {"cleared": {"echo": {"value": 1, "at": 4}}}},
+            {**legacy, "vocab_study": {"cleared": {"echo": {"value": True, "at": 0}}}},
+            {**legacy, "vocab_study": {"cleared": {"ECHO": {"value": True, "at": 4}}}},
+            {**legacy, "vocab_study": {"settings": {"key_sound_style": {"value": "other", "at": 4}}}},
+            {**legacy, "vocab_study": {"settings": {"key_sound_volume": {"value": True, "at": 4}}}},
         ]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 unpack(pack(invalid))
@@ -521,6 +528,8 @@ class VocabChecks(TestCase):
         book.merge([{"name": "echo", "trans": ["回声"], "ukphone": "ˈekəʊ", "book_id": "CET6_T"}])
         book.study.set_chapter("CET6_T", 2)
         book.study.set_setting("dictation_show_phonetics", True)
+        book.study.set_setting("key_sound_style", "soft")
+        book.study.set_cleared("echo", True)
         book.study.record("CET6_T", {"term": "echo"}, learned=True)
         book.study.record(PERSONAL_BOOK, book.items["echo"], pair="c>x", delta={"keystrokes": 2, "errors": 1})
         day = date.today().isoformat()
@@ -535,6 +544,9 @@ const { desktop, day } = JSON.parse(fs.readFileSync(0, "utf8"));
 const local = VerbaVocabStudy.normalize({});
 VerbaVocabStudy.setChapter(local, "CET6_T", 4, Date.now() + 10000);
 VerbaVocabStudy.setSetting(local, "accent", "uk", Date.now());
+VerbaVocabStudy.setSetting(local, "key_sound_volume", 35);
+VerbaVocabStudy.setCleared(local, "echo", true, 1);
+VerbaVocabStudy.setCleared(local, "echo", false, desktop.snapshot.vocab_study.cleared.echo.at + 1);
 VerbaVocabStudy.record(local, "web-test", "CET6_T", { term: "aside" }, true);
 VerbaVocabStudy.record(local, "web-test", "wordbook", { term: "echo" }, false, "c>x",
   { keystrokes: 3, errors: 1 }, day);
@@ -599,6 +611,11 @@ VerbaDicts.localBookId(rows, null).then((id) => process.stdout.write(JSON.string
         self.assertEqual(entry["book_progress"]["CET6_T"]["learned"], ["aside", "echo"])
         self.assertEqual(entry["settings"]["accent"]["value"], "uk")
         self.assertTrue(entry["settings"]["dictation_show_phonetics"]["value"])
+        self.assertEqual(entry["settings"]["key_sound_style"]["value"], "soft")
+        self.assertEqual(entry["settings"]["key_sound_volume"]["value"], 35)
+        self.assertFalse(entry["cleared"]["echo"]["value"])
+        self.assertEqual(merge_study(entry, desktop["snapshot"]["vocab_study"])["cleared"], entry["cleared"])
+        self.assertEqual(unpack(pack(final["snapshot"]))["vocab_study"], entry)
         self.assertEqual(final["snapshot"]["study"], desktop["snapshot"]["study"])
         self.assertEqual(final["web_records"]["notes"][0]["uid"], "only-web")
         self.assertEqual(book.items["echo"]["wrong_count"], 2)
@@ -609,6 +626,115 @@ VerbaDicts.localBookId(rows, null).then((id) => process.stdout.write(JSON.string
         self.assertEqual(word_mistakes(stored, PERSONAL_BOOK, "echo")["letter_mistakes"], {"c>x": 2})
         self.assertEqual(daily_summary(stored, 1)["keystrokes"], 5)
         self.assertEqual(daily_summary(stored, 1)["errors"], 2)
+
+    def test_word_list_masks_unfinished_dictation_and_jumps(self):
+        page = VocabularyPage(WordBook(self.profile))
+        self.addCleanup(page.close)
+        page.set_mode("dictation")
+        page.start(practice_rows=[{"term": "echo", "meaning": "回声"}, {"term": "go", "meaning": "走"}])
+        page.round.input("echo")
+        page.round.advance()
+
+        def interact(dialog):
+            self.assertEqual(dialog.list.item(0, 1).text(), "echo")
+            self.assertEqual(dialog.list.item(1, 1).text(), "••••••")
+            self.assertEqual(dialog.list.item(1, 2).text(), "走")
+            dialog.list.cellDoubleClicked.emit(0, 1)
+            return dialog.result()
+
+        with patch.object(WordListDialog, "exec", interact):
+            page.open_wordlist()
+        self.assertEqual(page.round.index, 0)
+        self.assertEqual(page.round.typed, "")
+
+    def test_error_book_sorts_toggles_and_persists_mastery_after_two_clean_passes(self):
+        book = WordBook(self.profile)
+        book.study.set_settings({"loop_times": 0, "key_sound": False})
+        for term, pair in (("echo", "e>x"), ("aside", "a>x"), ("echo", "c>x")):
+            book.study.record(PERSONAL_BOOK, book.items.get(term, {"term": term}), pair=pair)
+        page = VocabularyPage(book)
+        self.addCleanup(page.close)
+
+        def interact(dialog):
+            self.assertEqual([dialog.list.item(i, 0).text() for i in range(2)], ["echo", "aside"])
+            dialog.clear_btn.click()
+            self.assertEqual(dialog.list.item(1, 4).text(), "已攻克")
+            self.assertEqual(dialog.clear_btn.text(), "恢复")
+            self.assertTrue(VocabStudy(self.profile).data["cleared"]["echo"]["value"])
+            dialog.clear_btn.click()
+            self.assertFalse(book.study.data["cleared"]["echo"]["value"])
+            dialog.list.setCurrentCell(1, 0)
+            dialog.clear_btn.click()
+            dialog.practice_btn.click()
+            return dialog.result()
+
+        with patch.object(ErrorBookDialog, "exec", interact):
+            page.open_error_book()
+        self.assertTrue(page.round.mastery)
+        self.assertEqual([row["term"] for row, _ in page.round.cards], ["echo"])
+
+        page.type_letter("echo")
+        self.assertFalse(book.study.data["cleared"]["echo"]["value"])
+        page.after_letter()
+        page.type_letter("ex")
+        page.after_letter()
+        page.type_letter("echo")
+        self.assertEqual(page.round.clean_streak, 0)
+        page.after_letter()
+        page.type_letter("echo")
+        self.assertFalse(book.study.data["cleared"]["echo"]["value"])
+        page.after_letter()
+        page.type_letter("echo")
+        self.assertTrue(VocabStudy(self.profile).data["cleared"]["echo"]["value"])
+        page.after_letter()
+        self.assertIsNone(page.round.current)
+        self.assertTrue(all(row["cleared"] for row in error_words(book.study.data, book.items.values())))
+
+    def test_heatmap_repaints_through_theme_switch_and_preserves_counts(self):
+        window = Window(self.profile)
+        self.addCleanup(window.close)
+        window.book.study.record(PERSONAL_BOOK, {"term": "echo"}, pair="c>x")
+        window.go("study")
+        report = window.study
+        cap = report.qwerty_keys["C"]
+        previous_dark = APP.property("cetDarkTheme")
+        self.addCleanup(window.set_theme, bool(previous_dark), False)
+
+        def capture(dark):
+            window.set_theme(dark, save=False)
+            APP.processEvents()
+            self.assertEqual(cap.text(), "C\n1")
+            self.assertEqual(cap.accessibleName(), "C 键 · 累计错按 1 次")
+            return cap.grab().toImage()
+
+        light = capture(False)
+        self.assertNotEqual(light, capture(True))
+        self.assertEqual(light, capture(False))
+
+    def test_key_sounds_handle_missing_device_and_reuse_preloaded_effects(self):
+        class Effect(Mock):
+            def status(self):
+                return KeySoundPlayerStatus.Ready
+
+        from PySide6.QtMultimedia import QSoundEffect
+        KeySoundPlayerStatus = QSoundEffect.Status
+        player = KeySoundPlayer(self.profile)
+        with patch("vocab_audio.QMediaDevices.defaultAudioOutput", return_value=SimpleNamespace(isNull=lambda: True)):
+            player.configure("soft", 25)
+            player.click()
+            self.assertFalse(player.effects)
+        with patch("vocab_audio.QMediaDevices.defaultAudioOutput", return_value=SimpleNamespace(isNull=lambda: False)), \
+             patch("vocab_audio.QSoundEffect", side_effect=lambda _: Effect(), Status=QSoundEffect.Status) as factory:
+            player.configure("soft", 25)
+            for _ in range(100):
+                player.click()
+            self.assertEqual(factory.call_count, 8)
+            self.assertEqual(sum(effect.play.call_count for effect in player.effects["soft"]), 100)
+            player.configure("mechanical", 0)
+            player.click()
+            self.assertTrue(all(not effect.play.called for effect in player.effects["mechanical"]))
+        root = self.profile / "audio_cache"
+        self.assertNotEqual((root / "sfx_soft_v1.wav").read_bytes(), (root / "sfx_click_v1.wav").read_bytes())
 
     def test_loop_times_jump_error_book_and_qwerty_heatmap(self):
         rows = [{"term": "hi", "meaning": "你好"}, {"term": "go", "meaning": "走"}]

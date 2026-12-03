@@ -66,13 +66,15 @@ def score(metrics):
 
 
 class SpellingRound:
-    def __init__(self, rows, ignore_case=True, clock=time.monotonic, loop_times=1):
+    def __init__(self, rows, ignore_case=True, clock=time.monotonic, loop_times=1, *, mastery=False):
         targets = [(row, spelling_answer(row["term"])) for row in rows]
         self.cards = [(row, answer) for row, answer in targets if ALPHABET.search(answer)]
         self.ignore_case = ignore_case
         self.clock = clock
         self.loop_times = loop_times if loop_times in (0, 1, 3, 5) else 1
         self.loop_count = 1
+        self.mastery = mastery
+        self.clean_streak = self.attempt_start_errors = 0
         self.started = None
         self.ended = None
         self.paused = None
@@ -136,6 +138,7 @@ class SpellingRound:
             self.bad_key = key
             self.phase = "wrong"
             self.word_errors += 1
+            self.clean_streak = 0
             pair = f"{expected}>{key}"
             pairs = self.mistakes.setdefault(self.index, {})
             pairs[pair] = pairs.get(pair, 0) + 1
@@ -144,6 +147,8 @@ class SpellingRound:
         self.typed += key
         if len(self.typed) == len(self.answer):
             self.phase = "correct"
+            if self.mastery:
+                self.clean_streak = self.clean_streak + 1 if self.word_errors == self.attempt_start_errors else 0
             self.completed.add(self.index)
             self.totals["words"] += 1
         return self.phase, ""
@@ -169,7 +174,7 @@ class SpellingRound:
         self.index = index
         self.loop_count = 1
         self.typed = self.bad_key = ""
-        self.word_errors = 0
+        self.word_errors = self.clean_streak = self.attempt_start_errors = 0
         self.ended = None
         self.phase = "typing"
         return True
@@ -177,16 +182,18 @@ class SpellingRound:
     def advance(self, skip=False):
         if self.phase == "finished" or (self.phase != "correct" and not skip):
             return
-        if not skip and self.phase == "correct" and (self.loop_times == 0 or self.loop_count < self.loop_times):
+        repeat = self.clean_streak < 2 if self.mastery else self.loop_times == 0 or self.loop_count < self.loop_times
+        if not skip and self.phase == "correct" and repeat:
             self.loop_count += 1
+            self.attempt_start_errors = self.word_errors
             self.typed = self.bad_key = ""
             self.phase = "typing"
             return
-        self.skipped += self.phase != "correct"
+        self.skipped += self.phase != "correct" or (self.mastery and self.clean_streak < 2)
         self.index += 1
         self.loop_count = 1
         self.typed = self.bad_key = ""
-        self.word_errors = 0
+        self.word_errors = self.clean_streak = self.attempt_start_errors = 0
         self.phase = "typing" if self.index < len(self.cards) else "finished"
         if self.phase == "finished":
             self.ended = self.paused if self.paused is not None else self.clock()

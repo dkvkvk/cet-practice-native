@@ -61,6 +61,8 @@ jobs:
         run: |
           python qt_desktop/check_vocabulary.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python qt_desktop/check_updater.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python qt_desktop/check_flows.py "$env:RUNNER_TEMP/qa" "$env:RUNNER_TEMP/qa-profile"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python qt_desktop/check_extensions.py "$env:RUNNER_TEMP/qa" "$env:RUNNER_TEMP/qa-profile"

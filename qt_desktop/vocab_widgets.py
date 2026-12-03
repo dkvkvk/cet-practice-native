@@ -4,11 +4,12 @@ from html import escape
 from PySide6.QtCore import QEvent, QSignalBlocker, QThreadPool, Qt, Slot
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
-                               QPushButton, QVBoxLayout)
+                               QPushButton, QSpinBox, QVBoxLayout)
 
-from ui import Job, box, button, label, reader, set_rows, table, theme_colors, toolbar
+from ui import ChoiceBox, Job, box, button, label, reader, set_rows, table, theme_colors, toolbar
 from vocab_dicts import catalog, parse_mirror
 from vocab_practice import masked_letters, score
+from vocab_study import error_word_order
 
 PRACTICE_OPTIONS = (
     ("auto_read", "自动朗读下一词"), ("repeat_audio", "循环朗读"),
@@ -225,8 +226,8 @@ class WordListDialog(QDialog):
         body = QVBoxLayout(self)
         body.setContentsMargins(22, 20, 22, 20)
         body.addWidget(label(f"本轮词表（{len(exercise.cards)} 词）", "Heading"))
-        hint = "默写模式下未拼完的词条已隐藏英文，点击可朗读或跳转练习。" if dictation else "双击或选中词条即可跳转练习，也可随时朗读发音。"
-        body.addWidget(label(hint, "Muted"))
+        if dictation:
+            body.addWidget(label("未拼完的词条已隐藏英文。", "Muted"))
         self.list = table(["#", "单词", "中文释义", "状态"])
         self.list.setAccessibleName("本轮词表")
         self.list.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -270,22 +271,37 @@ class WordListDialog(QDialog):
 
 
 class ErrorBookDialog(QDialog):
-    def __init__(self, rows, *, speak=None, parent=None):
+    def __init__(self, rows, *, set_cleared, speak=None, parent=None):
         super().__init__(parent)
         self.rows = rows
         self.speak = speak
-        self.start_practice = False
-        self.setWindowTitle(f"错词集中营（{len(rows)} 词）")
+        self.set_cleared = set_cleared
+        self.practice_rows = []
+        self.setWindowTitle("错词集中营")
         self.resize(680, 520)
         body = QVBoxLayout(self)
         body.setContentsMargins(22, 20, 22, 20)
-        body.addWidget(label(f"错词集中营（{len(rows)} 词）", "Heading"))
-        body.addWidget(label("按累计错按次数倒序排列，支持一键开启高频错词专练。", "Muted"))
-        self.list = table(["单词", "中文释义", "错次", "常见错按"])
+        self.heading = label("", "Heading")
+        body.addWidget(self.heading)
+        body.addWidget(label("专练中连续两遍无错按即可攻克。", "Muted"))
+        self.list = table(["单词", "中文释义", "错次", "常见错按", "状态"])
         self.list.setAccessibleName("错词集中营列表")
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        body.addWidget(self.list, 1)
+        self.speak_btn = button("朗读选中", self.speak_selected, "AccentSoft")
+        self.clear_btn = button("移出", self.toggle_selected, "Quiet")
+        self.practice_btn = button("开始专练错词", self.begin_practice, "Primary")
+        body.addLayout(toolbar(self.speak_btn, self.clear_btn, None, button("关闭", self.reject, "Quiet"), self.practice_btn))
+        self.list.currentCellChanged.connect(lambda *_: self.update_selection())
+        self.render_rows()
+
+    def render_rows(self, selected=None):
+        self.rows.sort(key=error_word_order)
+        active = sum(not row["cleared"] for row in self.rows)
+        self.heading.setText(f"错词集中营（{active} 待攻克）")
+        self.practice_btn.setEnabled(bool(active))
         table_rows = []
-        for row in rows:
+        for row in self.rows:
             pairs = "，".join(
                 f"{p[0].replace(' ', '空格')}→{p[2].replace(' ', '空格')}×{hits}"
                 for p, hits in list(row.get("letter_mistakes", {}).items())[:4]
@@ -295,17 +311,29 @@ class ErrorBookDialog(QDialog):
                 row.get("meaning") or "暂无释义",
                 str(row.get("wrong_count", 0)),
                 pairs or "—",
+                "已攻克" if row["cleared"] else "待攻克",
             ))
         set_rows(self.list, table_rows)
-        if rows:
-            self.list.selectRow(0)
-        body.addWidget(self.list, 1)
-        speak_btn = button("朗读选中", self.speak_selected, "AccentSoft")
-        speak_btn.setEnabled(bool(rows))
-        practice_btn = button("开始专练错词", self.begin_practice, "Primary")
-        practice_btn.setEnabled(bool(rows))
-        close_btn = button("关闭", self.reject, "Quiet")
-        body.addLayout(toolbar(speak_btn, None, close_btn, practice_btn))
+        if self.rows:
+            index = next((idx for idx, row in enumerate(self.rows) if row["term"] == selected), 0)
+            self.list.setCurrentCell(index, 0)
+        self.update_selection()
+
+    def update_selection(self):
+        index = self.list.currentRow()
+        row = self.rows[index] if 0 <= index < len(self.rows) else None
+        self.speak_btn.setEnabled(row is not None)
+        self.clear_btn.setEnabled(row is not None)
+        self.clear_btn.setText("恢复" if row and row["cleared"] else "移出")
+
+    def toggle_selected(self):
+        index = self.list.currentRow()
+        if 0 <= index < len(self.rows):
+            row = self.rows[index]
+            value = not row["cleared"]
+            if self.set_cleared(row["term"], value):
+                row["cleared"] = value
+                self.render_rows(row["term"])
 
     def speak_selected(self):
         row = self.list.currentRow()
@@ -313,8 +341,8 @@ class ErrorBookDialog(QDialog):
             self.speak(self.rows[row]["term"])
 
     def begin_practice(self):
-        if self.rows:
-            self.start_practice = True
+        self.practice_rows = [row for row in self.rows if not row["cleared"]]
+        if self.practice_rows:
             self.accept()
 
 
@@ -427,16 +455,27 @@ class SpellingPanel:
 
 def open_settings(parent, study):
     dialog = QDialog(parent)
-    dialog.setWindowTitle("拼写与发音设置")
+    dialog.setWindowTitle("练习设置")
     body = QVBoxLayout(dialog)
     body.setContentsMargins(22, 20, 22, 20)
-    body.addWidget(label("拼写与发音设置", "Heading"))
+    body.addWidget(label("练习设置", "Heading"))
     settings = {}
     for key, title in PRACTICE_OPTIONS:
         control = QCheckBox(title)
         control.setChecked(study.setting(key))
         body.addWidget(control)
         settings[key] = control
+    style = ChoiceBox()
+    style.addItem("清脆机械", "mechanical")
+    style.addItem("柔和木质", "soft")
+    style.setAccessibleName("按键音色")
+    style.setCurrentIndex(style.findData(study.setting("key_sound_style")))
+    volume = QSpinBox()
+    volume.setAccessibleName("按键音量")
+    volume.setRange(0, 100)
+    volume.setSuffix("%")
+    volume.setValue(study.setting("key_sound_volume"))
+    body.addLayout(toolbar(label("按键音色"), style, label("按键音量"), volume))
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
     buttons.button(QDialogButtonBox.StandardButton.Save).setText("保存")
     buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
@@ -445,7 +484,8 @@ def open_settings(parent, study):
     body.addWidget(buttons)
     try:
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            study.set_settings({key: control.isChecked() for key, control in settings.items()})
+            study.set_settings({**{key: control.isChecked() for key, control in settings.items()},
+                                "key_sound_style": style.currentData(), "key_sound_volume": volume.value()})
             return True
     finally:
         dialog.deleteLater()

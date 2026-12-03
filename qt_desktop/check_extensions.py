@@ -1,4 +1,4 @@
-"""Exercise imported exams, model chat, encrypted LAN exchange and the updater in Windows CI."""
+"""Exercise imported exams, model chat, encrypted LAN exchange and the updater."""
 import base64
 from dataclasses import replace
 import hashlib
@@ -177,7 +177,8 @@ class ModelServer(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/v1/chat/completions"
         assert body["model"] == "fixture-english"
-        assert self.headers["Authorization"] == "Bearer test-model-key"
+        expected_key = "test-model-key" if sys.platform == "win32" else "no-key"
+        assert self.headers["Authorization"] == f"Bearer {expected_key}"
         last = body["messages"][-1]
         prompt = last.get("content", "")
         system_text = " ".join(
@@ -320,8 +321,18 @@ def verify_assistant(window, app, report):
     worker.start()
     try:
         dialog = window.assistant_panel()
-        key = protect("test-model-key")
-        assert "test-model-key" not in key and protect(key, decrypt=True) == "test-model-key"
+        key = ""
+        if sys.platform == "win32":
+            key = protect("test-model-key")
+            assert "test-model-key" not in key and protect(key, decrypt=True) == "test-model-key"
+        else:
+            # A loopback model needs no key. The non-Windows credential path must still reject saving one.
+            try:
+                protect("test-model-key")
+            except OSError:
+                pass
+            else:
+                raise AssertionError("Windows credential storage unexpectedly accepted a key")
         write_json(dialog.config, {"base": f"http://127.0.0.1:{server.server_port}/v1", "model": "fixture-english",
                                   "protected_key": key})
         dialog.refresh()
@@ -741,7 +752,7 @@ def main():
         window.close()
         QTest.qWait(450)
     write_json(report / "extensions-check.json", {"esq_1_0": True, "esq_1_1": True, "ai_chat": True,
-        "dpapi": True, "pinned_lan_exchange": True, "record_merge": True, "verified_installer_download": True,
+        "dpapi": sys.platform == "win32", "pinned_lan_exchange": True, "record_merge": True, "verified_installer_download": True,
         "cloud_sync": True,
         "official_bank_plus_esq": len(sys.argv) > 2, "streamed_chat": True, "cancelled_chat": True,
         "non_streaming_reply": True, "model_connectivity": True,

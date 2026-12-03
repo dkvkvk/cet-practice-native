@@ -8,7 +8,7 @@ const { chromium, webkit } = require("playwright");
 const root = resolve(__dirname, "..");
 const files = {
   ".html": "text/html", ".js": "text/javascript", ".json": "application/json",
-  ".css": "text/css", ".tsv": "text/plain",
+  ".css": "text/css", ".tsv": "text/plain", ".svg": "image/svg+xml",
 };
 const sourceRows = [
   { name: "echo", trans: ["回声"], usphone: "ˈekoʊ", ukphone: "ˈekəʊ", rawTestMarker: "never-sync-raw" },
@@ -18,7 +18,7 @@ const sourceRows = [
 function server() {
   return createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://127.0.0.1").pathname;
-    if (pathname !== "/" && !/^\/[a-z0-9.-]+\.(html|js|css|json|tsv)$/i.test(pathname)) {
+    if (pathname !== "/" && !/^\/[a-z0-9.-]+\.(html|js|css|json|tsv|svg)$/i.test(pathname)) {
       response.writeHead(404).end();
       return;
     }
@@ -42,6 +42,7 @@ async function checkLayout(page, selectors) {
       const name = node.id || node.textContent.trim().slice(0, 30);
       if (box.left < -1 || box.right > width + 1) return [name + " overflows horizontally"];
       if (node.closest("dialog") && (box.top < 0 || box.bottom > window.innerHeight)) return [name + " exceeds viewport"];
+      if (node.matches("dialog, .vocab-sheet-list") && node.scrollWidth > node.clientWidth + 1) return [name + " scrolls horizontally"];
       if (node.tagName === "BUTTON" && box.top >= 0 && box.bottom <= window.innerHeight) {
         const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
         if (!node.contains(hit) && !node.disabled) return [name + " is covered"];
@@ -77,8 +78,7 @@ function stubSpeech() {
   } });
 }
 
-async function run(browser, base, useMobile) {
-  const viewport = useMobile ? { width: 360, height: 780 } : { width: 1366, height: 850 };
+async function run(browser, base, viewport, useMobile = false) {
   const context = await browser.newContext({ viewport, ...(useMobile ? { isMobile: true, hasTouch: true } : {}) });
   const page = await context.newPage();
   page.setDefaultTimeout(8500);
@@ -87,6 +87,11 @@ async function run(browser, base, useMobile) {
   const chooseBook = () => page.locator("#vocab-book-select").selectOption("CET4_T");
   const sheet = () => page.locator("#vocab-directory");
   const field = page.getByRole("textbox", { name: "拼写输入" });
+  const checkFirstScreen = async () => {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const box = await field.boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= viewport.height, JSON.stringify(box));
+  };
   const report = page.getByRole("heading", { name: "本章结算" });
   const storedDevice = () => page.evaluate(() => localStorage.getItem("verba_folio_device_id_v1"));
   const ready = (button) => page.locator(button + ":enabled").waitFor();
@@ -166,6 +171,7 @@ async function run(browser, base, useMobile) {
     await mode("拼写练习").click();
     await field.waitFor();
     await checkLayout(page, ["#vocab-input", ".vocab-modes button", "#vocab-chapter-input"]);
+    await checkFirstScreen();
     await field.focus();
     await page.keyboard.insertText("ec");
     assert.equal(await field.inputValue(), "ec");
@@ -229,10 +235,27 @@ async function run(browser, base, useMobile) {
     const slots = () => page.locator(".vocab-slot").allTextContents();
     assert.deepEqual(await slots(), ["_", "_", "_", "_"]);
     assert.equal(await page.locator("#vocab-typing-phones").isVisible(), false);
+    if (useMobile) {
+      await page.locator("#vocab-peek-button").tap();
+      assert.deepEqual(await slots(), ["_", "_", "_", "_"]);
+    }
     await page.locator("#vocab-options summary").click();
     await page.getByRole("checkbox", { name: "全隐藏默写时显示美英音标" }).check();
+    await page.locator("#vocab-sound-style").selectOption("soft");
+    await page.locator("#vocab-sound-volume").fill("35");
+    await page.locator("#vocab-sound-volume").press("Tab");
     assert.equal(await page.locator("#vocab-typing-phones").isVisible(), true);
     await page.locator("#vocab-options summary").click();
+    await checkFirstScreen();
+    await mode("本轮词表").click();
+    const wordList = page.locator("#vocab-wordlist");
+    assert.equal(await wordList.locator("li strong").first().textContent(), "••••••");
+    await checkLayout(page, ["#vocab-wordlist", "#vocab-wordlist .vocab-sheet-list", "[data-wl-jump='1']"]);
+    await wordList.locator("[data-wl-jump='1']").click();
+    await page.getByText("本轮 1 / 20 · 0 次错按").waitFor();
+    await mode("本轮词表").click();
+    await wordList.locator("[data-wl-jump='0']").click();
+    await checkFirstScreen();
     await page.locator("#vocab-mask").selectOption("hideVowel");
     assert.deepEqual(await slots(), ["_", "c", "h", "_"]);
     await page.locator("#vocab-mask").selectOption("hideConsonant");
@@ -259,7 +282,7 @@ async function run(browser, base, useMobile) {
     assert.equal(await page.locator("#toast").isVisible(), false, "toast covers exercise controls");
     if (process.env.VERBA_BROWSER_SCREENSHOTS) {
       await mkdir(process.env.VERBA_BROWSER_SCREENSHOTS, { recursive: true });
-      await page.screenshot({ path: join(process.env.VERBA_BROWSER_SCREENSHOTS, useMobile ? "mobile.png" : "desktop.png"), fullPage: true });
+      await page.screenshot({ path: join(process.env.VERBA_BROWSER_SCREENSHOTS, viewport.width + ".png"), fullPage: true });
     }
     await mode("精选词库").click();
     await ready("#vocab-book-load");
@@ -286,6 +309,8 @@ async function run(browser, base, useMobile) {
     assert.ok(!JSON.stringify(latestUpload).includes("never-sync-raw"));
     const progress = latestUpload.snapshot.vocab_study.book_progress;
     assert.equal(latestUpload.snapshot.vocab_study.settings.dictation_show_phonetics.value, true);
+    assert.equal(latestUpload.snapshot.vocab_study.settings.key_sound_style.value, "soft");
+    assert.equal(latestUpload.snapshot.vocab_study.settings.key_sound_volume.value, 35);
     const today = Object.values(latestUpload.snapshot.vocab_study.daily_stats[localDate]);
     assert.ok(today.reduce((ms, record) => ms + (record.elapsed_ms || 0), 0) < 20000);
     assert.ok(progress.CET4_T.learned.includes("desktoplearned"));
@@ -381,8 +406,26 @@ async function run(browser, base, useMobile) {
     await page.reload();
     await page.getByText("上次使用的词书在本机尚未缓存，已打开生词本。").waitFor();
     assert.equal(fetched, 1);
+    await mode("生词本管理").click();
+    await mode("错词集中营").click();
+    const errorBook = page.locator("#vocab-errorbook");
+    const echo = errorBook.locator("li").filter({ has: page.getByText("echo", { exact: true }) });
+    await checkLayout(page, ["#vocab-errorbook", "#vocab-errorbook .vocab-sheet-list", "#vocab-errorbook-start", "[data-eb-toggle='0']"]);
+    await echo.getByRole("button", { name: "移出 echo", exact: true }).click();
+    await echo.getByText("已攻克", { exact: true }).waitFor();
+    await echo.getByRole("button", { name: "恢复 echo", exact: true }).click();
+    await mode("开始专练错词").click();
+    await checkFirstScreen();
+    await field.focus();
+    await page.keyboard.type("echo");
+    await page.waitForFunction(() => document.querySelector("#vocab-typing-progress").textContent.includes("连续无错 1/2") &&
+      document.querySelector("#vocab-input").value === "");
+    await page.keyboard.type("echo");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("verba_folio_web_state_v1")).snapshot.vocab_study.cleared.echo.value);
+    await mode("错词集中营").click();
+    await echo.getByText("已攻克", { exact: true }).waitFor();
     assert.deepEqual(errors, [], "browser reported console/page errors");
-    console.log((useMobile ? "Mobile 360×780" : "Desktop 1366×850") + ": layout, IndexedDB restore, scoped mirrors, bulk input, backspace, hidden timing, masks, wordbook CRUD, stats and cloud sync passed");
+    console.log(viewport.width + "×" + viewport.height + ": layout, word list, error practice, offline restore, spelling and cloud sync passed");
   } finally {
     await context.close();
   }
@@ -397,8 +440,9 @@ async function main() {
     browser = await engine.launch({ headless: true,
       executablePath: engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined : undefined });
     const base = "http://127.0.0.1:" + site.address().port + "/";
-    await run(browser, base, false);
-    await run(browser, base, true);
+    await run(browser, base, { width: 1366, height: 850 });
+    await run(browser, base, { width: 360, height: 780 }, true);
+    await run(browser, base, { width: 375, height: 780 }, true);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));
