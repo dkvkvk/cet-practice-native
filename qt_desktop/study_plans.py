@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QDialog, QFormLayout, QGridLayo
 
 from runtime import EXAMS, exam_of, paper_title, section_title
 from ui import SegmentedOptions, box, button, divider, label, progress_bar, scroll_body, set_rows, table, theme_colors, toolbar
-from vocab_study import all_missed_letters, daily_summary, spelling_days, top_missed_letters
+from vocab_study import all_missed_letters, daily_summary, spelling_days, study_streak, top_missed_letters
 
 
 def duration(seconds):
@@ -102,6 +102,13 @@ class TodayPage(QWidget):
         intro.addWidget(self.caption)
         body.addWidget(header)
 
+        goal, goal_body = box("Card", 18, 8)
+        self.daily_goal_text = label("", "RowTitle")
+        self.daily_goal_progress = progress_bar()
+        goal_body.addWidget(self.daily_goal_text)
+        goal_body.addWidget(self.daily_goal_progress)
+        body.addWidget(goal)
+
         plan, plan_body = box("Card", 20, 13)
         plan_body.addWidget(label("本轮复习", "Heading"))
         self.budget = SegmentedOptions((("10 分钟", 10), ("20 分钟", 20)))
@@ -153,6 +160,13 @@ class TodayPage(QWidget):
         self.wrong = ranked_errors(self.window)
         self.pending_audio = self.window.api.request("stats/unfinished-listening", params={"exam": self.window.exam})["session"] if self.window.api.client else None
         self.caption.setText(f"{today.month} 月 {today.day} 日 · 今天已复习 {reviewed} 张词卡")
+        study = self.window.book.study
+        goal = study.setting("daily_goal")
+        words = daily_summary(study.data, 1, today)["words"]
+        self.daily_goal_text.setText(f"今日已拼 {words} / {goal} 词 · 连续 {study_streak(study.data, today)} 天")
+        self.daily_goal_progress.setAccessibleName(self.daily_goal_text.text())
+        self.daily_goal_progress.setMaximum(goal)
+        self.daily_goal_progress.setValue(min(words, goal))
         self.descriptions[0].setText(f"{due} 张到期")
         self.descriptions[1].setText(f"{len(self.wrong)} 道待巩固"
                                      if self.window.api.client else "准备题库后，可按当前考试安排错题复盘。")

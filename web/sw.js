@@ -1,0 +1,47 @@
+/* Pages stamps SHELL_REVISION with a digest of the deployed assets. */
+const SHELL_REVISION = "2.8.0-dev";
+const scope = self.registration.scope;
+const cachePrefix = "verba-folio-shell:" + scope + ":";
+const cacheName = cachePrefix + SHELL_REVISION;
+const shellFiles = [
+  "index.html", "styles.css", "favicon.svg", "manifest.webmanifest", "pwa-icon-192.png", "pwa-icon-512.png",
+  "sample-papers.js", "vocab-core.js", "vocab-study.js", "dicts-store.js", "dicts-catalog.json",
+  "vocab-audio.js", "sync.js", "vocab-page.js", "guide.js", "app.js",
+];
+const urlFor = (path) => new URL(path, scope).href;
+const shellUrls = new Set([...shellFiles, "words.tsv"].map(urlFor));
+
+self.addEventListener("install", (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(cacheName);
+    await cache.addAll(shellFiles.map((path) => new Request(urlFor(path), { cache: "reload" })));
+    // Local copies of web/ may omit the starter list shipped by Pages.
+    try {
+      await cache.add(new Request(urlFor("words.tsv"), { cache: "reload" }));
+    } catch { /* The shell also works with an empty vocabulary. */ }
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith(cachePrefix) && key !== cacheName)
+      .map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  if (request.method !== "GET" || request.headers.has("Range")) return;
+  const url = new URL(request.url);
+  url.search = "";
+  const navigation = request.mode === "navigate" && (url.href === scope || url.href === urlFor("index.html"));
+  if (!navigation && !shellUrls.has(url.href)) return;
+  // Serve the current shell while checking for an entire new build in the background.
+  if (navigation) event.waitUntil(self.registration.update().catch(() => {}));
+  event.respondWith((async () => {
+    return (await caches.match(navigation ? urlFor("index.html") : url.href, { cacheName })) || fetch(request);
+  })());
+});

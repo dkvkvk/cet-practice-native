@@ -198,6 +198,64 @@ test("four dictation masks hide the same positions across sessions", () => {
   assert.deepEqual([...core.maskedLetters(word, "")], []);
 });
 
+test("cloze preserves punctuation, handles case and inflections, and falls back to the sentence", () => {
+  const cases = [
+    ["(ECHO), echoes; echoed!", "echo", "(________), ________; ________!"],
+    ["An echoing sound, echolocation and echo_2.", "echo", "An ________ sound, echolocation and echo_2."],
+    ["She takes\tpart and they take part.", "take part", "She ________ and they ________."],
+    ["She studied; they stopped. A well–known phrase.", "study", "She ________; they stopped. A well–known phrase."],
+    ["She studied; they stopped. A well–known phrase.", "stop", "She studied; they ________. A well–known phrase."],
+    ["A well–known phrase.", "well-known", "A ________ phrase."],
+    ["C++ and C.", "C++", "________ and C."],
+    ["café and CAF.", "caf", "café and ________."],
+    ["Nothing to replace.", "echo", "Nothing to replace."],
+    ["Keep the sentence.", "", "Keep the sentence."],
+  ];
+  for (const [sentence, term, expected] of cases) {
+    assert.equal(core.clozeSentence(sentence, term), expected);
+    assert.equal(core.clozeParts(sentence, term).join(""), sentence);
+  }
+});
+
+test("study streak counts spelling or reviews across local calendar boundaries", () => {
+  const history = study.normalize({ daily_stats: {
+    "2025-12-30": { web: { reviews: 1 } },
+    "2025-12-31": { desktop: { keystrokes: 1 } },
+    "2026-01-01": { web: { words: 3 } },
+    "2026-01-02": { web: { elapsed_ms: 100, rounds: 1 } },
+    "2026-01-05": { desktop: { reviews: 1 } },
+  } }, true);
+  for (const [day, expected] of [[1, 3], [2, 3], [3, 0], [4, 0], [5, 1]]) {
+    assert.equal(study.studyStreak(history, new Date(2026, 0, day)), expected);
+  }
+  const leap = study.normalize({ daily_stats: {
+    "2024-02-29": { web: { reviews: 1 } }, "2024-03-01": { web: { keystrokes: 1 } },
+  } }, true);
+  assert.equal(study.studyStreak(leap, new Date(2024, 2, 1)), 2);
+  assert.equal(study.dailySummary(history, 1, new Date(2026, 0, 5)).words, 0);
+});
+
+test("cloze and daily goal retain legacy defaults and validate synced values strictly", () => {
+  const legacy = study.normalize({}, true);
+  assert.equal(study.setting(legacy, "dictation_cloze"), true);
+  assert.equal(study.setting(legacy, "daily_goal"), 20);
+  assert.deepEqual(plain(legacy.settings), {});
+  const updated = study.normalize({
+    settings: { dictation_cloze: { value: false, at: 1 }, daily_goal: { value: 200, at: 2 } },
+  }, true);
+  assert.equal(study.setting(updated, "dictation_cloze"), false);
+  assert.equal(study.setting(updated, "daily_goal"), 200);
+  assert.deepEqual(plain(study.merge(updated, legacy)), plain(updated));
+  assert.equal(study.setting(study.normalize({ settings: { daily_goal: { value: 5, at: 1 } } }, true), "daily_goal"), 5);
+  for (const [key, values] of Object.entries({ daily_goal: [4, 201, false, 5.5, "20", null], dictation_cloze: [0, "true", null] })) {
+    for (const value of values) {
+      const payload = { settings: { [key]: { value, at: 1 } } };
+      assert.throws(() => study.normalize(payload, true), /设置无效/);
+      assert.deepEqual(plain(study.normalize(payload).settings), {});
+    }
+  }
+});
+
 test("cleaned pronunciations preserve phrases and select US/UK source", () => {
   assert.equal(core.speechTerm(" …rock & roll (n.) / rock’n’roll! "), "rock and roll");
   assert.equal(core.speechTerm("“can't”."), "can't");

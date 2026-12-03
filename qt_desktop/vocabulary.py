@@ -1,4 +1,4 @@
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Iterable
 import csv
 from datetime import datetime
@@ -208,6 +208,8 @@ class VocabularyPage(QWidget):
         for key, name in (("due", "到期复习"), ("all", "全部词卡"), ("new", "未掌握")):
             self.mode.addItem(name, key)
         self.mode.setAccessibleName("词卡复习范围")
+        self.practice_paper = self.paper_choice()
+        self.practice_paper.currentIndexChanged.connect(lambda _: self.start())
         self.restart = button("开始一轮", self.restart_round)
         self.book_toggle = button("单词本管理", lambda: self.tabs.setCurrentIndex(1 - self.tabs.currentIndex()))
         self.error_book_btn = button("错词集中营", self.open_error_book)
@@ -236,6 +238,8 @@ class VocabularyPage(QWidget):
         self.accent.addItem("英式发音", "uk")
         review_body.addLayout(toolbar(self.study_mode, self.mask, self.loop_select, None, self.accent,
                                       button("练习设置", self.edit_settings)))
+        self.practice_paper_button = button("专练本卷生词", lambda: self.practice_from_paper(self.practice_paper))
+        review_body.addLayout(toolbar(self.practice_paper, self.practice_paper_button, None))
         self.chapter_bar, chapter_body = box("Flat", 0, 4)
         self.chapter_info = label("", "Muted")
         self.chapter_number = QSpinBox(minimum=1, keyboardTracking=False, accessibleName="章节号")
@@ -330,7 +334,10 @@ class VocabularyPage(QWidget):
         self.search = QLineEdit(placeholderText="搜索英文或中文释义")
         self.search.setAccessibleName("搜索单词本")
         self.search.textChanged.connect(lambda _: self.refresh())
-        library_body.addWidget(self.search)
+        self.library_paper = self.paper_choice()
+        self.library_paper.currentIndexChanged.connect(lambda _: self.refresh())
+        self.library_paper_button = button("专练本卷生词", lambda: self.practice_from_paper(self.library_paper))
+        library_body.addLayout(toolbar(self.search, self.library_paper, self.library_paper_button))
         self.list = table(["单词或短语", "中文释义", "错次", "下次复习"])
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.list.cellDoubleClicked.connect(self.load_for_edit)
@@ -374,14 +381,64 @@ class VocabularyPage(QWidget):
         self.refresh()
 
     def refresh(self):
+        self.refresh_papers()
         text = self.search.text().strip().casefold()
-        self.rows = sorted((key for key, word in self.book.items.items() if not text
-                            or text in key or text in word["meaning"].casefold()))
+        paper = self.library_paper.currentData()
+        self.rows = sorted(key for key, word in self.book.items.items() if self.from_paper(word, paper)
+                           and (not text or text in key or text in word["meaning"].casefold()))
         set_rows(self.list, [(self.book.items[key]["term"], self.book.items[key]["meaning"] or "待补释义",
                               project_word(self.study.data, self.book.items[key]).get("wrong_count", 0),
                               datetime.fromtimestamp(self.book.items[key]["due"]).strftime("%m/%d %H:%M")
                               if self.book.items[key]["due"] > time.time() else "可以复习")
                              for key in self.rows])
+
+    @staticmethod
+    def paper_choice():
+        choice = ChoiceBox()
+        choice.setAccessibleName("真题卷面")
+        choice.setMaximumWidth(270)
+        choice.hide()
+        return choice
+
+    @staticmethod
+    def from_paper(word, paper):
+        return not paper or any(context["paper_key"] == paper for context in word.get("contexts", []))
+
+    def refresh_papers(self):
+        papers = {}
+        for word in self.book.items.values():
+            for context in word.get("contexts", []):
+                key = context["paper_key"]
+                if key not in papers or papers[key] == key:
+                    papers[key] = context["title"] or key
+        title_counts = Counter(papers.values())
+        papers = {key: f"{title} · {key}" if title_counts[title] > 1 else title for key, title in papers.items()}
+        options = [("", "全部卷面"), *sorted(papers.items(), key=lambda item: (item[1], item[0]))]
+        for choice, action in ((self.library_paper, self.library_paper_button),
+                               (self.practice_paper, self.practice_paper_button)):
+            selected = choice.currentData()
+            prior = [(choice.itemData(index), choice.itemText(index)) for index in range(choice.count())]
+            if prior != options:
+                with QSignalBlocker(choice):
+                    choice.clear()
+                    for key, title in options:
+                        choice.addItem(title, key)
+                    choice.setCurrentIndex(max(0, choice.findData(selected)))
+            visible = bool(papers) and (choice is self.library_paper or not self.chapter_source)
+            choice.setVisible(visible)
+            action.setVisible(visible and bool(choice.currentData()))
+
+    def practice_from_paper(self, choice):
+        paper = choice.currentData()
+        if not paper:
+            return
+        with QSignalBlocker(self.practice_paper):
+            self.practice_paper.setCurrentIndex(self.practice_paper.findData(paper))
+        self.mode.setCurrentIndex(self.mode.findData("all"))
+        if self.practice_mode == "flash":
+            self.set_mode("spelling")
+        self.tabs.setCurrentIndex(0)
+        self.start()
 
     def refresh_wordbook(self):
         self.refresh()
@@ -395,6 +452,8 @@ class VocabularyPage(QWidget):
             self.restore_notice.hide()
             self.set_mode("flash")
             self.mode.setCurrentIndex(self.mode.findData("due"))
+            with QSignalBlocker(self.practice_paper):
+                self.practice_paper.setCurrentIndex(0)
             self.tabs.setCurrentIndex(0)
         is_flash = self.practice_mode == "flash"
         self.flash.setVisible(is_flash)
@@ -404,6 +463,7 @@ class VocabularyPage(QWidget):
         self.loop_select.setVisible(not is_flash)
         self.mode.setVisible(self.tabs.currentIndex() == 0 and not self.chapter_source)
         self.refresh_chapter()
+        self.refresh_papers()
         if self.chapter_source:
             rows = chapter_words(self.dictionary, self.chapter)
             available = rows[:]
@@ -421,9 +481,11 @@ class VocabularyPage(QWidget):
 
     def available_words(self):
         mode = self.mode.currentData()
+        paper = self.practice_paper.currentData()
         now = time.time()
         return [key for key, word in sorted(self.book.items.items(), key=lambda item: item[1]["due"])
-                if mode == "all" or (mode == "due" and word["due"] <= now) or (mode == "new" and word["stage"] == 0)]
+                if self.from_paper(word, paper)
+                and (mode == "all" or (mode == "due" and word["due"] <= now) or (mode == "new" and word["stage"] == 0))]
 
     def restart_round(self):
         if self.round and self.round.mastery and self.round.current:
@@ -474,9 +536,16 @@ class VocabularyPage(QWidget):
         self.refresh_context()
         self.maybe_speak()
 
+    def card_contexts(self, card):
+        contexts = (card or {}).get("contexts", [])
+        paper = self.practice_paper.currentData()
+        if paper and not self.chapter_source:
+            return sorted(contexts, key=lambda context: context["paper_key"] != paper)
+        return contexts
+
     def refresh_context(self):
         card = self.active_card()
-        contexts = (card or {}).get("contexts", [])
+        contexts = self.card_contexts(card)
         chosen = contexts[self.context_index % len(contexts)] if contexts else None
         self.context.setVisible(chosen is not None and self.practice_mode == "flash")
         self.source.setVisible(bool(chosen and self.open_context))
@@ -524,11 +593,12 @@ class VocabularyPage(QWidget):
         if not card or self.practice_mode != "flash":
             return
         if self.chapter_source:
-            if known and not self.attempt(lambda: self.study.record(self.active_book(), card, learned=True)):
+            if not self.attempt(lambda: self.study.record(self.active_book(), card, learned=known, delta={"reviews": 1})):
                 return
             self.refresh_chapter()
             self.advance()
         elif self.attempt(lambda: self.book.rate(self.current, known)):
+            self.attempt(lambda: self.study.record(PERSONAL_BOOK, delta={"reviews": 1}))
             self.advance()
 
     def speak(self):
@@ -696,7 +766,9 @@ class VocabularyPage(QWidget):
             if self.chapter < chapter_count(self.dictionary):
                 self.select_chapter(self.chapter + 1)
             return
-        available = self.available_words() or list(self.book.items)
+        available = self.available_words()
+        if not available and not self.practice_paper.currentData():
+            available = list(self.book.items)
         previous = [row["term"].casefold() for row in self.full_round]
         offset = available.index(previous[-1]) + 1 if previous and previous[-1] in available else 0
         remaining = available[offset:] + available[:offset]
@@ -880,6 +952,8 @@ class VocabularyPage(QWidget):
         mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""
         panel.phones.setVisible(self.phones_visible())
         panel.render_slots(exercise, mask, peek=self.peeking and self.peek_available())
+        panel.render_cloze(self.card_contexts(current) if mask and self.study.setting("dictation_cloze") else [],
+                           current["term"], self.peeking or exercise.phase == "correct")
         panel.input.sync_text(exercise.typed)
         panel.peek.setVisible(self.peek_available())
         panel.collect.setVisible(bool(self.chapter_source))
@@ -904,6 +978,7 @@ class VocabularyPage(QWidget):
         if self.round and self.round.current:
             mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""
             self.workout.render_slots(self.round, mask, peek=self.peeking and self.peek_available())
+            self.workout.reveal_cloze(self.peeking or self.round.phase == "correct")
 
     def peek_available(self):
         return (self.practice_mode == "dictation" and bool(self.round and self.round.current)
@@ -919,6 +994,7 @@ class VocabularyPage(QWidget):
             if self.round and self.round.current:
                 mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""
                 self.workout.render_slots(self.round, mask, peek=self.peeking)
+                self.workout.reveal_cloze(self.peeking or self.round.phase == "correct")
 
     def phones_visible(self):
         return (self.practice_mode != "dictation" or self.study.setting("mask") != "hideAll"

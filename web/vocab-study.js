@@ -15,11 +15,13 @@
   const REPLICA = /^[a-z0-9-]{1,32}$/;
   const LETTER_PAIR = /^[ -~]>[ -~]$/;
   const LOCAL_BOOK = /^local-[0-9a-f]{64}$/;
+  const DAILY_METRICS = [...core.METRICS, "reviews"];
   const SETTINGS = {
     accent: "us", auto_read: false, repeat_audio: false, key_sound: true, error_sound: false,
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
     dictation_show_phonetics: false, loop_times: 1,
     key_sound_style: "mechanical", key_sound_volume: 70,
+    dictation_cloze: true, daily_goal: 20,
   };
   const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
   const lookup = (map, key, fallback) => own(map, key) ? map[key] : fallback;
@@ -66,6 +68,7 @@
     if (key === "loop_times") return Number.isInteger(value) && [0, 1, 3, 5].includes(value);
     if (key === "key_sound_style") return value === "soft" || value === "mechanical";
     if (key === "key_sound_volume") return Number.isInteger(value) && value >= 0 && value <= 100;
+    if (key === "daily_goal") return Number.isInteger(value) && value >= 5 && value <= 200;
     return typeof value === "boolean";
   }
 
@@ -92,7 +95,7 @@
       return count || Object.keys(letters).length ? { count, ...(Object.keys(letters).length ? { letters } : {}) } : null;
     }
     const counts = {};
-    for (const key of core.METRICS) {
+    for (const key of DAILY_METRICS) {
       const count = integer(lookup(row, key, 0), MAX_COUNT, strict);
       if (count) counts[key] = count;
     }
@@ -210,7 +213,7 @@
   }
 
   function maxCounter(a = {}, b = {}, word) {
-    if (!word) return maxCounts(a, b, core.METRICS.length);
+    if (!word) return maxCounts(a, b, DAILY_METRICS.length);
     const count = Math.max(a.count || 0, b.count || 0);
     const letters = maxCounts(a.letters, b.letters, MAX_PAIRS);
     return { count, ...(Object.keys(letters).length ? { letters } : {}) };
@@ -425,11 +428,11 @@
       }
       study.book_progress[id] = progress;
     }
-    if (delta && core.METRICS.some((key) => delta[key])) {
+    if (delta && DAILY_METRICS.some((key) => delta[key])) {
       const replicas = unfoldReplicas(lookup(study.daily_stats, day, {}));
       const existing = lookup(replicas, device, {});
       const current = {};
-      for (const key of core.METRICS) {
+      for (const key of DAILY_METRICS) {
         const count = Math.min(MAX_COUNT, (existing[key] || 0) + (delta[key] || 0));
         if (count) current[key] = count;
       }
@@ -476,6 +479,19 @@
       const totals = sumCounters(Object.values(unfoldReplicas(study.daily_stats[day] || {})), false);
       return { day, keystrokes: totals.keystrokes || 0 };
     });
+  }
+
+  function studyStreak(study, today = new Date()) {
+    const active = (day) => Object.values(unfoldReplicas(study.daily_stats[localDay(day)] || {}))
+      .some((row) => row.keystrokes || row.words || row.reviews);
+    const day = new Date(today);
+    if (!active(day)) day.setDate(day.getDate() - 1);
+    let streak = 0;
+    while (active(day)) {
+      streak += 1;
+      day.setDate(day.getDate() - 1);
+    }
+    return streak;
   }
 
   function allMissedLetters(study) {
@@ -546,6 +562,6 @@
   root.VerbaVocabStudy = {
     PERSONAL_BOOK, normalize, merge, checkSyncStudy, cardMistakes, mergeCardMistakes, projectWord,
     book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, spellingDays,
-    allMissedLetters, topMissedLetters, errorWords, setCleared,
+    allMissedLetters, topMissedLetters, errorWords, setCleared, studyStreak,
   };
 })(typeof window !== "undefined" ? window : globalThis);

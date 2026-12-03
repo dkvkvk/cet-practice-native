@@ -11,6 +11,7 @@
     ["auto_read", "自动朗读下一词"], ["repeat_audio", "循环朗读"], ["key_sound", "打字按键音效"],
     ["error_sound", "错误提示音"], ["peek", "按住 Tab 或悬停偷看"], ["ignore_case", "忽略大小写"],
     ["shuffle", "章内乱序"], ["dictation_show_phonetics", "全隐藏默写时显示美英音标"],
+    ["dictation_cloze", "默写时显示真题挖空例句"],
   ];
   const DEVICE_KEY = "verba_folio_device_id_v1";
   const MIRROR_KEY = "verba-folio-dictionary-mirror";
@@ -134,6 +135,8 @@
       this.library = false;
       this.libraryQuery = "";
       this.libraryPage = 0;
+      this.libraryPaper = "";
+      this.practicePaper = "";
       this.editing = null;
       this.audio = new window.VerbaPronunciation((text) => {
         const status = this.el("vocab-audio-status");
@@ -264,8 +267,65 @@
     }
 
     personalPool() {
+      if (this.practicePaper) return this.paperRows(this.practicePaper);
       const due = this.due();
       return due.length ? due : this.snapshot.vocabulary;
+    }
+
+    paperRows(key) {
+      return this.snapshot.vocabulary.filter((card) => !key || card.contexts?.some((row) => row.paper_key === key));
+    }
+
+    renderPaperFilter() {
+      const root = this.el("vocab-paper-filter");
+      if (!root) return;
+      const papers = new Map();
+      for (const card of this.snapshot.vocabulary) {
+        for (const { paper_key, title } of card.contexts || []) {
+          if (!papers.has(paper_key) || papers.get(paper_key) === paper_key) {
+            papers.set(paper_key, title || paper_key);
+          }
+        }
+      }
+      const stateKey = this.library ? "libraryPaper" : "practicePaper";
+      if (!papers.has(this[stateKey])) this[stateKey] = "";
+      root.hidden = !papers.size;
+      if (!papers.size) {
+        root.replaceChildren();
+        return;
+      }
+      const options = Array.from(papers).sort((a, b) => a[1].localeCompare(b[1], "zh-CN") || a[0].localeCompare(b[0]));
+      const titleCounts = new Map();
+      for (const [, title] of options) titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
+      root.innerHTML = `<select id="vocab-paper" class="select-control" aria-label="真题卷面">
+        <option value="">全部卷面</option>${options.map(([key, title]) =>
+          `<option value="${this.escape(key)}">${this.escape(titleCounts.get(title) > 1 ? title + " · " + key : title)}</option>`).join("")}
+        </select><button id="vocab-practice-paper" class="btn-quiet" type="button">专练本卷生词</button>`;
+      const select = this.el("vocab-paper");
+      const action = this.el("vocab-practice-paper");
+      select.value = this[stateKey];
+      action.hidden = !select.value;
+      select.onchange = () => {
+        this[stateKey] = select.value;
+        action.hidden = !select.value;
+        if (this.library) {
+          this.libraryPage = 0;
+          this.renderLibraryRows();
+        } else if (this.mode === "flash") {
+          this.flashIndex = 0;
+          this.revealed = false;
+          this.renderFlash();
+          this.nextAudio();
+        } else {
+          this.startTyping();
+        }
+      };
+      action.onclick = () => {
+        this.practicePaper = select.value;
+        this.library = false;
+        this.flashIndex = 0;
+        this.setMode(this.mode === "dictation" ? "dictation" : "spelling", this.paperRows(select.value).slice(0, core.CHAPTER_SIZE));
+      };
     }
 
     chapterRows() {
@@ -339,13 +399,17 @@
                   </select></label>
                   <label class="vocab-inline">按键音量 <input class="input-control vocab-sound-volume"
                     id="vocab-sound-volume" type="number" min="0" max="100" step="1"> %</label>
+                  <label class="vocab-inline">每日拼写目标 <input class="input-control vocab-sound-volume"
+                    id="vocab-daily-goal" type="number" min="5" max="200" step="1"> 词</label>
                 </div>
               </details>
               ${flash ? "" : '<button id="vocab-restart" class="btn-quiet">重新开始本轮</button>'}
             </div>
+            ${this.source ? "" : '<div id="vocab-paper-filter" class="row vocab-paper-filter" hidden></div>'}
           </div>
-          ${this.source ? this.chapterMarkup() : this.addMarkup()}
-          <div id="vocab-exercise-page"></div>`}
+          ${this.source ? this.chapterMarkup() : flash ? this.addMarkup() : ""}
+          <div id="vocab-exercise-page"></div>
+          ${!this.source && !flash ? this.addMarkup() : ""}`}
           <p id="vocab-notice" class="muted" role="status">${this.escape(this.notification)}</p>
           <dialog id="vocab-directory" aria-labelledby="vocab-directory-title" class="vocab-directory"></dialog>
           <dialog id="vocab-wordlist" aria-labelledby="vocab-wordlist-title" class="vocab-directory vocab-sheet"></dialog>
@@ -355,6 +419,7 @@
       this.el("vocab-errorbook-open").onclick = () => this.openErrorBook();
       const library = this.el("vocab-library-open");
       if (library) library.onclick = () => this.toggleLibrary();
+      this.renderPaperFilter();
       if (this.library) {
         this.bindLibrary();
         return;
@@ -405,17 +470,22 @@
           if (key === "key_sound" || key === "error_sound") this.prepareKeySounds();
           this.save();
           if (key === "dictation_show_phonetics") this.refreshTyping();
+          if (key === "dictation_cloze" && this.round?.current) {
+            this.renderTypingContext(this.round.current);
+            this.refreshTyping();
+          }
         };
       });
       for (const [id, key, numeric] of [
         ["vocab-sound-style", "key_sound_style", false], ["vocab-sound-volume", "key_sound_volume", true],
+        ["vocab-daily-goal", "daily_goal", true],
       ]) {
         const control = this.el(id);
         control.value = this.setting(key);
         control.onchange = () => {
           if (control.value && control.validity.valid) {
             scores.setSetting(this.study, key, numeric ? Number(control.value) : control.value);
-            this.prepareKeySounds();
+            if (key !== "daily_goal") this.prepareKeySounds();
             this.save();
           }
           control.value = this.setting(key);
@@ -469,6 +539,7 @@
           <button id="vocab-library-export" class="btn-quiet">导出 TSV</button>
           <input type="file" id="vocab-library-file" accept=".txt,.tsv,.csv,.json" hidden />
         </div>
+        <div id="vocab-paper-filter" class="row vocab-paper-filter" hidden></div>
         <form id="vocab-library-edit" class="vocab-add">
           <input id="vocab-edit-term" class="input-control" aria-label="编辑英文单词或短语" placeholder="英文单词或短语" required maxlength="160" />
           <textarea id="vocab-edit-meaning" class="input-control" aria-label="编辑中文释义" placeholder="中文释义（可选）" rows="1" maxlength="3000"></textarea>
@@ -564,7 +635,7 @@
     }
 
     renderLibraryRows() {
-      const rows = searchWords(this.snapshot.vocabulary, this.libraryQuery);
+      const rows = searchWords(this.paperRows(this.libraryPaper), this.libraryQuery);
       const pages = Math.max(1, Math.ceil(rows.length / LIBRARY_PAGE_SIZE));
       this.libraryPage = Math.max(0, Math.min(this.libraryPage, pages - 1));
       const offset = this.libraryPage * LIBRARY_PAGE_SIZE;
@@ -805,8 +876,15 @@
       return `美 ${phone(card.usphone)} <span aria-hidden="true">·</span> 英 ${phone(card.ukphone)}`;
     }
 
-    contexts(card) {
+    cardContexts(card) {
       const rows = window.VerbaSync.wordContexts(card.contexts);
+      return !this.source && this.practicePaper
+        ? rows.sort((a, b) => Number(b.paper_key === this.practicePaper) - Number(a.paper_key === this.practicePaper))
+        : rows;
+    }
+
+    contexts(card) {
+      const rows = this.cardContexts(card);
       if (!rows.length) return "";
       return `<details class="vocab-context">
         <summary>查看真题来源</summary>
@@ -842,6 +920,7 @@
     refreshPersonal(changed = false) {
       this.updatePersonalCount();
       if (!this.source && this.root && !this.el("vocab-directory").open) {
+        this.renderPaperFilter();
         if (changed) {
           this.finishRound();
           this.flashIndex = 0;
@@ -871,7 +950,7 @@
         return;
       }
       const due = this.due();
-      const caption = this.source ? "本章闪卡" : due.length ? "到期温故" : "自由翻阅";
+      const caption = this.source ? "本章闪卡" : this.practicePaper ? "本卷闪卡" : due.length ? "到期温故" : "自由翻阅";
       const count = this.source ? this.flashRows.length : this.personalPool().length;
       stage.innerHTML = `<div class="vocab-card">
         <div class="muted">${caption}（${this.flashIndex + 1} / ${count}）</div>
@@ -893,15 +972,15 @@
       stage.querySelectorAll(".rate-word").forEach((button) => {
         button.onclick = () => {
           const grade = Number(button.dataset.grade);
+          scores.record(this.study, this.device, this.id, card, Boolean(this.source && grade === 3), "", { reviews: 1 });
           if (this.source) {
-            if (grade === 3) scores.record(this.study, this.device, this.id, card, true);
             this.flashIndex += 1;
           } else {
             const now = Date.now() / 1000;
             card.due = now + [1, 3, 7][grade - 1] * 86400;
             card.stage = Math.min(4, Math.max(0, Number(card.stage) || 0) + (grade === 1 ? 0 : 1));
             card.reviewed_at = card.updated_at = now;
-            if (!due.length) this.flashIndex += 1;
+            if (this.practicePaper || !due.length) this.flashIndex += 1;
           }
           this.revealed = false;
           this.save();
@@ -998,6 +1077,7 @@
         </div>
         <p class="vocab-meaning" id="vocab-typing-meaning"></p>
         <div class="vocab-phones-wrap"><p class="muted vocab-phones" id="vocab-typing-phones"></p></div>
+        <div id="vocab-cloze" class="vocab-cloze" aria-label="真题挖空例句" hidden></div>
         <div class="vocab-slots" id="vocab-slots" aria-label="字母槽位"></div>
         <input id="vocab-input" class="input-control vocab-typing-input" aria-label="拼写输入" type="text"
           inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="在这里输入英文" />
@@ -1025,6 +1105,7 @@
         if (event.pointerType === "mouse" && (event.movementX || event.movementY)) this.peek(true);
       };
       peek.onpointerdown = (event) => {
+        event.preventDefault();
         if (event.pointerType !== "mouse") peek.setPointerCapture(event.pointerId);
         this.peek(true);
       };
@@ -1121,10 +1202,28 @@
       this.el("vocab-typing-phones").innerHTML = this.phonetics(current);
       this.el("vocab-peek-button").hidden = !this.peekAvailable();
       this.el("vocab-audio-status").textContent = "";
-      this.el("vocab-typing-context").innerHTML = this.contexts(current);
+      this.renderTypingContext(current);
       this.bindCardActions(current);
       this.syncInput();
       this.refreshTyping();
+    }
+
+    renderTypingContext(card) {
+      const cloze = this.el("vocab-cloze");
+      if (!cloze) return;
+      const dictation = this.mode === "dictation";
+      const contexts = dictation && this.setting("dictation_cloze") ? this.cardContexts(card) : [];
+      const candidates = contexts.map(({ sentence }) => core.clozeParts(sentence.replace(/\s+/g, " "), card.term));
+      const parts = candidates.find((candidate) => candidate.length > 1) || candidates[0];
+      cloze.hidden = !parts;
+      if (parts?.length > 1 && parts[0].length > 42) {
+        const end = parts[0].slice(-42);
+        parts[0] = "… " + end.slice(end.indexOf(" ") + 1);
+      }
+      cloze.innerHTML = parts ? parts.map((part, index) => index % 2
+        ? `<span class="vocab-cloze-slot"><span class="vocab-cloze-blank">________</span><mark class="vocab-cloze-answer">${this.escape(part)}</mark></span>`
+        : this.escape(part)).join("") : "";
+      this.el("vocab-typing-context").innerHTML = parts ? "" : this.contexts(card);
     }
 
     refreshTyping(message) {
@@ -1135,6 +1234,7 @@
       const phones = this.el("vocab-typing-phones");
       const phonesHidden = !this.phonesVisible();
       if (phones.hidden !== phonesHidden) phones.hidden = phonesHidden;
+      this.el("vocab-cloze").classList.toggle("revealed", this._peeking || exercise.phase === "correct");
       const answer = exercise.answer;
       if (!this.slotNodes || this.slotWord !== answer || this.slotMask !== mask || this.slotNodes.length !== answer.length) {
         this.slotWord = answer;
@@ -1484,10 +1584,7 @@
 
     keydown(event) {
       if (!this.root || this.library) return;
-      for (const id of ["vocab-directory", "vocab-wordlist", "vocab-errorbook"]) {
-        const dlg = this.el(id);
-        if (dlg && dlg.open) return;
-      }
+      if (document.querySelector("dialog[open]")) return;
       const input = this.el("vocab-input");
       if (event.target === input && event.key === "Tab" && !event.shiftKey && this.peekAvailable()) {
         event.preventDefault();

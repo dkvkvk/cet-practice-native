@@ -554,11 +554,12 @@ body {
 }
 
 .vocab-phones-wrap {
-  min-height: 28px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
   margin: 2px 0 8px;
+  overflow: hidden;
 }
 
 .vocab-phones {
@@ -617,6 +618,85 @@ body {
   color: transparent;
 }
 
+.vocab-paper-filter .select-control {
+  width: min(100%, 250px);
+  text-overflow: ellipsis;
+}
+
+.vocab-cloze {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  max-width: 560px;
+  margin: 8px auto 0;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--surface-alt);
+  text-align: left;
+  font-family: var(--font-reading);
+  line-height: 1.4;
+}
+
+.vocab-cloze-slot {
+  display: inline-grid;
+  max-width: 100%;
+  vertical-align: baseline;
+  font-weight: 700;
+}
+
+.vocab-cloze-slot > * { grid-area: 1 / 1; }
+.vocab-cloze-answer { visibility: hidden; color: var(--accent); background: var(--accent-soft); }
+.vocab-cloze.revealed .vocab-cloze-answer { visibility: visible; }
+.vocab-cloze.revealed .vocab-cloze-blank { visibility: hidden; }
+.vocab-cloze[hidden], .vocab-paper-filter[hidden] { display: none; }
+
+.daily-goal-card label { font-weight: 600; }
+.daily-goal-card progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin-top: 8px;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--accent-soft);
+  accent-color: var(--accent);
+}
+.daily-goal-card progress::-webkit-progress-bar { background: var(--accent-soft); }
+.daily-goal-card progress::-webkit-progress-value { background: var(--accent); border-radius: 12px; }
+.daily-goal-card progress::-moz-progress-bar { background: var(--accent); border-radius: 12px; }
+
+.shortcut-dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.shortcut-dialog::backdrop { background: rgba(16, 20, 25, 0.44); }
+.shortcut-dialog .card-title { margin: 0; }
+.shortcut-dialog dl { display: grid; gap: 12px; margin: 16px 0 0; }
+.shortcut-dialog dl > div { display: grid; grid-template-columns: 7ch 1fr; align-items: center; gap: 14px; }
+.shortcut-dialog dd { margin: 0; }
+.shortcut-dialog kbd {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 11px;
+  background: var(--surface-alt);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.listening-panel audio { display: block; width: 100%; margin: 12px 0 8px; }
+.listening-panel .row > * { min-width: 0; }
+.listening-panel [data-audio-status]:empty { display: none; }
+.listening-file { overflow-wrap: anywhere; }
+
 #vocab-feedback {
   min-height: 1.4em;
   margin: 7px 0 10px;
@@ -625,6 +705,8 @@ body {
 #vocab-notice:empty {
   margin: 0;
 }
+
+#vocab-exercise-page + .vocab-add { margin-top: 12px; }
 
 .vocab-context {
   text-align: left;
@@ -1004,9 +1086,10 @@ body {
   .vocab-card { padding: 14px 10px; }
   #vocab-typing-progress { margin: 0 0 4px; font-size: 12.5px; }
   .vocab-meaning { font-size: 14.5px; margin: 6px 0 6px; }
-  .vocab-phones-wrap { min-height: 22px; margin: 0 0 6px; }
+  .vocab-phones-wrap { height: 22px; margin: 0 0 6px; }
   .vocab-phones { font-size: 12.5px; }
-  .vocab-slots { gap: 3px; margin: 2px 0 12px; }
+  .vocab-slots { gap: 3px; margin: 2px 0 12px; max-height: 110px; overflow-y: auto; }
+  .vocab-cloze { -webkit-line-clamp: 2; line-clamp: 2; font-size: 14px; }
   .vocab-slot { min-width: 1.02em; height: 1.48em; font-size: clamp(14px, 4.2vw, 19px); }
   #vocab-feedback { min-height: 1.2em; margin: 6px 0 8px; font-size: 13px; }
   .vocab-report-metrics > div { padding: 9px; }

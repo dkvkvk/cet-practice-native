@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>素笺研习 · Verba Folio — 在线英语研习室</title>
+  <title>素笺研习 · Verba Folio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -12,6 +12,9 @@
   />
   <link rel="stylesheet" href="./styles.css" />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./pwa-icon-192.png" />
+  <meta name="theme-color" content="#f6f4ef" />
 </head>
 <body>
   <div class="app-shell">
@@ -52,6 +55,8 @@
           <button id="open-guide-btn" class="sidebar-help-btn" type="button">使用指引</button>
           <span class="muted" aria-hidden="true">·</span>
           <button id="open-sync-help-btn" class="sidebar-help-btn" type="button">数据互传帮助</button>
+          <span class="muted" aria-hidden="true">·</span>
+          <button id="open-shortcuts-btn" class="sidebar-help-btn" type="button" aria-haspopup="dialog">快捷键</button>
         </div>
         <a class="repo-link" href="https://github.com/dkvkvk/cet-practice-native/releases" target="_blank" rel="noopener">
           下载 Windows 桌面版
@@ -70,6 +75,21 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
+  <dialog id="shortcuts" class="shortcut-dialog" aria-labelledby="shortcuts-title">
+    <form method="dialog">
+      <div class="row space-between">
+        <h2 class="card-title" id="shortcuts-title">词汇练习快捷键</h2>
+        <button class="btn-quiet" type="submit" autofocus>关闭</button>
+      </div>
+      <dl>
+        <div><dt><kbd>Ctrl+J</kbd></dt><dd>朗读</dd></div>
+        <div><dt><kbd>Ctrl+V</kbd></dt><dd>切换默写</dd></div>
+        <div><dt><kbd>Tab</kbd></dt><dd>按住偷看</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>退出输入</dd></div>
+        <div><dt><kbd>?</kbd></dt><dd>打开快捷键速查</dd></div>
+      </dl>
+    </form>
+  </dialog>
 
   <script src="./sample-papers.js"></script>
   <script src="./vocab-core.js"></script>
@@ -80,5 +100,11 @@
   <script src="./vocab-page.js"></script>
   <script src="./guide.js"></script>
   <script src="./app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" })
+        .catch((error) => console.warn("离线功能暂不可用。", error));
+    }
+  </script>
 </body>
 </html>

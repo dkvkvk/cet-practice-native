@@ -22,11 +22,13 @@ MAX_PAIRS = 64
 REPLICA = re.compile(r"[a-z0-9-]{1,32}", re.ASCII)
 LETTER_PAIR = re.compile(r"[ -~]>[ -~]", re.ASCII)
 LOCAL_BOOK = re.compile(r"local-[0-9a-f]{64}", re.ASCII)
+DAILY_METRICS = (*METRICS, "reviews")
 SETTINGS = {
     "accent": "us", "auto_read": False, "repeat_audio": False, "key_sound": True, "error_sound": False,
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
     "dictation_show_phonetics": False, "loop_times": 1,
     "key_sound_style": "mechanical", "key_sound_volume": 70,
+    "dictation_cloze": True, "daily_goal": 20,
 }
 
 
@@ -84,6 +86,8 @@ def _valid_setting(key, value):
         return isinstance(value, str) and value in {"soft", "mechanical"}
     if key == "key_sound_volume":
         return type(value) is int and 0 <= value <= 100
+    if key == "daily_goal":
+        return type(value) is int and 5 <= value <= 200
     return type(value) is bool
 
 
@@ -107,7 +111,7 @@ def _counters(raw, word, strict):
         count = _integer(row.get("count", 0), strict=strict)
         letters = letter_counts(row.get("letters", {}), strict)
         return {"count": count, **({"letters": letters} if letters else {})} if count or letters else {}
-    counts = {key: _integer(row.get(key, 0), strict=strict) for key in METRICS}
+    counts = {key: _integer(row.get(key, 0), strict=strict) for key in DAILY_METRICS}
     if counts["errors"] > counts["keystrokes"]:
         if strict:
             raise ValueError("错误按键数不能超过总按键数。")
@@ -231,7 +235,7 @@ def _max_counter(a, b, word):
         count = max(a.get("count", 0), b.get("count", 0))
         letters = _max_counts(a.get("letters", {}), b.get("letters", {}), MAX_PAIRS)
         return {"count": count, **({"letters": letters} if letters else {})}
-    return _max_counts(a, b, len(METRICS))
+    return _max_counts(a, b, len(DAILY_METRICS))
 
 
 def _sum_counters(rows, word):
@@ -370,6 +374,25 @@ def daily_summary(study, days=7, today=None):
                 for key in METRICS:
                     metrics[key] += counters.get(key, 0)
     return dict(metrics, **score(metrics))
+
+
+def study_streak(study, today=None):
+    today = today or date.today()
+    if today < date(1970, 1, 1):
+        return 0
+
+    def active(day):
+        replicas = study["daily_stats"].get(day.isoformat(), {})
+        return any(row.get("keystrokes") or row.get("words") or row.get("reviews")
+                   for row in _unfold_replicas(replicas).values())
+
+    one_day = timedelta(days=1)
+    day = today if active(today) else today - one_day
+    streak = 0
+    while active(day):
+        streak += 1
+        day -= one_day
+    return streak
 
 
 def spelling_days(study, days, today=None):
@@ -540,7 +563,7 @@ class VocabStudy:
             today = date.today().isoformat()
             replicas = _unfold_replicas(daily.get(today, {}))
             ours = replicas.get(self.device, {})
-            metrics = {key: min(MAX_COUNT, ours.get(key, 0) + delta.get(key, 0)) for key in METRICS}
+            metrics = {key: min(MAX_COUNT, ours.get(key, 0) + delta.get(key, 0)) for key in DAILY_METRICS}
             replicas[self.device] = {key: value for key, value in metrics.items() if value}
             daily[today] = _compact_replicas(replicas, False)
             fresh = dict(fresh, daily_stats={key: daily[key] for key in sorted(daily)[-MAX_DAYS:]})

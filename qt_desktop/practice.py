@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, QSize, QThreadPool, QTimer, QUrl, Qt
+from PySide6.QtCore import QEvent, QSize, QThreadPool, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
 
 from prompts import build_question_prompt
 from runtime import ASSETS, EXAMS, exam_of, paper_title, read_json, section_title
-from dictation import DictationDialog
+from dictation import DictationDialog, timestamp
 from mock_exam import MockClock, MockReport
 from ui import (ChoiceBox, Job, block_text, box, button, choose, join_pdf_lines, label, material_for, material_text,
                 progress_bar, question_options, reader, rounded_menu, set_reading_document, theme_colors, toolbar)
@@ -79,6 +79,8 @@ def open_url(text):
 
 
 class Audio(QWidget):
+    markers_changed = Signal()
+
     def __init__(self, content):
         super().__init__()
         self.content = content
@@ -89,6 +91,7 @@ class Audio(QWidget):
         self.initial_seek = 0
         self.job = None
         self.needs_play = False
+        self.marker_a = self.marker_b = None
         self.output = QAudioOutput(self)
         self.player = QMediaPlayer(self)
         self.player.setAudioOutput(self.output)
@@ -124,14 +127,32 @@ class Audio(QWidget):
         body.addLayout(toolbar(self.toggle, self.time, None, label("倍速", "Muted"), self.speed, self.passages,
                                label("音量", "Muted"), self.volume))
         body.addWidget(self.slider)
+        self.back = button("快退 3 秒", lambda: self.seek_by(-3000), "Quiet")
+        self.forward = button("快进 3 秒", lambda: self.seek_by(3000), "Quiet")
+        self.set_a = button("设 A 点", lambda: self.set_marker(True))
+        self.set_b = button("设 B 点", lambda: self.set_marker(False))
+        self.clear_repeat = button("清除复读", self.clear_markers, "Quiet")
+        self.loop = QCheckBox("循环 A–B")
+        self.loop.hide()
+        self.range = label("", "MonoLabel")
+        self.range.setWordWrap(False)
+        self.loop_timer = QTimer(self, interval=30)
+        self.loop_timer.timeout.connect(lambda: self.repeat_position(self.player.position()))
+        self.loop.toggled.connect(self.update_repeat_timer)
+        body.addLayout(toolbar(self.back, self.forward, None, self.set_a, self.set_b, self.clear_repeat, self.loop, self.range))
         self.feedback = label("", "Muted")
         body.addWidget(self.feedback)
         self.player.positionChanged.connect(self._position_changed)
+        self.player.positionChanged.connect(self.check_repeat_position, Qt.ConnectionType.QueuedConnection)
         self.player.durationChanged.connect(self._duration_changed)
         self.player.playbackStateChanged.connect(lambda _: self._caption())
+        self.player.playbackStateChanged.connect(self.update_repeat_timer)
+        self.player.mediaStatusChanged.connect(self.restart_at_end, Qt.ConnectionType.QueuedConnection)
+        self.player.seekableChanged.connect(self.refresh_range)
         self.player.errorOccurred.connect(self._error)
         hint = "用空格播放或暂停，使用倍速与篇目下拉框重复精听。"
         self.toggle.setToolTip(hint)
+        self.refresh_range()
 
     def select(self, key, asset):
         if key == self.key and asset == self.asset:
@@ -143,6 +164,7 @@ class Audio(QWidget):
         self.stop_download()
         self.player.stop()
         self.player.setSource(QUrl())
+        self.clear_markers()
         self.key, self.asset = key, asset
         self.needs_play = False
         self.initial_seek = 0 if track_changed else self.position_by_paper.get(key, 0)
@@ -175,7 +197,10 @@ class Audio(QWidget):
             if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
                 self.player.pause()
             else:
-                if self.player.duration() > 0 and self.player.position() >= self.player.duration() - 250:
+                if self.loop.isChecked() and self.valid_interval():
+                    if not self.marker_a <= self.player.position() < self.marker_b:
+                        self.player.setPosition(self.marker_a)
+                elif self.player.duration() > 0 and self.player.position() >= self.player.duration() - 250:
                     self.player.setPosition(0)
                 self.player.play()
             return
@@ -223,6 +248,7 @@ class Audio(QWidget):
     def _duration_changed(self, duration):
         self.slider.setMaximum(duration)
         self.slider.setEnabled(duration > 0)
+        self.refresh_range()
         self._position_changed(self.player.position())
         if not duration:
             return
@@ -239,6 +265,74 @@ class Audio(QWidget):
                 if 0 <= ms < duration:
                     self.passages.addItem(f"第 {cue['number']} 篇 · {cue['from']}–{cue['to']} 题", ms)
         self.passages.setEnabled(self.passages.count() > 1)
+
+    def seek_by(self, offset):
+        if self.player.isSeekable():
+            self.player.setPosition(max(0, min(self.player.position() + offset, self.player.duration())))
+
+    def valid_interval(self):
+        return (self.marker_a is not None and self.marker_b is not None
+                and 0 <= self.marker_a <= self.marker_b - 300 and self.marker_b <= self.player.duration())
+
+    def set_markers(self, a, b):
+        self.marker_a, self.marker_b = a, b
+        self.refresh_range()
+        self.markers_changed.emit()
+
+    def set_marker(self, beginning):
+        if not self.player.isSeekable() or self.player.duration() <= 0:
+            return
+        point = self.player.position()
+        if beginning:
+            b = self.marker_b if self.marker_b is not None and self.marker_b >= point + 300 else None
+            self.set_markers(point, b)
+        elif self.marker_a is not None and point >= self.marker_a + 300:
+            self.set_markers(self.marker_a, point)
+            if self.loop.isHidden():
+                self.loop.setChecked(True)
+                self.player.setPosition(self.marker_a)
+        else:
+            self.feedback.setText("B 点须至少晚于 A 点 0.3 秒。")
+            return
+        self.feedback.clear()
+
+    def clear_markers(self):
+        self.loop.setChecked(False)
+        self.set_markers(None, None)
+        self.feedback.clear()
+
+    def refresh_range(self, *_):
+        ready = self.player.isSeekable() and self.player.duration() > 0
+        for control in (self.back, self.forward, self.set_a):
+            control.setEnabled(ready)
+        self.set_b.setEnabled(ready and self.marker_a is not None)
+        self.clear_repeat.setEnabled(self.marker_a is not None or self.marker_b is not None)
+        self.loop.setEnabled(ready and self.valid_interval())
+        if not self.loop.isEnabled():
+            self.loop.setChecked(False)
+        a = timestamp(self.marker_a) if self.marker_a is not None else "—"
+        b = timestamp(self.marker_b) if self.marker_b is not None else "—"
+        self.range.setText(f"A {a}   B {b}")
+
+    def update_repeat_timer(self, *_):
+        if self.loop.isChecked() and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.loop_timer.start()
+        else:
+            self.loop_timer.stop()
+
+    def repeat_position(self, position):
+        if (self.loop.isChecked() and self.valid_interval() and position >= self.marker_b
+                and self.player.mediaStatus() != QMediaPlayer.MediaStatus.EndOfMedia):
+            self.player.setPosition(self.marker_a)
+
+    def check_repeat_position(self, _):
+        self.repeat_position(self.player.position())
+
+    def restart_at_end(self, status):
+        if (status == self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia
+                and self.loop.isChecked() and self.valid_interval()):
+            self.player.setPosition(self.marker_a)
+            self.player.play()
 
     def jump_passage(self, index):
         value = self.passages.itemData(index)

@@ -4,6 +4,7 @@ window.VERBA_SAMPLE_PAPERS = [
     paper_key: "cet6-2025-12-sample",
     exam: "cet6",
     title: "2025年12月 · 六级精读样卷（第1套）",
+    listening_file: "2025-12/第1套/听力/听力音频.m4a",
     section: "reading",
     passage:
       "Public libraries in rapidly digitizing cities have quietly reinvented themselves as civic workshops rather than silent warehouses of print. " +
@@ -47,6 +48,7 @@ window.VERBA_SAMPLE_PAPERS = [
     paper_key: "cet4-2025-12-sample",
     exam: "cet4",
     title: "2025年12月 · 四级仔细阅读样卷（第1套）",
+    listening_file: "cet4/2025-12/第1套/听力/听力音频.m4a",
     section: "reading",
     passage:
       "Urban planners are rediscovering the modest pocket park—small green corners tucked between apartment blocks and bus stops. " +

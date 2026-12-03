@@ -78,6 +78,7 @@
   let state = loadState();
   let spellingDays = 14;
   let aiBusy = false;
+  let listeningPanel = null;
   const vocabularyPage = new window.VerbaVocabPage.VocabularyPage({
     snapshot: () => state.snapshot,
     escape: escapeHtml,
@@ -328,6 +329,7 @@
 
   function renderPage() {
     const root = document.getElementById("page-root");
+    if (state.page !== "workbench" && listeningPanel) listeningPanel.pause();
     const renderers = {
       today: renderToday,
       vocab: renderVocab,
@@ -344,6 +346,11 @@
   function renderToday(root) {
     const s = statsSummary();
     const papers = allPapersForExam();
+    const scores = window.VerbaVocabStudy;
+    const study = state.snapshot.vocab_study || scores.normalize({});
+    const today = new Date();
+    const goal = scores.setting(study, "daily_goal");
+    const words = scores.dailySummary(study, 1, today).words;
     root.innerHTML = `
       <div class="page-header">
         <div>
@@ -354,6 +361,11 @@
           <button class="btn-secondary" id="go-sync-top">云端同步</button>
           <button class="btn-primary" id="go-practice-top">进入研习案台</button>
         </div>
+      </div>
+
+      <div class="card daily-goal-card">
+        <label for="daily-goal-progress">今日已拼 ${words} / ${goal} 词 · 连续 ${scores.studyStreak(study, today)} 天</label>
+        <progress id="daily-goal-progress" max="${goal}" value="${Math.min(words, goal)}"></progress>
       </div>
 
       <div class="metrics-grid">
@@ -393,6 +405,140 @@
     vocabularyPage.render(root);
   }
 
+  function createListeningPanel(paper) {
+    const panel = document.createElement("section");
+    panel.className = "card listening-panel";
+    panel.innerHTML = `
+      <h2 class="card-title">听力精听</h2>
+      <div class="row">
+        <button type="button" data-audio-open class="btn-secondary">打开听力音频</button>
+        <input type="file" accept="audio/*,.m4a" hidden>
+        <a class="sidebar-help-btn" href="https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0"
+          target="_blank" rel="noopener">下载听力素材</a>
+        <span class="mono listening-file">${escapeHtml(paper.listening_file)}</span>
+      </div>
+      <audio controls preload="metadata" aria-label="听力音频"></audio>
+      <div class="row listening-controls">
+        <label>倍速 <select class="select-control" aria-label="听力播放速度" data-rate>
+          <option value="0.75">0.75×</option><option value="1" selected>1.0×</option><option value="1.25">1.25×</option>
+        </select></label>
+        <button type="button" class="btn-quiet" data-seek="-3">快退 3 秒</button>
+        <button type="button" class="btn-quiet" data-seek="3">快进 3 秒</button>
+        <button type="button" class="btn-secondary" data-marker="a">设 A 点</button>
+        <button type="button" class="btn-secondary" data-marker="b">设 B 点</button>
+        <button type="button" class="btn-quiet" data-clear>清除复读</button>
+        <span class="mono" data-range></span>
+      </div>
+      <div role="status" data-audio-status></div>`;
+    const audio = panel.querySelector("audio");
+    const file = panel.querySelector("input");
+    const rate = panel.querySelector("[data-rate]");
+    const jumps = Array.from(panel.querySelectorAll("[data-seek]"));
+    const setA = panel.querySelector('[data-marker="a"]');
+    const setB = panel.querySelector('[data-marker="b"]');
+    const clear = panel.querySelector("[data-clear]");
+    const range = panel.querySelector("[data-range]");
+    const status = panel.querySelector("[data-audio-status]");
+    const ready = () => Number.isFinite(audio.duration) && audio.duration > 0;
+    let a = null;
+    let b = null;
+    let url = "";
+    let frame = 0;
+    const active = () => ready() && a !== null && b !== null && b <= audio.duration;
+    const position = (point) => Math.max(0, Math.min(point, audio.duration));
+    const stamp = (time) => {
+      if (time === null) return "—";
+      const tenths = Math.floor(time * 10);
+      return String(Math.floor(tenths / 600)).padStart(2, "0") + ":" + ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
+    };
+    function refresh() {
+      for (const control of [...jumps, setA]) control.disabled = !ready();
+      setB.disabled = !ready() || a === null;
+      clear.disabled = a === null;
+      range.textContent = `A ${stamp(a)} · B ${stamp(b)}`;
+    }
+    function repeat() {
+      if (active() && !audio.seeking && audio.currentTime >= b) audio.currentTime = a;
+    }
+    function tick() {
+      repeat();
+      frame = active() && !audio.paused ? requestAnimationFrame(tick) : 0;
+    }
+    function syncLoop() {
+      cancelAnimationFrame(frame);
+      frame = active() && !audio.paused ? requestAnimationFrame(tick) : 0;
+    }
+    function clearMarkers() {
+      a = b = null;
+      status.textContent = "";
+      refresh();
+      syncLoop();
+    }
+    panel.querySelector("[data-audio-open]").onclick = () => file.click();
+    file.onchange = () => {
+      const selected = file.files[0];
+      if (!selected) return;
+      file.value = "";
+      audio.pause();
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(selected);
+      audio.src = url;
+      audio.playbackRate = Number(rate.value);
+      clearMarkers();
+    };
+    rate.onchange = () => {
+      audio.defaultPlaybackRate = audio.playbackRate = Number(rate.value);
+    };
+    for (const jump of jumps) {
+      jump.onclick = () => { if (ready()) audio.currentTime = position(audio.currentTime + Number(jump.dataset.seek)); };
+    }
+    setA.onclick = () => {
+      a = audio.currentTime;
+      if (b !== null && b - a < 0.3) b = null;
+      status.textContent = "";
+      refresh();
+      syncLoop();
+    };
+    setB.onclick = () => {
+      if (audio.currentTime - a < 0.3) {
+        status.textContent = "B 点须至少晚于 A 点 0.3 秒。";
+        return;
+      }
+      b = audio.currentTime;
+      audio.currentTime = a;
+      status.textContent = "";
+      refresh();
+      syncLoop();
+    };
+    clear.onclick = clearMarkers;
+    audio.addEventListener("loadedmetadata", refresh);
+    audio.addEventListener("durationchange", refresh);
+    audio.addEventListener("timeupdate", () => { if (!audio.paused) repeat(); });
+    audio.addEventListener("play", () => {
+      if (active() && (audio.currentTime < a || audio.currentTime >= b)) audio.currentTime = a;
+      syncLoop();
+    });
+    audio.addEventListener("pause", syncLoop);
+    audio.addEventListener("ended", () => {
+      if (active()) {
+        audio.currentTime = a;
+        audio.play().catch(() => {});
+      }
+    });
+    audio.addEventListener("error", () => { status.textContent = "无法播放此音频，请选择其他文件。"; });
+    refresh();
+    return {
+      panel,
+      key: paper.paper_key,
+      pause: () => audio.pause(),
+      dispose: () => {
+        audio.pause();
+        cancelAnimationFrame(frame);
+        if (url) URL.revokeObjectURL(url);
+      },
+    };
+  }
+
   function renderWorkbench(root) {
     const papers = window.VERBA_SAMPLE_PAPERS;
     const paper = paperByKey(state.activePaperKey);
@@ -418,6 +564,7 @@
         </div>
       </div>
 
+      <div id="workbench-listening" hidden></div>
       <div class="workbench-grid">
         <div class="card">
           <h2 class="card-title">原文精读</h2>
@@ -467,6 +614,16 @@
         </div>
       </div>
     `;
+
+    if (listeningPanel?.key !== paper.paper_key) {
+      listeningPanel?.dispose();
+      listeningPanel = paper.listening_file ? createListeningPanel(paper) : null;
+    }
+    if (listeningPanel) {
+      const shelf = document.getElementById("workbench-listening");
+      shelf.hidden = false;
+      shelf.appendChild(listeningPanel.panel);
+    }
 
     document.getElementById("paper-picker").onchange = (e) => {
       state.activePaperKey = e.target.value;
@@ -1191,6 +1348,22 @@
     document.getElementById("quick-sync-btn").onclick = () => navigate("sync");
     document.getElementById("open-guide-btn").onclick = () => openWelcomeGuide();
     document.getElementById("open-sync-help-btn").onclick = () => openSyncHelp("overview");
+    const shortcuts = document.getElementById("shortcuts");
+    document.getElementById("open-shortcuts-btn").onclick = () => {
+      const sidebar = document.getElementById("sidebar");
+      if (sidebar.classList.contains("open")) {
+        sidebar.classList.remove("open");
+        document.getElementById("menu-toggle").focus({ preventScroll: true });
+      }
+      shortcuts.showModal();
+    };
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "?" || event.defaultPrevented || event.repeat || event.isComposing ||
+          event.ctrlKey || event.altKey || event.metaKey || document.querySelector("dialog[open]") ||
+          event.target.closest?.("input, textarea, select") || event.target.isContentEditable) return;
+      event.preventDefault();
+      shortcuts.showModal();
+    });
 
     loadStarterVocab().then((added) => {
       if (added && state.page === "today") renderPage();

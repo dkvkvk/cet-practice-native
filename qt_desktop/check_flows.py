@@ -182,14 +182,14 @@ def verify_study_plans(window, app, report, paper, questions):
     audio.player.setPosition(1200)
     until(app, lambda: abs(audio.player.position() - 1200) < 100)
     assert dictation.comparison.isHidden() and dictation.grab().save(str(report / "dictation-closed.png"))
-    dictation.set_a.click()
+    audio.set_a.click()
     audio.player.setPosition(2400)
     until(app, lambda: abs(audio.player.position() - 2400) < 100)
-    dictation.set_b.click()
-    assert dictation.valid_interval()
+    audio.set_b.click()
+    assert audio.valid_interval()
     dictation.loop.setChecked(True)
     audio.player.setPosition(2600)
-    until(app, lambda: abs(audio.player.position() - dictation.marker_a) < 100)
+    until(app, lambda: abs(audio.player.position() - audio.marker_a) < 100)
     dictation.draft.setPlainText("I will finish the dictation today.")
     dictation.toggle_reference()
     text = dictation.transcript.textCursor()
@@ -202,13 +202,13 @@ def verify_study_plans(window, app, report, paper, questions):
     dictation.transcript.setTextCursor(text)
     dictation.save_selection()
     context = window.book.items[term.casefold()]["contexts"][0]
-    assert context["audio_pos"] == round(dictation.marker_a / 1000, 2) and context["uid"] in uids
+    assert context["audio_pos"] == round(audio.marker_a / 1000, 2) and context["uid"] in uids
     app.processEvents()
     assert dictation.grab().save(str(report / "dictation.png"))
     dictation.reject()
     reopened = DictationDialog(listening, Audio(window.content), paper["paper_key"], paper["audio_path"], 0,
                                "flow-draft", references, listening.capture_context)
-    assert reopened.draft.toPlainText() == "I will finish the dictation today." and reopened.marker_b == dictation.marker_b
+    assert reopened.draft.toPlainText() == "I will finish the dictation today." and reopened.audio.marker_b == audio.marker_b
     reopened.reject()
     listening.close()
     window.go("words")

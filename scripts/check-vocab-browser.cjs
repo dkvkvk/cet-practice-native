@@ -6,9 +6,11 @@ const { join, resolve } = require("node:path");
 const { chromium, webkit } = require("playwright");
 
 const root = resolve(__dirname, "..");
+const webRoot = process.env.VERBA_WEB_ROOT ? resolve(process.env.VERBA_WEB_ROOT) : join(root, "web");
 const files = {
   ".html": "text/html", ".js": "text/javascript", ".json": "application/json",
-  ".css": "text/css", ".tsv": "text/plain", ".svg": "image/svg+xml",
+  ".css": "text/css", ".tsv": "text/plain", ".svg": "image/svg+xml", ".png": "image/png",
+  ".webmanifest": "application/manifest+json",
 };
 const sourceRows = [
   { name: "echo", trans: ["回声"], usphone: "ˈekoʊ", ukphone: "ˈekəʊ", rawTestMarker: "never-sync-raw" },
@@ -16,20 +18,29 @@ const sourceRows = [
 ];
 
 function server() {
-  return createServer(async (request, response) => {
+  const site = createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://127.0.0.1").pathname;
-    if (pathname !== "/" && !/^\/[a-z0-9.-]+\.(html|js|css|json|tsv|svg)$/i.test(pathname)) {
+    if (pathname !== "/" && !/^\/[a-z0-9.-]+\.(html|js|css|json|tsv|svg|png|webmanifest)$/i.test(pathname)) {
       response.writeHead(404).end();
       return;
     }
     const filename = pathname === "/" ? "index.html" : pathname.slice(1);
     try {
-      const data = await readFile(filename === "words.tsv" ? join(root, "qt_desktop/assets/words.tsv") : join(root, "web", filename));
-      response.writeHead(200, { "Content-Type": files[filename.slice(filename.lastIndexOf("."))] + "; charset=utf-8" }).end(data);
+      let data = await readFile(filename === "words.tsv" && !process.env.VERBA_WEB_ROOT
+        ? join(root, "qt_desktop/assets/words.tsv") : join(webRoot, filename));
+      if (site.nextDeployment && filename === "sw.js") {
+        data = data.toString().replace(/^const SHELL_REVISION = .*$/m, 'const SHELL_REVISION = "next-test-build";');
+      }
+      if (site.nextDeployment && filename === "index.html") {
+        data = data.toString().replace("</head>", '<meta name="shell-test-build" content="next"></head>');
+      }
+      const mime = files[filename.slice(filename.lastIndexOf("."))];
+      response.writeHead(200, { "Content-Type": mime === "image/png" ? mime : mime + "; charset=utf-8" }).end(data);
     } catch {
       response.writeHead(404).end();
     }
   });
+  return site;
 }
 
 async function checkLayout(page, selectors) {
@@ -431,6 +442,174 @@ async function run(browser, base, viewport, useMobile = false) {
   }
 }
 
+async function checkVersion28(browser, base, viewport, useMobile) {
+  const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8500);
+  const nav = async (name) => {
+    if (useMobile) await page.locator("#menu-toggle").click();
+    await page.getByRole("button", { name, exact: true }).click();
+  };
+  try {
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    await page.addInitScript(() => {
+      const key = "verba_folio_web_state_v1";
+      if (localStorage.getItem(key)) return;
+      const today = new Date();
+      const day = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+        .map((part) => String(part).padStart(2, "0")).join("-");
+      localStorage.setItem(key, JSON.stringify({
+        starterVocabLoaded: true, starterPhonesVersion: 1, onboardingVersion: 999,
+        snapshot: {
+          vocabulary: [
+            { term: "echo", meaning: "回声", contexts: [
+              { paper_key: "first", uid: "q1", title: "第一套", sentence: "We heard deep ECHOES. They filled the hall." },
+              { paper_key: "second", uid: "q2", title: "第二套", sentence: "An echo lingered." },
+            ] },
+            { term: "bell", meaning: "钟", contexts: [
+              { paper_key: "second", uid: "q3", title: "第二套", sentence: "The bell rang." },
+            ] },
+          ],
+          vocab_study: { daily_stats: { [day]: { desktop: { words: 7 } } } },
+        },
+      }));
+    });
+    await page.goto(base + "?page=vocab");
+    await page.getByRole("button", { name: "生词本管理", exact: true }).click();
+    await page.locator("#vocab-library-search").press("?");
+    const shortcuts = page.locator("#shortcuts");
+    assert.equal(await shortcuts.isVisible(), false);
+    await page.locator("#vocab-library-search").fill("");
+    await page.getByLabel("真题卷面").selectOption("first");
+    assert.equal(await page.locator("#vocab-library-results li strong").textContent(), "echo");
+    await page.getByRole("button", { name: "专练本卷生词" }).click();
+    await page.getByText("本轮 0 / 1 · 0 次错按").waitFor();
+    await page.getByRole("button", { name: "默写模式", exact: true }).click();
+    const field = page.locator("#vocab-input");
+    const cloze = page.locator("#vocab-cloze");
+    await cloze.waitFor();
+    assert.match(await cloze.innerText(), /________/);
+    assert.doesNotMatch(await cloze.innerText(), /ECHOES/);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const bounds = await field.boundingBox();
+    assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= viewport.height, JSON.stringify(bounds));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
+    await field.focus();
+    await cloze.evaluate((node) => { window.clozeSlot = node.querySelector(".vocab-cloze-slot"); });
+    await page.keyboard.down("Tab");
+    await cloze.locator("mark").waitFor();
+    assert.match(await cloze.innerText(), /ECHOES/);
+    assert.deepEqual(await field.boundingBox(), bounds);
+    await page.keyboard.up("Tab");
+    assert.equal(await cloze.locator("mark").isVisible(), false);
+    await page.keyboard.insertText("e");
+    assert.equal(await cloze.evaluate((node) => node.querySelector(".vocab-cloze-slot") === window.clozeSlot), true);
+    await page.keyboard.insertText("cho");
+    await cloze.locator("mark").waitFor();
+    await page.getByRole("heading", { name: "本轮结算" }).waitFor();
+    await page.locator("#vocab-options summary").click();
+    await page.getByRole("checkbox", { name: "默写时显示真题挖空例句" }).uncheck();
+    await page.locator("#vocab-daily-goal").fill("45");
+    await page.locator("#vocab-daily-goal").press("Tab");
+    await page.locator("#vocab-options summary").click();
+    await page.getByRole("button", { name: "重新开始本轮" }).click();
+    assert.equal(await cloze.isVisible(), false);
+    await field.press("Escape");
+    await page.keyboard.press("?");
+    await shortcuts.waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await shortcuts.isVisible(), false);
+    if (useMobile) await page.locator("#menu-toggle").click();
+    await page.getByRole("button", { name: "快捷键", exact: true }).click();
+    await shortcuts.waitFor();
+    await shortcuts.getByRole("button", { name: "关闭" }).click();
+    await nav("今日日课");
+    assert.equal(await page.locator(".daily-goal-card label").textContent(), "今日已拼 8 / 45 词 · 连续 1 天");
+
+    await nav("研习案台");
+    await checkListening(page);
+
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    const manifest = await page.evaluate(async () => (await fetch("./manifest.webmanifest")).json());
+    assert.equal(manifest.display, "standalone");
+    await context.setOffline(true);
+    await page.goto(base + "?page=vocab");
+    await page.getByRole("heading", { name: "拾词温故" }).waitFor();
+    await page.getByRole("button", { name: "默写模式", exact: true }).click();
+    await page.locator("#vocab-paper").selectOption("first");
+    assert.equal(await cloze.isVisible(), false);
+    console.log(viewport.width + "×" + viewport.height + ": cloze, paper practice, daily goal, shortcuts, listening and offline reload passed");
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkListening(page) {
+  const samples = 6 * 8000;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(samples * 2, 40);
+  const player = page.locator(".listening-panel audio");
+  await page.locator(".listening-panel input").setInputFiles({ name: "listening.wav", mimeType: "audio/wav", buffer: wav });
+  await page.locator("[data-seek='3']:enabled").waitFor();
+  await page.getByLabel("听力播放速度").selectOption("1.25");
+  assert.equal(await player.evaluate((audio) => audio.playbackRate), 1.25);
+  await page.getByRole("button", { name: "快进 3 秒" }).click();
+  assert.ok(Math.abs(await player.evaluate((audio) => audio.currentTime) - 3) < 0.05);
+  await page.getByRole("button", { name: "快退 3 秒" }).click();
+  await page.getByRole("button", { name: "设 A 点" }).click();
+  await player.evaluate((audio) => { audio.currentTime = 0.6; });
+  await page.getByRole("button", { name: "设 B 点" }).click();
+  assert.ok(await player.evaluate((audio) => audio.currentTime) < 0.05);
+  await player.evaluate((audio) => {
+    audio.loopRewinds = 0;
+    audio.addEventListener("seeked", () => { if (!audio.paused && audio.currentTime < 0.1) audio.loopRewinds += 1; });
+    return audio.play();
+  });
+  await page.waitForFunction(() => document.querySelector("audio").loopRewinds > 0);
+  await page.getByRole("button", { name: "清除复读" }).click();
+  await page.waitForFunction(() => document.querySelector("audio").currentTime > 0.7);
+}
+
+async function checkShellUpdate(browser, base, site) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(8500);
+  try {
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    await page.goto(base + "?page=today");
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    site.nextDeployment = true;
+    await page.reload();
+    await page.waitForFunction(() => {
+      Promise.all([caches.keys(), navigator.serviceWorker.getRegistration()]).then(([allKeys, registration]) => {
+        const keys = allKeys.filter((key) => key.startsWith("verba-folio-shell:"));
+        const controller = navigator.serviceWorker.controller;
+        window.nextShellReady = controller?.state === "activated" && controller === registration?.active &&
+          keys.length === 1 && keys[0].endsWith(":next-test-build");
+      });
+      return window.nextShellReady;
+    });
+    await context.setOffline(true);
+    await page.reload();
+    assert.equal(await page.locator('meta[name="shell-test-build"]').getAttribute("content"), "next");
+    console.log("PWA: loaded the updated shell offline and removed the previous cache");
+  } finally {
+    site.nextDeployment = false;
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -443,6 +622,10 @@ async function main() {
     await run(browser, base, { width: 1366, height: 850 });
     await run(browser, base, { width: 360, height: 780 }, true);
     await run(browser, base, { width: 375, height: 780 }, true);
+    await checkVersion28(browser, base, { width: 1366, height: 850 }, false);
+    await checkVersion28(browser, base, { width: 360, height: 780 }, true);
+    await checkVersion28(browser, base, { width: 375, height: 780 }, true);
+    await checkShellUpdate(browser, base, site);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

@@ -10,6 +10,7 @@ from unittest import TestCase, main
 from unittest.mock import Mock, patch
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlparse
+import wave
 
 import httpx
 from PySide6.QtCore import QCoreApplication, QEvent, QLocale, QObject, Signal, Qt
@@ -21,16 +22,17 @@ from PySide6.QtWidgets import QApplication
 from cloud_sync import apply_remote_payload, build_sync_payload, pull_remote, push_remote
 from desktop_main import Window
 from lan import FORMAT, current_snapshot, merge_snapshot, pack, unpack
+from practice import Audio
 from runtime import write_json
 from study_plans import StudyReport
 from tools_dialogs import CloudSyncDialog
 from vocab_audio import AudioCache, KeySoundPlayer, Pronunciation
 from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words,
                          local_book_id, parse_mirror, source_urls)
-from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, masked_letters, pronunciation_url,
+from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, cloze_parts, cloze_sentence, masked_letters, pronunciation_url,
                             score, speech_term, spelling_answer)
 from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, all_missed_letters, daily_summary, error_words,
-                         merge_study, normalize_study, spelling_days, top_missed_letters, word_mistakes)
+                         merge_study, normalize_study, spelling_days, study_streak, top_missed_letters, word_mistakes)
 from vocab_widgets import ErrorBookDialog, VocabularyDirectory, WordListDialog
 from vocabulary import VocabularyPage, WordBook
 
@@ -49,6 +51,133 @@ class VocabChecks(TestCase):
         folder = TemporaryDirectory(prefix="verba-vocab-check-")
         self.addCleanup(folder.cleanup)
         self.profile = Path(folder.name)
+
+    def test_cloze_cases_keep_original_spans(self):
+        cases = [
+            ("(ECHO), echoes; echoed!", "echo", "(________), ________; ________!"),
+            ("An echoing sound, echolocation and echo_2.", "echo", "An ________ sound, echolocation and echo_2."),
+            ("She takes\tpart and they take part.", "take part", "She ________ and they ________."),
+            ("She studied; they stopped.", "study", "She ________; they stopped."),
+            ("She studied; they stopped.", "stop", "She studied; they ________."),
+            ("A well–known phrase.", "well-known", "A ________ phrase."),
+            ("C++ and C.", "C++", "________ and C."),
+            ("café and CAF.", "caf", "café and ________."),
+            ("Nothing to replace.", "echo", "Nothing to replace."),
+            ("Keep the sentence.", "", "Keep the sentence."),
+        ]
+        for sentence, term, expected in cases:
+            with self.subTest(sentence=sentence, term=term):
+                self.assertEqual(cloze_sentence(sentence, term), expected)
+                self.assertEqual("".join(cloze_parts(sentence, term)), sentence)
+        script = ('require("./web/vocab-core.js"); const cases = JSON.parse(require("node:fs").readFileSync(0));'
+                  'process.stdout.write(JSON.stringify(cases.map(([sentence, term]) => VerbaVocabCore.clozeParts(sentence, term))));')
+        result = subprocess.run(["node", "-e", script], check=True, cwd=ROOT, input=json.dumps(cases),
+                                text=True, encoding="utf-8", capture_output=True)
+        self.assertEqual(json.loads(result.stdout), [cloze_parts(sentence, term) for sentence, term, _ in cases])
+
+    def test_daily_goal_strict_and_legacy_default(self):
+        study = VocabStudy(self.profile)
+        self.assertTrue(study.setting("dictation_cloze"))
+        self.assertEqual(study.setting("daily_goal"), 20)
+        self.assertEqual(normalize_study({}, strict=True)["settings"], {})
+        for value in (5, 200):
+            study.set_setting("daily_goal", value)
+            self.assertEqual(normalize_study(study.data, strict=True)["settings"]["daily_goal"]["value"], value)
+        for key, values in {"daily_goal": (4, 201, False, 5.5, "20", None), "dictation_cloze": (0, "true", None)}.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    payload = {"settings": {key: {"value": value, "at": 1}}}
+                    with self.assertRaises(ValueError):
+                        normalize_study(payload, strict=True)
+                    self.assertEqual(normalize_study(payload)["settings"], {})
+
+    def test_streak_includes_yesterday_and_calendar_boundaries(self):
+        study = normalize_study({"daily_stats": {
+            "2025-12-30": {"web": {"reviews": 1}},
+            "2025-12-31": {"desktop": {"keystrokes": 1}},
+            "2026-01-01": {"web": {"words": 3}},
+            "2026-01-02": {"web": {"elapsed_ms": 100, "rounds": 1}},
+            "2026-01-05": {"desktop": {"reviews": 1}},
+            "2024-02-29": {"web": {"reviews": 1}},
+            "2024-03-01": {"web": {"keystrokes": 1}},
+        }}, strict=True)
+        for day, expected in [(1, 3), (2, 3), (3, 0), (4, 0), (5, 1)]:
+            self.assertEqual(study_streak(study, date(2026, 1, day)), expected)
+        self.assertEqual(study_streak(study, date(2024, 3, 1)), 2)
+        self.assertEqual(daily_summary(study, 1, date(2026, 1, 5))["words"], 0)
+
+    def test_paper_filter_cloze_peek_and_completion(self):
+        book = WordBook(self.profile)
+        book.merge([
+            {"term": "echo", "meaning": "回声", "contexts": [
+                {"paper_key": "first", "uid": "q1", "title": "第一套", "sentence": "We heard ECHOES."},
+                {"paper_key": "second", "uid": "q2", "title": "第二套", "sentence": "An echo lingered."},
+            ]},
+            {"term": "bell", "meaning": "钟", "contexts": [
+                {"paper_key": "second", "uid": "q2", "title": "第二套", "sentence": "The bell rang."},
+            ]},
+        ])
+        page = VocabularyPage(book)
+        self.addCleanup(page.close)
+        page.show()
+        page.tabs.setCurrentIndex(1)
+        page.library_paper.setCurrentIndex(page.library_paper.findData("first"))
+        self.assertEqual(page.rows, ["echo"])
+        page.library_paper_button.click()
+        self.assertEqual(page.practice_paper.currentData(), "first")
+        self.assertEqual([row["term"] for row, _ in page.round.cards], ["echo"])
+        page.toggle_dictation()
+        self.assertIn("________", page.workout.cloze.text())
+        self.assertNotIn("ECHOES", page.workout.cloze.text())
+        QTest.keyPress(page.workout.input, Qt.Key.Key_Tab)
+        self.assertIn("ECHOES", page.workout.cloze.text())
+        QTest.keyRelease(page.workout.input, Qt.Key.Key_Tab)
+        self.assertNotIn("ECHOES", page.workout.cloze.text())
+        QTest.keyClicks(page.workout.input, "echo")
+        self.assertIn("ECHOES", page.workout.cloze.text())
+        book.study.set_setting("dictation_cloze", False)
+        page.reload_study()
+        self.assertTrue(page.workout.cloze.isHidden())
+
+    def test_listening_player_speed_skips_and_repeat(self):
+        recording = self.profile / "listening.wav"
+        with wave.open(str(recording), "wb") as output:
+            output.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            output.writeframes(bytes(6 * 8000 * 2))
+        content = SimpleNamespace(audio_available=lambda asset: bool(asset), audio_path=lambda _: recording)
+        audio = Audio(content)
+        self.addCleanup(audio.close_media)
+        audio.select("test", "listening.wav")
+        audio.output.setMuted(True)
+        audio.play()
+        for _ in range(80):
+            if audio.forward.isEnabled():
+                break
+            QTest.qWait(50)
+        self.assertTrue(audio.forward.isEnabled())
+        audio.player.pause()
+        audio.speed.setCurrentIndex(audio.speed.findData(1.25))
+        self.assertEqual(audio.player.playbackRate(), 1.25)
+        audio.player.setPosition(0)
+        audio.forward.click()
+        self.assertEqual(audio.player.position(), 3000)
+        audio.back.click()
+        audio.back.click()
+        self.assertEqual(audio.player.position(), 0)
+        audio.set_a.click()
+        audio.player.setPosition(1000)
+        audio.set_b.click()
+        self.assertTrue(audio.loop.isChecked())
+        self.assertTrue(audio.valid_interval())
+        self.assertEqual(audio.player.position(), 0)
+        audio.player.setPosition(1500)
+        QCoreApplication.processEvents()
+        self.assertEqual(audio.player.position(), 0)
+        audio.clear_repeat.click()
+        audio.player.setPosition(5500)
+        audio.forward.click()
+        self.assertFalse(audio.valid_interval())
+        self.assertEqual(audio.player.position(), audio.player.duration())
 
     def test_dictionary_validation_chapters_and_local_import(self):
         raw = [
@@ -528,10 +657,11 @@ class VocabChecks(TestCase):
         book.merge([{"name": "echo", "trans": ["回声"], "ukphone": "ˈekəʊ", "book_id": "CET6_T"}])
         book.study.set_chapter("CET6_T", 2)
         book.study.set_setting("dictation_show_phonetics", True)
+        book.study.set_setting("dictation_cloze", False)
         book.study.set_setting("key_sound_style", "soft")
         book.study.set_cleared("echo", True)
         book.study.record("CET6_T", {"term": "echo"}, learned=True)
-        book.study.record(PERSONAL_BOOK, book.items["echo"], pair="c>x", delta={"keystrokes": 2, "errors": 1})
+        book.study.record(PERSONAL_BOOK, book.items["echo"], pair="c>x", delta={"keystrokes": 2, "errors": 1, "reviews": 1})
         day = date.today().isoformat()
         window = SimpleNamespace(book=book, api=SimpleNamespace(client=None))
         desktop = build_sync_payload(window)
@@ -544,12 +674,13 @@ const { desktop, day } = JSON.parse(fs.readFileSync(0, "utf8"));
 const local = VerbaVocabStudy.normalize({});
 VerbaVocabStudy.setChapter(local, "CET6_T", 4, Date.now() + 10000);
 VerbaVocabStudy.setSetting(local, "accent", "uk", Date.now());
+VerbaVocabStudy.setSetting(local, "daily_goal", 35);
 VerbaVocabStudy.setSetting(local, "key_sound_volume", 35);
 VerbaVocabStudy.setCleared(local, "echo", true, 1);
 VerbaVocabStudy.setCleared(local, "echo", false, desktop.snapshot.vocab_study.cleared.echo.at + 1);
 VerbaVocabStudy.record(local, "web-test", "CET6_T", { term: "aside" }, true);
 VerbaVocabStudy.record(local, "web-test", "wordbook", { term: "echo" }, false, "c>x",
-  { keystrokes: 3, errors: 1 }, day);
+  { keystrokes: 3, errors: 1, reviews: 2 }, day);
 const merged = VerbaSync.mergeState({ vocabulary: [{ term: "echo", stage: 3, updated_at: 7, usphone: "ˈekoʊ" }],
   vocab_study: local }, { notes: [{ uid: "only-web", note: "hello" }] }, desktop);
 const raw = [{ name: "echo", trans: ["回声"], ukphone: "ˈekəʊ" },
@@ -611,6 +742,11 @@ VerbaDicts.localBookId(rows, null).then((id) => process.stdout.write(JSON.string
         self.assertEqual(entry["book_progress"]["CET6_T"]["learned"], ["aside", "echo"])
         self.assertEqual(entry["settings"]["accent"]["value"], "uk")
         self.assertTrue(entry["settings"]["dictation_show_phonetics"]["value"])
+        self.assertFalse(entry["settings"]["dictation_cloze"]["value"])
+        self.assertEqual(entry["settings"]["daily_goal"]["value"], 35)
+        self.assertEqual(entry["daily_stats"][day]["web-test"]["reviews"], 2)
+        self.assertEqual(merge_study(entry, entry), entry)
+        self.assertEqual(normalize_study(entry, strict=True), entry)
         self.assertEqual(entry["settings"]["key_sound_style"]["value"], "soft")
         self.assertEqual(entry["settings"]["key_sound_volume"]["value"], 35)
         self.assertFalse(entry["cleared"]["echo"]["value"])

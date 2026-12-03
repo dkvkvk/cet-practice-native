@@ -37,6 +37,45 @@ def spelling_answer(term):
     return " ".join(re.sub(r"[^A-Za-z0-9 '\-]", "", decomposed).split())
 
 
+def _cloze_forms(word):
+    if not re.fullmatch(r"[a-z]{2,}", word):
+        return [word]
+    plural = word + ("es" if re.search(r"(?:s|x|z|ch|sh|o)$", word) else "s")
+    forms = {word, plural, word + "ed", word + "ing"}
+    if re.search(r"[^aeiou]y$", word):
+        forms = {word, word[:-1] + "ies", word[:-1] + "ied", word + "ing"}
+    if word.endswith("e"):
+        forms.discard(word + "ed")
+        forms.add(word + "d")
+        forms.add(word[:-1] + "ing")
+    if re.search(r"[^aeiou][aeiou][bdgmnprt]$", word):
+        forms.update((word + word[-1] + "ed", word + word[-1] + "ing"))
+    return sorted(forms, key=lambda form: (-len(form), form))
+
+
+def cloze_parts(sentence, term):
+    """Return alternating literal and matched spans, preserving the original text."""
+    target = unicodedata.normalize("NFKC", term).translate(str.maketrans("’‘‐‑‒–—", "''-----"))
+    words = re.split(r"[ \t\r\n\f\v]+", target.strip(" \t\r\n\f\v"))
+    if not words[0]:
+        return [sentence]
+    patterns = []
+    for index in dict.fromkeys((0, len(words) - 1)):
+        tokens = []
+        for position, word in enumerate(words):
+            forms = _cloze_forms(word.lower()) if position == index and word.isascii() else [word]
+            escaped = [re.sub(r"[A-Za-z]", lambda match: f"[{match[0].lower()}{match[0].upper()}]", re.escape(form))
+                       .replace("'", "['’‘]").replace(r"\-", "[-‐‑‒–—]") for form in forms]
+            tokens.append("(?:" + "|".join(escaped) + ")")
+        patterns.append(r"[ \t\r\n\f\v]+".join(tokens))
+    regex = r"(?<!\w)(" + "|".join(patterns) + r")(?!\w)"
+    return re.split(regex, sentence)
+
+
+def cloze_sentence(sentence, term):
+    return "".join("________" if index % 2 else part for index, part in enumerate(cloze_parts(sentence, term)))
+
+
 def _stable_hash(text):
     value = 2166136261
     for char in text:

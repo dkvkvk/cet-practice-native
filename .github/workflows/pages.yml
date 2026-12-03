@@ -6,6 +6,7 @@ on:
     paths:
       - "web/**"
       - "scripts/check-vocab-web.cjs"
+      - "scripts/check-vocab-browser.cjs"
       - "qt_desktop/assets/words.tsv"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -27,33 +28,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Check JavaScript syntax before deployment
         shell: bash
-        run: for file in web/*.js; do node --check "$file"; done
+        run: |
+          for file in web/*.js; do node --check "$file"; done
+          node -e 'JSON.parse(require("node:fs").readFileSync("web/manifest.webmanifest", "utf8"))'
 
       - name: Run vocabulary regression tests before deployment
         run: node --test scripts/check-vocab-web.cjs
 
       - name: Prepare static site assets
         run: |
-          if [ -f qt_desktop/assets/words.tsv ]; then
-            cp qt_desktop/assets/words.tsv web/words.tsv
-          fi
+          cp qt_desktop/assets/words.tsv web/words.tsv
+          revision=$(find web -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1)
+          sed -i "s/^const SHELL_REVISION = .*/const SHELL_REVISION = \"$revision\";/" web/sw.js
+
+      - name: Check desktop and mobile layouts, workflows and offline shell
+        env:
+          VERBA_WEB_ROOT: web
+        run: |
+          npm install --no-save --package-lock=false playwright@1.65.2
+          npx playwright install --with-deps chromium
+          node scripts/check-vocab-browser.cjs
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: "web"
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

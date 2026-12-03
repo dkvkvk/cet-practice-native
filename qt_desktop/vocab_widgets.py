@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
 
 from ui import ChoiceBox, Job, box, button, label, reader, set_rows, table, theme_colors, toolbar
 from vocab_dicts import catalog, parse_mirror
-from vocab_practice import masked_letters, score
+from vocab_practice import cloze_parts, masked_letters, score
 from vocab_study import error_word_order
 
 PRACTICE_OPTIONS = (
@@ -16,6 +16,7 @@ PRACTICE_OPTIONS = (
     ("key_sound", "打字按键音效"), ("error_sound", "错误提示音"),
     ("peek", "按住 Tab 或悬停偷看"), ("ignore_case", "忽略大小写"),
     ("shuffle", "章内乱序"), ("dictation_show_phonetics", "全隐藏默写时显示美英音标"),
+    ("dictation_cloze", "默写时显示真题挖空例句"),
 )
 
 
@@ -367,6 +368,9 @@ class SpellingPanel:
         content.addWidget(self.meaning)
         self.phones = label("", "Muted")
         self.phones.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        phone_size = self.phones.sizePolicy()
+        phone_size.setRetainSizeWhenHidden(True)
+        self.phones.setSizePolicy(phone_size)
         content.addWidget(self.phones)
         self.slots = label("")
         self.slots.setTextFormat(Qt.TextFormat.RichText)
@@ -382,6 +386,15 @@ class SpellingPanel:
         input_row.addWidget(self.input, 4)
         input_row.addStretch(1)
         content.addLayout(input_row)
+        self.cloze = label("", "ContextQuote")
+        self.cloze.setTextFormat(Qt.TextFormat.RichText)
+        self.cloze.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.cloze.setFixedHeight(75)
+        self.cloze.setAccessibleName("真题挖空例句")
+        self.cloze_key = None
+        self.cloze_spans = []
+        self.cloze_appearance = None
+        content.addWidget(self.cloze)
         self.status = label("", "Muted")
         self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status.setMinimumHeight(22)
@@ -409,6 +422,39 @@ class SpellingPanel:
         summary.addWidget(self.wrong, 1)
         summary.addLayout(toolbar(self.retry, self.dictate, self.continue_round))
         body.addWidget(self.results, 1)
+
+    def render_cloze(self, contexts, term, revealed):
+        key = (tuple(context["sentence"] for context in contexts), term)
+        if key != self.cloze_key:
+            self.cloze_key = key
+            self.cloze_appearance = None
+            candidates = [cloze_parts(" ".join(sentence.split()), term) for sentence in key[0]]
+            self.cloze_spans = next((parts for parts in candidates if len(parts) > 1), candidates[0] if candidates else [])
+            if len(self.cloze_spans) > 1 and len(self.cloze_spans[0]) > 42:
+                tail = self.cloze_spans[0][-42:]
+                self.cloze_spans[0] = "… " + tail[tail.find(" ") + 1:]
+        self.cloze.setVisible(bool(self.cloze_spans))
+        self.reveal_cloze(revealed)
+
+    def reveal_cloze(self, revealed):
+        if not self.cloze_spans:
+            return
+        accent = theme_colors()["accent"]
+        appearance = (revealed, accent)
+        if appearance == self.cloze_appearance:
+            return
+        self.cloze_appearance = appearance
+        parts = []
+        for index, text in enumerate(self.cloze_spans):
+            if index % 2:
+                if revealed:
+                    text = f'<span style="color:{accent}; font-weight:700">{escape(text)}</span>'
+                else:
+                    text = "________"
+            else:
+                text = escape(text)
+            parts.append(text)
+        self.cloze.setText("".join(parts))
 
     def render_slots(self, exercise, mask, *, peek=False):
         colors = theme_colors()
@@ -476,6 +522,12 @@ def open_settings(parent, study):
     volume.setSuffix("%")
     volume.setValue(study.setting("key_sound_volume"))
     body.addLayout(toolbar(label("按键音色"), style, label("按键音量"), volume))
+    goal = QSpinBox()
+    goal.setAccessibleName("每日拼写目标")
+    goal.setRange(5, 200)
+    goal.setValue(study.setting("daily_goal"))
+    goal.setSuffix(" 词")
+    body.addLayout(toolbar(label("每日拼写目标"), goal, None))
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
     buttons.button(QDialogButtonBox.StandardButton.Save).setText("保存")
     buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
@@ -485,7 +537,8 @@ def open_settings(parent, study):
     try:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             study.set_settings({**{key: control.isChecked() for key, control in settings.items()},
-                                "key_sound_style": style.currentData(), "key_sound_volume": volume.value()})
+                                "key_sound_style": style.currentData(), "key_sound_volume": volume.value(),
+                                "daily_goal": goal.value()})
             return True
     finally:
         dialog.deleteLater()

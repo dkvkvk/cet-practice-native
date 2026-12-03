@@ -159,6 +159,44 @@
     return speechTerm(term).normalize("NFKD").replace(/[^A-Za-z0-9 '\-]/g, "").replace(/ +/g, " ").trim();
   }
 
+  function clozeForms(word) {
+    if (!/^[a-z]{2,}$/.test(word)) return [word];
+    const stem = word.slice(0, -1);
+    const plural = word + (/(?:s|x|z|ch|sh|o)$/.test(word) ? "es" : "s");
+    const forms = /[^aeiou]y$/.test(word)
+      ? new Set([word, stem + "ies", stem + "ied", word + "ing"])
+      : new Set([word, plural, word + "ed", word + "ing"]);
+    if (word.endsWith("e")) {
+      forms.delete(word + "ed");
+      forms.add(word + "d");
+      forms.add(stem + "ing");
+    }
+    if (/[^aeiou][aeiou][bdgmnprt]$/.test(word)) {
+      forms.add(word + word.slice(-1) + "ed");
+      forms.add(word + word.slice(-1) + "ing");
+    }
+    return Array.from(forms).sort((a, b) => b.length - a.length || (a < b ? -1 : Number(a > b)));
+  }
+
+  function clozeParts(sentence, term) {
+    const target = term.normalize("NFKC").replace(/[’‘]/g, "'").replace(/[‐‑‒–—]/g, "-");
+    const words = target.split(/[ \t\r\n\f\v]+/).filter(Boolean);
+    if (!words.length) return [sentence];
+    const patterns = Array.from(new Set([0, words.length - 1]), (index) => words.map((word, position) => {
+      const forms = position === index && /^[\x00-\x7f]+$/.test(word) ? clozeForms(word.toLowerCase()) : [word];
+      const escaped = forms.map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/[A-Za-z]/g, (letter) => "[" + letter.toLowerCase() + letter.toUpperCase() + "]")
+        .replace(/'/g, "['’‘]").replace(/-/g, "[-‐‑‒–—]"));
+      return "(?:" + escaped.join("|") + ")";
+    }).join("[ \\t\\r\\n\\f\\v]+"));
+    const boundary = "[\\p{L}\\p{N}_]";
+    return sentence.split(new RegExp("(?<!" + boundary + ")(" + patterns.join("|") + ")(?!" + boundary + ")", "u"));
+  }
+
+  function clozeSentence(sentence, term) {
+    return clozeParts(sentence, term).map((part, index) => index % 2 ? "________" : part).join("");
+  }
+
   function stableHash(text) {
     let value = 2166136261;
     for (const letter of text) value = Math.imul(value ^ letter.charCodeAt(0), 16777619) >>> 0;
@@ -363,6 +401,6 @@
     CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
     isObject, validBookId, wordKey, textField, normalizeWord, dictionaryWords, parseWordList, wordListTsv,
     chapterCount, chapterWords, parseMirror, sourceUrls, canonicalBook, speechTerm, pronunciationUrl, spellingAnswer, maskedLetters,
-    emptyMetrics, score, rateSpelling, SpellingRound,
+    clozeParts, clozeSentence, emptyMetrics, score, rateSpelling, SpellingRound,
   };
 })(typeof window !== "undefined" ? window : globalThis);
