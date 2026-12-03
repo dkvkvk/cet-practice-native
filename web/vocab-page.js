@@ -339,8 +339,6 @@
           if (!this.setting("peek")) this.peek(false);
           const peek = this.el("vocab-peek-button");
           if (peek) peek.hidden = !this.peekAvailable();
-          const peekWrap = this.root && this.root.querySelector(".vocab-peek-wrap");
-          if (peekWrap) peekWrap.hidden = !this.peekAvailable();
           if (key === "repeat_audio" || key === "auto_read") this.audio.stop();
           this.save();
           if (key === "dictation_show_phonetics") this.refreshTyping();
@@ -906,7 +904,6 @@
         <p class="vocab-meaning" id="vocab-typing-meaning"></p>
         <div class="vocab-phones-wrap"><p class="muted vocab-phones" id="vocab-typing-phones"></p></div>
         <div class="vocab-slots" id="vocab-slots" aria-label="字母槽位"></div>
-        <div class="vocab-peek-wrap"><p id="vocab-peek-original" class="vocab-peek-original mono" hidden></p></div>
         <input id="vocab-input" class="input-control vocab-typing-input" aria-label="拼写输入" type="text"
           inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="在这里输入英文" />
         <p id="vocab-feedback" role="status"></p>
@@ -1011,14 +1008,7 @@
       this.slotNodes = null;
       this.el("vocab-typing-meaning").textContent = current.meaning || "暂无释义，可朗读单词。";
       this.el("vocab-typing-phones").innerHTML = this.phonetics(current);
-      const peekWrap = this.root && this.root.querySelector(".vocab-peek-wrap");
-      if (peekWrap) peekWrap.hidden = !this.peekAvailable();
       this.el("vocab-peek-button").hidden = !this.peekAvailable();
-      const peekText = this.el("vocab-peek-original");
-      if (peekText) {
-        peekText.hidden = true;
-        peekText.textContent = "";
-      }
       this.el("vocab-audio-status").textContent = "";
       this.el("vocab-typing-context").innerHTML = this.contexts(current);
       this.bindCardActions(current);
@@ -1063,7 +1053,8 @@
           char = badKey;
           cls = "vocab-slot slot-wrong";
         } else if (hidden.has(index)) {
-          char = "_";
+          if (this._peeking) cls = "vocab-slot slot-peek";
+          else char = "_";
         }
         const display = char === " " ? "·" : char;
         if (node.className !== cls) node.className = cls;
@@ -1191,15 +1182,10 @@
     }
 
     peek(value) {
-      const text = this.el("vocab-peek-original");
-      if (!text) return;
       const visible = Boolean(value && this.peekAvailable());
-      if (this._peeking === visible && text.hidden === !visible) return;
+      if (this._peeking === visible) return;
       this._peeking = visible;
-      text.hidden = !visible;
-      text.textContent = visible ? this.round.current.term : "";
-      const phones = this.el("vocab-typing-phones");
-      if (phones) phones.hidden = !this.phonesVisible();
+      if (this.el("vocab-slots")) this.refreshTyping();
     }
 
     phonesVisible() {

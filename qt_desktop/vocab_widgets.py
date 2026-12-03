@@ -238,10 +238,6 @@ class SpellingPanel:
         self.slots.setAccessibleName("字母槽位")
         content.addWidget(self.slots)
         self.peek = PeekButton(page)
-        self.peek_word = label("", "Muted")
-        self.peek_word.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.peek_word.hide()
-        content.addWidget(self.peek_word)
         self.input = TypingInput(page)
         input_row = QHBoxLayout()
         input_row.setContentsMargins(0, 4, 0, 2)
@@ -270,7 +266,7 @@ class SpellingPanel:
         summary.addLayout(toolbar(self.retry, self.dictate, self.continue_round))
         body.addWidget(self.results, 1)
 
-    def render_slots(self, exercise, mask):
+    def render_slots(self, exercise, mask, *, peek=False):
         colors = theme_colors()
         hidden = masked_letters(exercise.answer, mask)
         pieces = []
@@ -283,7 +279,10 @@ class SpellingPanel:
                 char = exercise.bad_key
                 style = f"color:{colors['danger']}; background-color:{colors['danger_bg']}; font-weight:700"
             elif index in hidden:
-                char = "_"
+                if peek:
+                    style = f"color:{colors['accent']}; font-weight:600"
+                else:
+                    char = "_"
             pieces.append(f'<span style="{style}">{escape(char) if char != " " else "·"}</span>')
         self.slots.setText(
             '<div style="font-family:\'IBM Plex Mono\', Consolas, monospace; font-size:28px; letter-spacing:2px">'

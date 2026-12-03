@@ -757,11 +757,9 @@ class VocabularyPage(QWidget):
         panel.phones.setText(phonetics(current))
         mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""
         panel.phones.setVisible(self.phones_visible())
-        panel.render_slots(exercise, mask)
+        panel.render_slots(exercise, mask, peek=self.peeking and self.peek_available())
         panel.input.sync_text(exercise.typed)
         panel.peek.setVisible(self.peek_available())
-        panel.peek_word.setText(current["term"])
-        panel.peek_word.setVisible(self.peeking and self.peek_available())
         panel.collect.setVisible(bool(self.chapter_source))
         panel.status.setText(self.feedback)
         if focus and self.isVisible() and self.tabs.currentIndex() == 0:
@@ -770,7 +768,7 @@ class VocabularyPage(QWidget):
     def recolor(self):
         if self.round and self.round.current:
             mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""
-            self.workout.render_slots(self.round, mask)
+            self.workout.render_slots(self.round, mask, peek=self.peeking and self.peek_available())
 
     def peek_available(self):
         return (self.practice_mode == "dictation" and bool(self.round and self.round.current)
@@ -782,8 +780,10 @@ class VocabularyPage(QWidget):
             return
         self.peeking = visible
         if hasattr(self, "workout"):
-            self.workout.peek_word.setVisible(self.peeking)
             self.workout.phones.setVisible(self.phones_visible())
+            if self.round and self.round.current:
+                mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""
+                self.workout.render_slots(self.round, mask, peek=self.peeking)
 
     def phones_visible(self):
         return (self.practice_mode != "dictation" or self.study.setting("mask") != "hideAll"

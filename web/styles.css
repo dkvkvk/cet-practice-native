@@ -566,24 +566,12 @@ body {
   line-height: 1.5;
 }
 
-.vocab-peek-wrap {
-  min-height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: -6px 0 6px;
-}
-
-.vocab-peek-wrap[hidden] {
-  display: none;
-}
-
 .vocab-slots {
   display: flex;
   justify-content: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 6px 0 16px;
+  margin: 6px 0 18px;
 }
 
 .vocab-slot {
@@ -608,6 +596,11 @@ body {
   color: var(--bad);
   border-color: var(--bad);
   background: color-mix(in srgb, var(--bad) 13%, transparent);
+}
+
+.vocab-slot.slot-peek {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 
 .vocab-typing-input {
@@ -819,8 +812,7 @@ body {
   .vocab-meaning { font-size: 14.5px; margin: 6px 0 6px; }
   .vocab-phones-wrap { min-height: 22px; margin: 0 0 6px; }
   .vocab-phones { font-size: 12.5px; }
-  .vocab-peek-wrap { min-height: 20px; margin: -4px 0 4px; }
-  .vocab-slots { gap: 3px; margin: 2px 0 10px; }
+  .vocab-slots { gap: 3px; margin: 2px 0 12px; }
   .vocab-slot { min-width: 1.02em; height: 1.48em; font-size: clamp(14px, 4.2vw, 19px); }
   #vocab-feedback { min-height: 1.2em; margin: 6px 0 8px; font-size: 13px; }
   .vocab-report-metrics > div { padding: 9px; }

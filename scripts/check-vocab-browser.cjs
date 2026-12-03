@@ -241,10 +241,9 @@ async function run(browser, base, useMobile) {
     assert.equal((await slots()).filter((letter) => letter === "_").length, 2);
     await field.focus();
     await page.keyboard.down("Tab");
-    await page.locator("#vocab-peek-original").waitFor();
-    assert.equal(await page.locator("#vocab-peek-original").innerText(), "echo");
+    assert.deepEqual(await slots(), ["e", "c", "h", "o"]);
     await page.keyboard.up("Tab");
-    await page.locator("#vocab-peek-original").waitFor({ state: "hidden" });
+    assert.equal((await slots()).filter((letter) => letter === "_").length, 2);
     await page.keyboard.press("Control+v");
     assert.equal(await mode("拼写练习").getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Control+v");
