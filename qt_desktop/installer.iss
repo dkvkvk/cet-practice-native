@@ -5,7 +5,7 @@
   #define InstallerOut "installer"
 #endif
 #define ProductName "素笺研习 · Verba Folio"
-#define ProductVersion "2.6.2"
+#define ProductVersion "2.6.3"
 
 [Setup]
 AppId={{7D267019-C64B-4C6B-ABB7-1AF8DDBFFC3E}
@@ -41,13 +41,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
+Type: files; Name: "{group}\英语研习室.lnk"
+Type: files; Name: "{autodesktop}\英语研习室.lnk"
 
 [Files]
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\英语研习室"; Filename: "{app}\CETPractice.exe"
-Name: "{autodesktop}\英语研习室"; Filename: "{app}\CETPractice.exe"; Tasks: desktopicon
+Name: "{group}\素笺研习"; Filename: "{app}\CETPractice.exe"
+Name: "{autodesktop}\素笺研习"; Filename: "{app}\CETPractice.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\CETPractice.exe"; Description: "{cm:LaunchProgram,{#StringChange(ProductName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

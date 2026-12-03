@@ -14,12 +14,66 @@ with Image.open(ASSETS / "study-hero.png") as full:
     setup = ImageOps.fit(source, (492, 942), centering=(0.53, 0.51), method=Image.Resampling.LANCZOS)
     setup.save(ASSETS / "setup-hero.png", optimize=True)
 
-icon = Image.new("RGBA", (256, 256))
-mark = ImageDraw.Draw(icon)
-mark.rounded_rectangle((7, 7, 248, 248), radius=50, fill="#254D8E")
-mark.arc((66, 63, 193, 192), 42, 318, fill="white", width=25)
+def render_app_icon(size=1024):
+    """Render the rounded Verba Folio open-parchment + gold-ribbon icon at supersampled resolution."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    grad = Image.new("RGBA", (size, size))
+    gdraw = ImageDraw.Draw(grad)
+    c1, c2 = (43, 92, 162), (26, 56, 108)
+    for y in range(size):
+        t = y / (size - 1)
+        gdraw.line(
+            [(0, y), (size, y)],
+            fill=(int(c1[0] + (c2[0] - c1[0]) * t), int(c1[1] + (c2[1] - c1[1]) * t), int(c1[2] + (c2[2] - c1[2]) * t), 255),
+        )
+    mask = Image.new("L", (size, size), 0)
+    pad, radius = int(size * 0.035), int(size * 0.24)
+    ImageDraw.Draw(mask).rounded_rectangle((pad, pad, size - pad, size - pad), radius=radius, fill=255)
+    img.paste(grad, (0, 0), mask)
+
+    cx = size // 2
+    top_y, bot_y = int(size * 0.25), int(size * 0.76)
+    page_w, corner_r = int(size * 0.32), int(size * 0.055)
+
+    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        (cx - page_w - 10, top_y + 18, cx + page_w + 10, bot_y + 24),
+        radius=corner_r + 12,
+        fill=(10, 22, 46, 85),
+    )
+    img = Image.alpha_composite(img, shadow)
+    draw = ImageDraw.Draw(img)
+
+    draw.rounded_rectangle((cx - page_w, top_y, cx + int(size * 0.015), bot_y), radius=corner_r, fill=(250, 246, 236, 255))
+    draw.rounded_rectangle((cx - int(size * 0.015), top_y, cx + page_w, bot_y), radius=corner_r, fill=(239, 232, 216, 255))
+    draw.line([(cx, top_y + int(size * 0.025)), (cx, bot_y - int(size * 0.025))], fill=(196, 185, 164, 210), width=max(6, size // 128))
+
+    line_x1, line_x2 = cx - page_w + int(size * 0.065), cx - int(size * 0.055)
+    for idx in range(3):
+        ly = top_y + int(size * (0.14 + idx * 0.11))
+        end_x = line_x2 if idx < 2 else line_x1 + int((line_x2 - line_x1) * 0.68)
+        draw.rounded_rectangle((line_x1, ly, end_x, ly + int(size * 0.024)), radius=int(size * 0.012), fill=(195, 186, 170, 200))
+
+    bm_x1, bm_x2 = cx + int(size * 0.13), cx + int(size * 0.225)
+    bm_y1, bm_y2 = top_y - int(size * 0.018), top_y + int(size * 0.25)
+    bm_mid = (bm_x1 + bm_x2) // 2
+    draw.polygon(
+        [(bm_x1, bm_y1), (bm_x2, bm_y1), (bm_x2, bm_y2), (bm_mid, bm_y2 - int(size * 0.055)), (bm_x1, bm_y2)],
+        fill=(214, 158, 72, 255),
+    )
+
+    r_x1, r_x2 = cx + int(size * 0.055), cx + page_w - int(size * 0.065)
+    for idx in range(2):
+        ly = top_y + int(size * (0.31 + idx * 0.105))
+        end_x = r_x2 if idx == 0 else r_x1 + int((r_x2 - r_x1) * 0.72)
+        draw.rounded_rectangle((r_x1, ly, end_x, ly + int(size * 0.024)), radius=int(size * 0.012), fill=(184, 174, 156, 200))
+    return img
+
+
+icon_hi = render_app_icon(1024)
+icon = icon_hi.resize((256, 256), Image.Resampling.LANCZOS)
 icon.save(ASSETS / "app.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-icon.resize((96, 96), Image.Resampling.LANCZOS).save(ASSETS / "setup-icon.png", optimize=True)
+icon_hi.resize((96, 96), Image.Resampling.LANCZOS).save(ASSETS / "setup-icon.png", optimize=True)
 
 GOOGLE_FONTS_REF = "38f49ace70adb7c6cfa5953562eba3fd59a01cb7"
 

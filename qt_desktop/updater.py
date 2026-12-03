@@ -12,7 +12,7 @@ import httpx
 from runtime import Cancelled
 
 
-VERSION = "2.6.2"
+VERSION = "2.6.3"
 REPOSITORY = "dkvkvk/cet-practice-native"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 LATEST_URL = f"{RELEASES}/latest"

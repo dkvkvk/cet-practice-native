@@ -229,7 +229,7 @@ def scroll_body():
     return scroll, layout
 
 
-def choose(parent, text, title="英语研习室"):
+def choose(parent, text, title="素笺研习"):
     return QMessageBox.question(parent, title, text, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
