@@ -5,7 +5,7 @@ const path = require("node:path");
 const { createHash, webcrypto } = require("node:crypto");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "study-tools", "assistant", "vocab-study", "vocab-audio", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
+for (const file of ["vocab-core", "study-tools", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
 const core = VerbaVocabCore;
 const study = VerbaVocabStudy;
 const sync = VerbaSync;
@@ -802,4 +802,139 @@ test("Writing and translation count words and characters and export Markdown wit
     { draft: "One line.\n<script>", ai_feedback: "Clean", rubric_checks: [1] });
   assert.equal(text, "# 素笺研习 · 翻译习作\n\n练习 · 第 3 题\n\n## 题目\n\n> 请翻译\n\n## 我的作答\n\n" +
     "> One line.\n> &lt;script&gt;\n\n## 自查\n\n- [ ] 准确\n- [x] 通顺\n\n## 参考范文 / 译文\n\n> Example\n\n## AI 精批\n\n> Clean\n");
+});
+
+test("Sprint dates, exam targets and ambient settings validate strictly and LWW converges on replay", () => {
+  const settings = (value, at = 1) => ({ settings: Object.fromEntries(Object.entries(value)
+    .map(([key, value]) => [key, { value, at }])) });
+  const defaults = { exam_target: "cet6", exam_date: "", ambient_sound: "off", ambient_volume: 35 };
+  const left = { exam_target: "cet4", exam_date: "2028-02-29", ambient_sound: "rain", ambient_volume: 70 };
+  const right = { exam_target: "kaoyan2", exam_date: "", ambient_sound: "cafe", ambient_volume: 0 };
+  const value = (data) => Object.fromEntries(Object.keys(defaults).map((key) => [key, study.setting(data, key)]));
+  const old = { settings: { daily_goal: { value: 20, at: 1 } } };
+  assert.deepEqual(value(study.normalize(old, true)), defaults);
+  const merged = study.merge(settings(left), settings(right, 2));
+  assert.deepEqual(value(merged), right);
+  assert.deepEqual(study.merge(merged, settings(left)), merged);
+  assert.deepEqual(study.merge(settings(right, 2), settings(left)), merged);
+  for (const [key, invalid] of Object.entries({
+    exam_target: ["kaoyan", "CET4", null], exam_date: ["2026-02-29", "2026-02-30", "2024-2-29", "0000-01-01", "2024-02-29\n"],
+    ambient_sound: ["white", 1], ambient_volume: [-1, 101, 5.5, true, "20"],
+  })) {
+    for (const input of invalid) assert.throws(() => study.normalize(settings({ [key]: input }), true), Error);
+  }
+});
+
+test("Countdown uses local civil days and checklist uses completed rounds, rather than incomplete drafts or answers", () => {
+  for (const [exam, today, left] of [["2028-03-01", "2028-02-28", 2], ["2026-12-31", "2026-12-31", 0],
+    ["2026-12-31", "2027-01-01", -1], ["2026-02-30", "2026-02-28", null], ["", "2026-08-01", null]]) {
+    assert.equal(tools.countdown(exam, today), left);
+  }
+  const today = new Date(2026, 10, 23, 14, 30);
+  const stamp = +today / 1000, day = study.localDay(today);
+  const rows = [{ uid: "1", chosen: "A", submitted_at: stamp }];
+  const papers = [{ questions: [{ uid: "1" }, { uid: "2" }] }];
+  const check = (rows, sessions = [], compositions = []) => tools.completedPractice(rows, sessions, compositions, papers, day, study.localDay);
+  assert.equal(check(rows, [], [{ draft: "draft", updated_at: stamp }]), false);
+  assert.equal(check([...rows, { ...rows[0], uid: "2" }]), true);
+  assert.equal(check([{ ...rows[0], round_finished: true }]), true);
+  assert.equal(check(rows, [{ submitted_at: "2026-11-23 14:30:00" }]), true);
+  assert.equal(check(rows, [], [{ draft: "draft", completed_at: stamp }]), true);
+  const basic = { words: 3, goal: 20, due: 1, cards: 7, questions: 1, errors: 0, practice: false };
+  assert.deepEqual(tools.checklist(basic), [false, false, false]);
+  assert.deepEqual(tools.checklist({ ...basic, words: 20, questions: 0, practice: true }), [true, true, true]);
+  assert.deepEqual(tools.checklist({ ...basic, due: 0, questions: 0, cards: 0, errors: 1 }), [false, false, false]);
+  assert.deepEqual(tools.checklist({ ...basic, due: 0 }), [true, false, false]);
+  assert.deepEqual(tools.readiness({ cards: 8, mastered: 3, wrong: 8, resolved: 7, answers: 8, correct: 5, essays: 2 }),
+    [38, 88, 63, 2]);
+});
+
+test("Completion markers preserve legacy data and survive a newer edit and replay in backups", () => {
+  const snapshot = { format: sync.LAN_FORMAT, study: null, vocabulary: [] };
+  const old = { uid: "w", paper_key: "p", type: "writing", draft: "first draft", rubric_checks: [],
+    ai_feedback: "", updated_at: 8, completed_at: 8 };
+  const next = { ...old, draft: "later edit", updated_at: 9 };
+  delete next.completed_at;
+  const attempt = { uid: "q", chosen: "A", submitted_at: 7, is_correct: 1, round_finished: true };
+  const payload = sync.buildPayload(snapshot, { compositions: [old], attempts: [attempt] });
+  const newer = sync.buildPayload(snapshot, { compositions: [next] });
+  assert.equal(payload.version, "3.0.0");
+  const result = sync.mergeState(snapshot, payload.web_records, sync.parseBackup(JSON.stringify(newer)));
+  assert.deepEqual(result.web_records.compositions, [{ ...next, completed_at: 8 }]);
+  assert.deepEqual(result.web_records.attempts, [attempt]);
+  assert.deepEqual(sync.mergeState(result.snapshot, result.web_records, payload), result);
+  const invalid = { ...newer, web_records: { compositions: [{ ...next, completed_at: "invalid" }] } };
+  assert.throws(() => sync.parseBackup(JSON.stringify(invalid)), /web_records.compositions/);
+});
+
+test("Command search ranks exact matches ahead of prefixes, substrings and fuzzy aliases", () => {
+  const make = (title, tags = "") => ({ title, tags });
+  const rows = [make("切换主题", "theme dark"), make("Echo chamber", "phrase echo"), make("An echo"), make("Echo"),
+    make("备考准备度"), make("2026 年 · 四级试卷", "cet4 paper")];
+  assert.deepEqual(tools.searchCommands(rows, "ECHO").map((row) => row.title), ["Echo", "Echo chamber", "An echo"]);
+  assert.equal(tools.searchCommands(rows, "备准")[0].title, "备考准备度");
+  assert.equal(tools.searchCommands(rows, "cet4 试卷")[0].title, "2026 年 · 四级试卷");
+  assert.equal(tools.searchCommands(rows, "dark")[0].title, "切换主题");
+  assert.deepEqual(tools.searchCommands(rows, "none"), []);
+  assert.deepEqual(tools.searchCommands(rows, "", 1), rows.slice(0, 1));
+});
+
+test("Ambient tracks start only on request, bound gain, crossfade and safely degrade without AudioContext", async () => {
+  const { AmbientAudio, synthesize } = VerbaAmbientAudio;
+  const silence = new AmbientAudio({});
+  assert.equal(await silence.play("rain"), false);
+  assert.equal(silence.playing, "off");
+  const sources = [];
+  const gains = [];
+  const node = () => ({ connect() {}, disconnect() {} });
+  const property = () => ({ value: 0, cancelAndHoldAtTime() {},
+    setValueAtTime(value) { this.value = value; }, linearRampToValueAtTime(value) { this.value = value; } });
+  class Context {
+    state = "running";
+    currentTime = 6;
+    destination = node();
+    createBuffer(_channels, length) { const data = new Float32Array(length); return { getChannelData: () => data }; }
+    createBiquadFilter() { return { ...node(), frequency: property(), Q: property() }; }
+    createGain() { const gain = property(); gains.push(gain); return { ...node(), gain }; }
+    createBufferSource() {
+      const source = { ...node(), start() { this.started = true; }, stop(at) { this.stopped = at; } };
+      sources.push(source);
+      return source;
+    }
+  }
+  const audio = new AmbientAudio({ AudioContext: Context });
+  assert.equal(audio.context, null);
+  assert.equal(sources.length, 0);
+  assert.equal(await audio.play("rain", 500), true);
+  assert.deepEqual([audio.playing, audio.volume, gains[0].value, sources[0].loop], ["rain", 100, 0.32, true]);
+  await audio.play("cafe", -1);
+  assert.ok(sources[0].stopped > 6);
+  assert.equal(audio.playing, "cafe");
+  assert.equal(gains[1].value, 0);
+  await audio.play("off");
+  assert.equal(audio.playing, "off");
+  assert.equal(sources.length, 2);
+  for (const mode of ["rain", "brown", "wind", "cafe"]) {
+    const samples = synthesize(mode, 8000);
+    assert.equal(samples.length, 64000);
+    assert.ok(samples.some((value) => Math.abs(value) > 0.02));
+    assert.ok(samples.every((value) => Number.isFinite(value) && Math.abs(value) <= 1));
+    assert.ok(Math.abs(samples[0] - samples.at(-1)) < 0.20);
+  }
+});
+
+test("Offline word lookup fills missing personal fields from cached books and leaves edited personal meanings first", async () => {
+  const cache = async (term) => {
+    assert.equal(term, "ECHO");
+    return { term, meaning: "回音", ukphone: "ˈekəʊ", usphone: "ˈekoʊ" };
+  };
+  const partial = [];
+  const mixed = await dicts.lookupLocalTerm("ECHO", [{ term: "echo", meaning: "我的释义", usphone: "mine" }],
+    (row) => partial.push({ ...row }), cache);
+  assert.deepEqual(partial, [{ term: "ECHO", meaning: "我的释义", usphone: "mine" }]);
+  assert.deepEqual(mixed, { term: "ECHO", meaning: "我的释义", usphone: "mine", ukphone: "ˈekəʊ" });
+  assert.deepEqual(await dicts.lookupLocalTerm("ECHO", [], undefined, cache),
+    { term: "ECHO", meaning: "回音", ukphone: "ˈekəʊ", usphone: "ˈekoʊ" });
+  assert.deepEqual(await dicts.lookupLocalTerm("absent", [], undefined, async () => { throw new Error("DB blocked"); }),
+    { term: "absent" });
 });

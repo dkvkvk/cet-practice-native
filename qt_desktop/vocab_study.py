@@ -29,6 +29,7 @@ SETTINGS = {
     "dictation_show_phonetics": False, "loop_times": 1,
     "key_sound_style": "mechanical", "key_sound_volume": 70,
     "dictation_cloze": True, "daily_goal": 20, "theme_mode": "system",
+    "exam_target": "cet6", "exam_date": "", "ambient_sound": "off", "ambient_volume": 35,
 }
 
 
@@ -64,13 +65,18 @@ def _valid_term(key):
     return 0 < len(key) <= 160 and key == word_key(key) and not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", key)
 
 
-def _valid_day(key):
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", key, re.ASCII):
+def valid_exam_date(key):
+    if isinstance(key, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", key, re.ASCII):
         try:
-            return date.fromisoformat(key).year >= 1970
+            date.fromisoformat(key)
+            return True
         except ValueError:
             pass
     return False
+
+
+def _valid_day(key):
+    return key >= "1970-01-01" and valid_exam_date(key)
 
 
 def _valid_setting(key, value):
@@ -88,6 +94,14 @@ def _valid_setting(key, value):
         return type(value) is int and 0 <= value <= 100
     if key == "daily_goal":
         return type(value) is int and 5 <= value <= 200
+    if key == "exam_target":
+        return value in ("cet4", "cet6", "kaoyan1", "kaoyan2")
+    if key == "exam_date":
+        return value == "" or valid_exam_date(value)
+    if key == "ambient_sound":
+        return value in ("off", "rain", "brown", "wind", "cafe")
+    if key == "ambient_volume":
+        return type(value) in (int, float) and 0 <= value <= 100 and int(value) == value
     if key == "theme_mode":
         return isinstance(value, str) and value in {"system", "light", "dark"}
     return type(value) is bool
@@ -196,7 +210,7 @@ def normalize_study(raw, strict=False):
         entry = _object(raw_entry, strict)
         value, stamp = entry.get("value"), _integer(entry.get("at", 0), MAX_TIMESTAMP, strict)
         if _valid_setting(key, value):
-            settings[key] = {"value": value, "at": stamp}
+            settings[key] = {"value": int(value) if key == "ambient_volume" else value, "at": stamp}
         elif strict:
             raise ValueError("拼写练习设置无效。")
     if strict:

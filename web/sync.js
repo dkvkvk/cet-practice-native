@@ -296,13 +296,16 @@
       bookmarks: list("bookmarks", (row) => (id(row.uid) || id(row.paper_key)) && stamp(row.updated_at ?? 0)),
       notes: list("notes", (row) => (id(row.uid) || id(row.paper_key)) && typeof row.note === "string" && stamp(row.updated_at ?? 0)),
       attempts: list("attempts", (row) => id(row.uid) && typeof row.chosen === "string" &&
-        stamp(row.submitted_at ?? 0) && [0, 1, false, true].includes(row.is_correct)),
+        stamp(row.submitted_at ?? 0) && [0, 1, false, true].includes(row.is_correct) &&
+          (!("round_finished" in row) || typeof row.round_finished === "boolean")),
       compositions: list("compositions", (row) => compositionId(row.uid) && compositionId(row.paper_key) &&
         ["writing", "translation"].includes(row.type) && typeof row.draft === "string" &&
-        typeof row.ai_feedback === "string" && stamp(row.updated_at) && Array.isArray(row.rubric_checks) &&
+        typeof row.ai_feedback === "string" && stamp(row.updated_at) &&
+        (!("completed_at" in row) || stamp(row.completed_at)) && Array.isArray(row.rubric_checks) &&
         row.rubric_checks.every((i) => Number.isInteger(i) && i >= 0 && i < 20))
-        .map(({ uid, paper_key, type, draft, rubric_checks, ai_feedback, updated_at }) => ({
+        .map(({ uid, paper_key, type, draft, rubric_checks, ai_feedback, updated_at, completed_at }) => ({
           uid, paper_key, type, draft, rubric_checks: [...new Set(rubric_checks)].sort((a, b) => a - b), ai_feedback, updated_at,
+          ...(completed_at === undefined ? {} : { completed_at }),
         })),
       mastery: list("mastery", (row) => id(row.uid) && typeof row.resolved === "boolean" && stamp(row.updated_at))
         .map(({ uid, resolved, updated_at }) => ({ uid, resolved, updated_at })),
@@ -322,14 +325,16 @@
   function mergeCompositions(left, right) {
     const key = (row) => JSON.stringify([row.paper_key, row.uid]);
     const compare = (a, b) => a === b ? 0 : a > b ? 1 : -1;
-    const rank = (row) => [row.updated_at, row.type, row.draft, row.ai_feedback, row.rubric_checks.join(",")];
+    const rank = (row) => [row.updated_at, row.type, row.draft, row.ai_feedback, row.rubric_checks.join(","), row.completed_at ?? -1];
     const rows = new Map();
     for (const row of [...left, ...right]) {
       const prior = rows.get(key(row));
       const a = rank(row);
       const b = prior && rank(prior);
       const index = b ? a.findIndex((value, i) => value !== b[i]) : -1;
-      if (!prior || (index >= 0 && compare(a[index], b[index]) > 0)) rows.set(key(row), row);
+      const winner = !prior || (index >= 0 && compare(a[index], b[index]) > 0) ? row : prior;
+      const completed = Math.max(prior?.completed_at ?? -1, row.completed_at ?? -1);
+      rows.set(key(row), completed < 0 ? winner : { ...winner, completed_at: completed });
     }
     return [...rows.values()].sort((a, b) => compare(a.paper_key, b.paper_key) || compare(a.uid, b.uid));
   }
@@ -496,7 +501,7 @@
       updated_at: Math.floor(Date.now() / 1000),
       client: "web",
       user: userLogin || "",
-      version: "2.9.0",
+      version: "3.0.0",
       snapshot: normalizeSnapshot(snapshot),
       web_records: normalizeWebRecords(webRecords),
     };

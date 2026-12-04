@@ -17,6 +17,7 @@
   ]);
   let opening;
   let catalogRequest;
+  const recentIndexes = new Map();
 
   function database() {
     if (!opening) {
@@ -131,17 +132,46 @@
     return typeof raw === "string" ? { words: validate(raw, id), cached: true } : null;
   }
 
-  async function lookupCachedTerm(term) {
+  const LEXICAL_FIELDS = ["meaning", "usphone", "ukphone"];
+
+  function fillWord(result, row) {
+    if (row) for (const field of LEXICAL_FIELDS) if (!result[field] && row[field]) result[field] = row[field];
+    return result;
+  }
+
+  async function lookupCachedTerm(term, result = { term }) {
     const key = core.wordKey(term);
     const ids = await access("readonly", (books) => books.getAllKeys());
     for (const id of ids) {
+      if (LEXICAL_FIELDS.every((field) => result[field])) break;
       try {
-        const book = await loadCached(id);
-        const row = book?.words.find((word) => core.wordKey(word.term) === key);
-        if (row) return row;
+        if (!core.validBookId(id)) continue;
+        const raw = await access("readonly", (books) => books.get(id));
+        if (typeof raw !== "string") continue;
+        const saved = recentIndexes.get(id);
+        const index = saved?.raw === raw ? saved : {
+          raw, words: new Map(validate(raw, id).map((row) => [core.wordKey(row.term), row])),
+        };
+        recentIndexes.delete(id);
+        recentIndexes.set(id, index);
+        if (recentIndexes.size > 2) recentIndexes.delete(recentIndexes.keys().next().value);
+        fillWord(result, index.words.get(key));
       } catch { /* A stale cached book can be skipped. */ }
     }
-    return null;
+    return LEXICAL_FIELDS.some((field) => result[field]) ? result : null;
+  }
+
+  async function lookupLocalTerm(term, vocabulary, onPersonal = () => {}, findCached = lookupCachedTerm) {
+    const key = core.wordKey(term);
+    const personal = vocabulary.find((row) => core.wordKey(row.term) === key);
+    const result = fillWord({ term }, personal);
+    if (personal) onPersonal(result);
+    if (LEXICAL_FIELDS.every((field) => result[field])) return result;
+    try {
+      return fillWord(result, await findCached(term, { ...result }));
+    } catch {
+      return result;
+    }
   }
 
   async function openBook(book, mirror = "", replace = false) {
@@ -230,5 +260,5 @@
     return access("readonly", (books) => books.getAllKeys()).catch(() => []);
   }
 
-  window.VerbaDicts = { catalog, cachedCatalog, openBook, loadCached, importFile, cachedIds, localBookId, lookupCachedTerm };
+  window.VerbaDicts = { catalog, cachedCatalog, openBook, loadCached, importFile, cachedIds, localBookId, lookupCachedTerm, lookupLocalTerm };
 })();

@@ -677,9 +677,10 @@ class Practice(QDialog):
         workshop_layout.addWidget(self.word_count)
         self.rubric_layout = QVBoxLayout()
         workshop_layout.addLayout(self.rubric_layout)
+        self.finish_draft = button("完成练习", self.finish_composition)
         self.compare_draft = button("参考与精批", self.show_comparison, "Quiet")
         self.export_draft = button("导出 Markdown", self.export_composition, "Quiet")
-        workshop_layout.addLayout(toolbar(self.compare_draft, self.export_draft, None))
+        workshop_layout.addLayout(toolbar(self.finish_draft, self.compare_draft, self.export_draft, None))
         choice_layout.addWidget(self.workshop)
         choice_layout.addStretch(1)
         self.choice_layout = choice_layout
@@ -1195,6 +1196,7 @@ class Practice(QDialog):
             check.toggled.connect(save_checks)
         self.compare_draft.setEnabled(not testing)
         self.export_draft.setEnabled(not testing)
+        self.finish_draft.setVisible(not testing)
 
     def refresh_word_count(self, task):
         count = word_counts(self.draft.toPlainText())
@@ -1208,11 +1210,19 @@ class Practice(QDialog):
             verdict = "超出上限" if maximum and words > maximum else "未达下限" if minimum and words < minimum else "已达标"
             text += f" · 推荐 {target} 词 · {verdict}"
         self.word_count.setText(text)
+        self.finish_draft.setEnabled(bool(self.draft.toPlainText().strip()))
 
     def _display_composition(self, task):
         record = self.composition_record(task)
         draft = self.draft.toPlainText()
         return {**record, "draft": draft, "ai_feedback": record["ai_feedback"] if draft == record["draft"] else ""}
+
+    def finish_composition(self):
+        task = self.composition_task()
+        record = self._display_composition(task)
+        self.remember_composition(task, draft=record["draft"], ai_feedback=record["ai_feedback"], completed_at=time.time())
+        if self.action(self.save_compositions):
+            self.status.setText("已完成本篇练习")
 
     def grade_composition(self):
         text = self.draft.toPlainText()
@@ -1235,7 +1245,7 @@ class Practice(QDialog):
 
         def store_feedback(reply):
             if self.composition_record(task, paper)["draft"] == text:
-                self.remember_composition(task, paper, ai_feedback=reply)
+                self.remember_composition(task, paper, ai_feedback=reply, completed_at=time.time())
                 self.save_compositions()
 
         self.app.show_assistant(draft, self, task="composition", thread_id=tid, thread_title=title,

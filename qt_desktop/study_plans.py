@@ -1,16 +1,59 @@
 """Daily review, recent results and user-configured mock sessions."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QAbstractSpinBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout,
-                               QSpinBox, QVBoxLayout, QWidget)
+                               QLineEdit, QSpinBox, QVBoxLayout, QWidget)
 
 from runtime import EXAMS, exam_of, paper_title, section_title
-from ui import SegmentedOptions, box, button, divider, label, progress_bar, scroll_body, set_rows, table, theme_colors, toolbar
-from vocab_study import all_missed_letters, daily_summary, goal_calendar, spelling_days, study_streak, top_missed_letters
-from cloud_sync import review_mastery
+from ui import ChoiceBox, SegmentedOptions, metric_strip, box, button, divider, label, progress_bar, scroll_body, set_rows, table, theme_colors, toolbar
+from vocab_study import all_missed_letters, daily_summary, error_words, goal_calendar, spelling_days, study_streak, top_missed_letters, valid_exam_date
+from cloud_sync import loaded_web_records, review_mastery
+
+
+TARGETS = {"cet4": "大学英语四级", "cet6": "大学英语六级", "kaoyan1": "考研英语一", "kaoyan2": "考研英语二"}
+
+
+def exam_countdown(exam_date, today):
+    return (date.fromisoformat(exam_date) - today).days if valid_exam_date(exam_date) else None
+
+
+def daily_checklist(*, words, goal, due, cards, questions, errors, practice):
+    return (words >= goal or (cards > 0 and due == 0), questions + errors == 0, bool(practice))
+
+
+def record_day(stamp):
+    if not stamp:
+        return None
+    try:
+        if isinstance(stamp, str):
+            dt = datetime.fromisoformat(stamp)
+            return dt.astimezone().date() if dt.tzinfo else dt.date()
+        return datetime.fromtimestamp(stamp).date()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def completed_practice(attempts, sessions, compositions, today):
+    return (any(record_day(row.get("submitted_at")) == today for row in sessions)
+            or any(record_day(row.get("completed_at")) == today for row in compositions)
+            or any(row.get("round_finished") and row.get("chosen") and record_day(row.get("submitted_at")) == today
+                   for row in attempts))
+
+
+def readiness(*, cards=0, mastered=0, wrong=0, resolved=0, answers=0, correct=0, essays=0):
+    def rate(numerator, denominator):
+        return (200 * numerator + denominator) // (2 * denominator) if denominator else None
+    return rate(mastered, cards), rate(resolved, wrong), rate(correct, answers), essays
+
+
+def wrong_status(window, records):
+    rows = window.api.request("review/wrong")["wrong"] if window.api.client else []
+    states = review_mastery(window, rows) if rows else {row["uid"]: row["resolved"] for row in records["mastery"]}
+    uids = {row["uid"] for row in rows} | {row["uid"] for row in records["attempts"] if row["is_correct"] == 0}
+    return rows, {uid: states.get(uid, False) for uid in uids}
 
 
 def duration(seconds):
@@ -105,6 +148,21 @@ class TodayPage(QWidget):
         intro.addWidget(self.caption)
         body.addWidget(header)
 
+        sprint, sprint_body = box("Card", 18, 8)
+        self.countdown = label("", "RowTitle")
+        self.target = ChoiceBox()
+        self.target.setAccessibleName("目标考试")
+        for key, title in TARGETS.items():
+            self.target.addItem(title, key)
+        self.target.currentIndexChanged.connect(lambda _: self.save_exam())
+        self.exam_date = QLineEdit(placeholderText="YYYY-MM-DD")
+        self.exam_date.setAccessibleName("考试日期")
+        self.exam_date.setMaxLength(10)
+        self.exam_date.editingFinished.connect(self.save_exam)
+        sprint_body.addWidget(label("考试倒计时", "Heading"))
+        sprint_body.addLayout(toolbar(self.countdown, None, label("目标考试"), self.target, label("考试日期"), self.exam_date))
+        body.addWidget(sprint)
+
         goal, goal_body = box("Card", 18, 8)
         self.daily_goal_text = label("", "RowTitle")
         self.daily_goal_progress = progress_bar()
@@ -125,34 +183,60 @@ class TodayPage(QWidget):
         body.addWidget(plan)
 
         tasks, task_body = box("Card", 22, 14)
-        task_body.addWidget(label("待复习任务", "Heading"))
+        task_body.addWidget(label("今日三步日课", "Heading"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(12)
         grid.setColumnStretch(1, 1)
         self.descriptions = []
         self.actions = []
-        self.activations = (self.start_words, self.start_errors, self.resume_audio)
-        rows = (
-            ("到期词卡", "复习单词"),
-            ("待复盘错题", "重做错题"),
-            ("未完成听力", "继续听力"),
-        )
+        self.steps = []
+        self.activations = (self.start_words, self.start_errors, self.start_practice)
+        rows = (("词汇温故", "开始温故"), ("错题与错词", "开始攻坚"), ("真题与写译", "进入案台"))
         for index, ((title, action), callback) in enumerate(zip(rows, self.activations)):
             description = label("", "Muted")
             self.descriptions.append(description)
             control = button(action, callback)
             control.setMinimumWidth(112)
             self.actions.append(control)
-            grid.addWidget(label(title, "RowTitle"), index * 2, 0)
+            step = label(title, "RowTitle")
+            self.steps.append((step, title))
+            grid.addWidget(step, index * 2, 0)
             grid.addWidget(description, index * 2, 1)
             grid.addWidget(control, index * 2, 2)
             if index < len(rows) - 1:
                 grid.addWidget(divider(), index * 2 + 1, 0, 1, 3)
         task_body.addLayout(grid)
         body.addWidget(tasks)
-        body.addLayout(toolbar(button("AI 安排计划", self.open_coach, "AccentSoft"), None))
+        self.audio_button = button("继续听力", self.resume_audio)
+        body.addLayout(toolbar(button("AI 安排计划", self.open_coach, "AccentSoft"), self.audio_button, None))
         body.addStretch(1)
+        self.rendered_day = date.today()
+        rollover = QTimer(self)
+        rollover.setInterval(60_000)
+        rollover.timeout.connect(lambda: self.window.study_action(self.refresh)
+                                 if self.isVisible() and date.today() != self.rendered_day else None)
+        rollover.start()
+
+    def update_countdown(self, value):
+        left = exam_countdown(value, date.today())
+        if left is None:
+            self.countdown.setText("设置日期后显示倒计时")
+        elif left > 0:
+            self.countdown.setText(f"距考试还有 {left} 天")
+        elif left == 0:
+            self.countdown.setText("今天考试")
+        else:
+            self.countdown.setText(f"考试日期已过 {-left} 天")
+
+    def save_exam(self):
+        value = self.exam_date.text()
+        self.window.book.study.set_setting("exam_target", self.target.currentData())
+        if value and not valid_exam_date(value):
+            self.countdown.setText("日期无效，请使用 YYYY-MM-DD")
+            return
+        self.window.book.study.set_setting("exam_date", value)
+        self.update_countdown(value)
 
     def refresh(self):
         now = time.time()
@@ -160,25 +244,39 @@ class TodayPage(QWidget):
         today = date.today()
         reviewed = sum(word.get("reviewed_at", 0) > 0
                        and datetime.fromtimestamp(word["reviewed_at"]).date() == today for word in self.window.book.items.values())
-        self.wrong = ranked_errors(self.window)
+        self.rendered_day = today
+        records = loaded_web_records(self.window)
+        wrong_rows, wrong = wrong_status(self.window, records)
+        self.wrong = sorted((row for row in wrong_rows if not wrong[row["uid"]]),
+                            key=lambda row: (exam_of(row) != self.window.exam, -row["wrong_count"], row["uid"]))
         self.pending_audio = self.window.api.request("stats/unfinished-listening", params={"exam": self.window.exam})["session"] if self.window.api.client else None
         self.caption.setText(f"{today.month} 月 {today.day} 日 · 今天已复习 {reviewed} 张词卡")
         study = self.window.book.study
+        self.target.blockSignals(True)
+        self.target.setCurrentIndex(self.target.findData(study.setting("exam_target")))
+        self.target.blockSignals(False)
+        self.exam_date.setText(study.setting("exam_date"))
+        self.update_countdown(self.exam_date.text())
         goal = study.setting("daily_goal")
         words = daily_summary(study.data, 1, today)["words"]
+        self.word_errors = sum(not row["cleared"] for row in error_words(study.data, list(self.window.book.items.values())))
+        pending_count = sum(not resolved for resolved in wrong.values())
+        sessions = self.window.api.request("history")["history"] if self.window.api.client else []
+        practice = completed_practice(records["attempts"], sessions, records["compositions"], today)
+        done = daily_checklist(words=words, goal=goal, due=due, cards=len(self.window.book.items),
+                               questions=pending_count, errors=self.word_errors, practice=practice)
+        for (step, title), checked in zip(self.steps, done):
+            step.setText(("✓ " if checked else "○ ") + title)
+            step.setAccessibleName(title + (" · 已完成" if checked else " · 待完成"))
         self.daily_goal_text.setText(f"今日已拼 {words} / {goal} 词 · 连续 {study_streak(study.data, today)} 天")
         self.daily_goal_progress.setAccessibleName(self.daily_goal_text.text())
         self.daily_goal_progress.setMaximum(goal)
         self.daily_goal_progress.setValue(min(words, goal))
-        self.descriptions[0].setText(f"{due} 张到期")
-        self.descriptions[1].setText(f"{len(self.wrong)} 道待巩固"
-                                     if self.window.api.client else "准备题库后，可按当前考试安排错题复盘。")
-        available_audio = bool(self.pending_audio and self.window.content.audio_available(self.pending_audio["audio_path"]))
-        self.descriptions[2].setText(f"{paper_title(self.pending_audio)} · 已听至 {duration(self.pending_audio['audio_pos'])}"
-                                     if available_audio else "当前考试暂无可续做的听力。")
-        ready = (due > 0, bool(self.wrong), available_audio)
-        for control, available in zip(self.actions, ready):
-            control.setEnabled(available)
+        self.descriptions[0].setText(f"{due} 张到期 · 今日已拼 {words} / {goal} 词")
+        self.descriptions[1].setText(f"{pending_count} 道待攻克错题 · {self.word_errors} 个待攻克错词")
+        self.descriptions[2].setText("今天已完成练习" if practice else "完成一套真题或一篇写译")
+        self.audio_button.setVisible(bool(self.pending_audio and self.window.content.audio_available(self.pending_audio["audio_path"])))
+        ready = tuple(not checked for checked in done)
         self.priority = next((index for index, available in enumerate(ready) if available), None)
         if self.priority is None:
             self.plan_note.setText("当前没有待复习项目")
@@ -201,6 +299,7 @@ class TodayPage(QWidget):
 
     def start_words(self):
         self.window.go("words")
+        self.window.words.tabs.setCurrentIndex(0)
         self.window.words.start(limit=self.budget.currentData())
 
     def start_errors(self):
@@ -209,7 +308,16 @@ class TodayPage(QWidget):
             if selected:
                 result = self.window.api.request("sessions/redo", "POST", data={"uids": selected, "mode": "wrong_redo"})
                 self.window.practice(result["session_id"])
+            elif self.word_errors:
+                self.window.go("words")
+                self.window.words.open_error_book()
+            else:
+                self.window.go("review")
         self.window.study_action(work)
+
+    def start_practice(self):
+        exam = self.window.book.study.setting("exam_target")
+        self.window.open_target_exam(exam)
 
     def resume_audio(self):
         if self.pending_audio:
@@ -229,6 +337,11 @@ class StudyReport(QWidget):
         self.period.setAccessibleName("统计时间范围")
         self.period.currentIndexChanged.connect(lambda _: window.study_action(self.refresh))
         layout.addLayout(toolbar(label("学情析微", "Title"), None, self.period))
+        prep, prep_body = box("Card", 18, 10)
+        prep_body.addWidget(label("备考准备度总览", "Heading"))
+        strip, self.prep_values = metric_strip(("词库掌握率", "错题清零率", "近 30 天正确率", "写译沉淀篇数"))
+        prep_body.addLayout(strip)
+        layout.addWidget(prep)
         calendar, calendar_body = box("Card", 18, 10)
         self.goal_period = SegmentedOptions((("近 14 天", 14), ("近 30 天", 30)))
         self.goal_period.setAccessibleName("目标统计时间范围")
@@ -400,6 +513,20 @@ class StudyReport(QWidget):
             return row["correct"] + row["wrong"] + row["unanswered"]
 
         rows = report["sections"]
+        records = loaded_web_records(self.window)
+        _, wrong = wrong_status(self.window, records)
+        boundary = date.today() - timedelta(days=29)
+        attempts = [row for row in records["attempts"] if (record_day(row.get("submitted_at")) or date.min) >= boundary]
+        recent = rows
+        if self.window.api.client and self.period.currentData() != 30:
+            recent = self.window.api.request("stats/study", params={"exam": self.window.exam, "days": 30})["sections"]
+        cards = list(self.window.book.items.values())
+        values = readiness(cards=len(cards), mastered=sum(row.get("stage", 0) >= 3 for row in cards),
+                           wrong=len(wrong), resolved=sum(wrong.values()), answers=len(attempts) + sum(map(total, recent)),
+                           correct=sum(bool(row["is_correct"]) for row in attempts) + sum(row["correct"] for row in recent),
+                           essays=sum(bool(row["draft"].strip() or row["ai_feedback"].strip()) for row in records["compositions"]))
+        for i, (control, value) in enumerate(zip(self.prep_values, values)):
+            control.setText("—" if value is None else f"{value}%" if i < 3 else str(value))
         if not rows:
             self.summary.setText("交卷后会在这里显示各题型正确率。")
         candidates = [row for row in rows if total(row) >= 3 and row["correct"] < total(row)]

@@ -1,5 +1,5 @@
 """Regression checks for dictionary, spelling, audio and the Web/Desktop vocabulary protocol."""
-from datetime import date
+from datetime import date, datetime
 from io import BytesIO
 import json
 from pathlib import Path
@@ -19,6 +19,8 @@ from PySide6.QtNetwork import QNetworkReply
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from ambient_audio import AmbientAudio, synthesize
+from command_palette import Command, search_commands
 from cloud_sync import (apply_remote_payload, build_sync_payload, export_local_backup, import_local_backup,
                         loaded_web_records, merge_web_records, normalize_web_records, pull_remote, push_remote, review_mastery, set_review_mastery)
 from desktop_main import Window
@@ -27,7 +29,7 @@ from esq import JsonPaperPackage
 from practice import Audio, Practice
 from prompts import VISIBLE_TASKS, build_system_prompt
 from runtime import read_json, write_json
-from study_plans import StudyReport
+from study_plans import StudyReport, completed_practice, daily_checklist, exam_countdown, readiness
 from study_tools import composition_export, mistake_export, normalize_paper, word_counts, word_export
 from tools_dialogs import CloudSyncDialog
 from vocab_audio import AudioCache, KeySoundPlayer, Pronunciation
@@ -252,6 +254,150 @@ process.stdout.write(JSON.stringify(sync.buildPayload(merged.snapshot, merged.we
         reopened.goto(next(i for i, question in enumerate(reopened.questions) if question["qtype"] == "essay"))
         self.assertEqual(reopened.draft.toPlainText(), "Libraries are welcoming.")
         self.assertTrue(reopened.rubric_layout.itemAt(0).widget().isChecked())
+
+    def test_sprint_and_ambient_settings_roundtrip_web_and_desktop(self):
+        from vocab_study import merge_study
+
+        def settings(values, stamp):
+            return {"settings": {key: {"value": value, "at": stamp} for key, value in values.items()}}
+
+        old = {"settings": {"daily_goal": {"value": 25, "at": 2}}}
+        defaults = VocabStudy(self.profile)
+        self.assertEqual([defaults.setting(key) for key in ("exam_target", "exam_date", "ambient_sound", "ambient_volume")],
+                         ["cet6", "", "off", 35])
+        left = merge_study(old, settings({"exam_target": "cet4", "exam_date": "2028-02-29",
+                                         "ambient_sound": "rain", "ambient_volume": 15}, 3))
+        right = settings({"exam_target": "kaoyan2", "exam_date": "", "ambient_sound": "wind", "ambient_volume": 72}, 4)
+        expected = merge_study(left, right)
+        self.assertEqual(merge_study(right, expected), expected)
+        for key, bad in (("exam_target", "kaoyan"), ("exam_date", "2026-02-30"), ("exam_date", "0000-01-01"),
+                         ("exam_date", "2028-2-29"), ("ambient_sound", "white"), ("ambient_volume", 101),
+                         ("ambient_volume", 25.5), ("ambient_volume", True)):
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                normalize_study(settings({key: bad}, 5), strict=True)
+        window = SimpleNamespace(book=WordBook(self.profile), api=SimpleNamespace(client=None))
+        window.book.study.commit(left)
+        path = self.profile / "part2.json"
+        export_local_backup(window, path)
+        script = r"""
+const fs = require("node:fs");
+global.window = globalThis;
+for (const module of ["vocab-core", "vocab-study", "sync"]) require("./web/" + module + ".js");
+const [raw, incoming] = JSON.parse(fs.readFileSync(0, "utf8"));
+const old = VerbaSync.parseBackup(JSON.stringify(raw)), fresh = VerbaSync.buildPayload(
+  { vocabulary: [], vocab_study: incoming }, {}, "");
+const merged = VerbaSync.mergeState(old.snapshot, old.web_records, fresh);
+process.stdout.write(JSON.stringify(VerbaSync.buildPayload(merged.snapshot, merged.web_records, "")));
+"""
+        bridge = subprocess.run(["node", "-e", script], cwd=ROOT, input=json.dumps([read_json(path, {}), right]),
+                                text=True, encoding="utf-8", check=True, capture_output=True)
+        path.write_text(bridge.stdout, encoding="utf-8")
+        import_local_backup(window, path)
+        self.assertEqual(window.book.study.data, expected)
+        import_local_backup(window, path)
+        self.assertEqual(window.book.study.data, expected)
+
+    def test_sprint_checklist_countdown_and_readiness_use_local_study(self):
+        today = date(2028, 2, 29)
+        self.assertEqual([exam_countdown(value, today) for value in ("2028-03-01", "2028-02-29", "2028-02-28",
+                                                                   "2028-02-30", "")], [1, 0, -1, None, None])
+        stamp = datetime(2028, 2, 29, 15).timestamp()
+        waiting = {"words": 8, "goal": 20, "due": 4, "cards": 14, "questions": 2, "errors": 0, "practice": False}
+        self.assertEqual(daily_checklist(**waiting), (False, False, False))
+        self.assertEqual(daily_checklist(**dict(waiting, due=0, questions=0, practice=True)), (True, True, True))
+        self.assertEqual(daily_checklist(**dict(waiting, words=20, questions=0, errors=1)), (True, False, False))
+        self.assertFalse(completed_practice([{"chosen": "B", "submitted_at": stamp}], [],
+                                           [{"draft": "unfinished", "updated_at": stamp}], today))
+        self.assertTrue(completed_practice([{"chosen": "B", "submitted_at": stamp, "round_finished": True}], [], [], today))
+        self.assertTrue(completed_practice([], [{"submitted_at": "2028-02-29 15:00:00"}], [], today))
+        self.assertTrue(completed_practice([], [], [{"completed_at": stamp}], today))
+        self.assertEqual(readiness(cards=8, mastered=3, wrong=8, resolved=7, answers=8, correct=5, essays=4), (38, 88, 63, 4))
+        self.assertEqual(readiness(), (None, None, None, 0))
+        draft = {"uid": "w", "paper_key": "p", "type": "writing", "draft": "submitted", "rubric_checks": [],
+                 "ai_feedback": "", "updated_at": stamp, "completed_at": stamp}
+        newer = {key: value for key, value in draft.items() if key != "completed_at"}
+        newer.update(draft="edited later", updated_at=stamp + 1)
+        merged = merge_web_records({"compositions": [draft]}, {"compositions": [newer]})
+        self.assertEqual(merged["compositions"], [dict(newer, completed_at=stamp)])
+        self.assertEqual(merge_web_records(merged, {"compositions": [draft]}), merged)
+
+    def test_ambient_pcm_is_bounded_continuous_and_switches_safely(self):
+        import struct
+
+        tracks = set()
+        for preset in ("rain", "brown", "wind", "cafe"):
+            data = synthesize(preset, 8000)
+            tracks.add(data)
+            with wave.open(BytesIO(data), "rb") as wav:
+                self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getnframes()), (1, 2, 8000, 64000))
+                samples = struct.unpack("<64000h", wav.readframes(64000))
+            self.assertTrue(300 < max(map(abs, samples)) < 30_000)
+            self.assertLess(abs(samples[0] - samples[-1]), 5000)
+        self.assertEqual(len(tracks), 4)
+        silent = AmbientAudio(devices=lambda: [])
+        self.assertFalse(silent.play("rain", 35))
+        self.assertIsNone(silent.player)
+        self.assertEqual(silent.playing, "off")
+
+        class Output:
+            level = 0
+            def setVolume(self, level):
+                self.level = level
+            def volume(self):
+                return self.level
+
+        with patch("ambient_audio.QMediaPlayer"), patch("ambient_audio.QAudioOutput", return_value=Output()):
+            available = AmbientAudio(devices=lambda: [object()])
+            self.addCleanup(available.close)
+            self.assertIsNone(available.player)
+            self.assertTrue(available.play("rain", 200))
+            self.assertEqual((available.playing, available.volume), ("rain", 100))
+            for _ in range(20):
+                available._step()
+            self.assertAlmostEqual(available.output.volume(), 0.32)
+            available.play("wind", 40)
+            for _ in range(20):
+                available._step()
+            self.assertEqual(available.playing, "wind")
+            available.set_volume(-5)
+            for _ in range(15):
+                available._step()
+            self.assertEqual(available.output.volume(), 0)
+            available.stop()
+            available._step()
+            self.assertEqual(available.playing, "off")
+
+    def test_command_palette_searches_and_routes_pages_words_papers_and_actions(self):
+        from threading import Event
+
+        commands = [Command("echo chamber", "词条", lambda: None), Command("An echo", "词条", lambda: None),
+                    Command("echo", "词条", lambda: None), Command("备考准备度", "栏目", lambda: None),
+                    Command("切换主题", "动作", lambda: None, "theme dark")]
+        self.assertEqual([row.title for row in search_commands(commands, "Echo")], ["echo", "echo chamber", "An echo"])
+        self.assertEqual(search_commands(commands, "备准")[0].title, "备考准备度")
+        self.assertEqual(search_commands(commands, "dark")[0].title, "切换主题")
+        self.assertEqual(search_commands(commands, "unavailable"), [])
+        window = Window(self.profile)
+        self.addCleanup(window.close)
+        window.book.merge([{"term": "routefixture", "meaning": "命令定位"}])
+        path = self.profile / "target.json"
+        write_json(path, {"id": "palette", "title": "冲刺定位卷", "level": "cet6",
+                          "questions": [{"stem": "Q", "options": ["A", "B"], "answer": "A"}]})
+        window.api.import_esq(JsonPaperPackage.read(path), Event())
+        with patch.object(window, "open_command_paper") as paper, patch.object(window, "play_ambient") as play:
+            entries = window.command_entries()
+            search_commands(entries, "冲刺定位卷")[0].run()
+            self.assertEqual(paper.call_args.args[0]["paper_key"], "custom-palette")
+            search_commands(entries, "林间微风")[0].run()
+            play.assert_called_once_with("wind")
+        search_commands(entries, "routefixture")[0].run()
+        self.assertEqual(window.current, "words")
+        self.assertEqual(window.words.search.text(), "routefixture")
+        self.assertEqual(window.words.rows[window.words.list.currentRow()], "routefixture")
+        search_commands(entries, "今日日课")[0].run()
+        self.assertEqual(window.current, "today")
+        search_commands(entries, "切换主题")[0].run()
+        self.assertEqual(window.book.study.setting("theme_mode"), "light")
 
     def test_theme_goal_calendar_and_mastery_restore(self):
         progress = normalize_study({"settings": {"theme_mode": {"value": "dark", "at": 1}, "daily_goal": {"value": 5, "at": 1}},

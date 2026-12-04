@@ -3,6 +3,11 @@
   const STORAGE_KEY = "verba_folio_web_state_v1";
   const tools = window.VerbaStudyTools;
   const assistant = window.VerbaAssistant;
+  const skills = window.VerbaVocabStudy;
+  const ambient = new window.VerbaAmbientAudio.AmbientAudio();
+  const ambientPresets = window.VerbaAmbientAudio.PRESETS;
+  const collectorSpeech = new window.VerbaPronunciation((message) => showToast(message));
+  const study = () => state.snapshot.vocab_study ||= skills.normalize({});
   const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
   const themeNames = { system: "跟随系统", light: "浅色", dark: "墨砚暗色" };
 
@@ -160,6 +165,7 @@
     localStorage.setItem(STORAGE_KEY, serialized);
     lastSavedState = serialized;
     updateSyncBadge();
+    refreshAmbient();
   }
 
   function showToast(msg) {
@@ -304,7 +310,7 @@
 
   function navigate(page) {
     if (state.page === "vocab" && page !== "vocab") vocabularyPage.leave();
-    if (state.page === "workbench" && page !== "workbench") pauseMock();
+    if (state.page === "workbench" && page !== "workbench") { pauseMock(); collectorSpeech.stop(); }
     state.page = page;
     saveState();
     document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -372,6 +378,22 @@
     const today = new Date();
     const goal = scores.setting(study, "daily_goal");
     const words = scores.dailySummary(study, 1, today).words;
+    const target = scores.setting(study, "exam_target");
+    const examDate = scores.setting(study, "exam_date");
+    const day = scores.localDay(today);
+    const days = tools.countdown(examDate, day);
+    const countdown = days === null ? "设置日期后显示倒计时" : days > 0 ? `距考试还有 ${days} 天`
+      : days === 0 ? "今天考试" : `考试日期已过 ${-days} 天`;
+    const questions = currentMistakes({ pending: true, kind: "wrong", query: "", paper: "" }).length;
+    const errors = scores.errorWords(study, state.snapshot.vocabulary).filter((row) => !row.cleared).length;
+    const practice = tools.completedPractice(state.webRecords.attempts, state.snapshot.study?.sessions || [],
+      state.webRecords.compositions, allPapers(), day, scores.localDay);
+    const done = tools.checklist({ words, goal, due: s.due, cards: s.cards, questions, errors, practice });
+    const tasks = [
+      ["词汇温故", `${s.due} 张到期 · 今日已拼 ${words} / ${goal} 词`, "开始温故"],
+      ["错题与错词", `${questions} 道待攻克错题 · ${errors} 个待攻克错词`, questions ? "重练错题" : errors ? "打开错词本" : "查看错题"],
+      ["真题与写译", practice ? "今天已完成练习" : "完成一套真题或一篇写译", "进入案台"],
+    ];
     root.innerHTML = `
       <div class="page-header">
         <div>
@@ -384,6 +406,27 @@
         </div>
       </div>
 
+      <section class="card sprint-card">
+        <div><h2 class="card-title">考试倒计时</h2><p id="sprint-countdown" role="status">${countdown}</p></div>
+        <div class="row sprint-fields">
+          <label for="sprint-target">目标考试</label>
+          <select id="sprint-target" class="select-control">
+            ${Object.entries(tools.EXAMS).map(([id, title]) =>
+              `<option value="${id}" ${target === id ? "selected" : ""}>${title}</option>`).join("")}
+          </select>
+          <label for="sprint-date">考试日期</label>
+          <input id="sprint-date" class="input-control" type="date" min="0001-01-01" max="9999-12-31" value="${escapeHtml(examDate)}">
+        </div>
+      </section>
+      <section class="card sprint-card">
+        <h2 class="card-title">今日三步日课</h2>
+        <ul class="sprint-list">
+          ${tasks.map(([title, detail, action], i) => `<li class="row space-between" data-step="${i}" data-done="${done[i]}">
+            <div><span class="sprint-check" role="img" aria-label="${done[i] ? "已完成" : "待完成"}">${done[i] ? "✓" : "○"}</span>
+              <strong>${title}</strong><div class="muted">${detail}</div></div>
+            <button class="btn-secondary" data-sprint-action="${i}">${action}</button></li>`).join("")}
+        </ul>
+      </section>
       <div class="card daily-goal-card">
         <label for="daily-goal-progress">今日已拼 ${words} / ${goal} 词 · 连续 ${scores.studyStreak(study, today)} 天</label>
         <progress id="daily-goal-progress" max="${goal}" value="${Math.min(words, goal)}"></progress>
@@ -412,6 +455,37 @@
           .join("")}
       </div>
     `;
+    root.querySelector("#sprint-target").onchange = (event) => {
+      skills.setSetting(state.snapshot.vocab_study ||= scores.normalize({}), "exam_target", event.target.value);
+      saveState();
+    };
+    root.querySelector("#sprint-date").onchange = (event) => {
+      if (!event.target.validity.valid) return;
+      skills.setSetting(state.snapshot.vocab_study ||= scores.normalize({}), "exam_date", event.target.value);
+      saveState();
+      const left = tools.countdown(event.target.value, scores.localDay());
+      root.querySelector("#sprint-countdown").textContent = left === null ? "设置日期后显示倒计时" :
+        left > 0 ? `距考试还有 ${left} 天` : left === 0 ? "今天考试" : `考试日期已过 ${-left} 天`;
+    };
+    const actions = [() => {
+      vocabularyPage.library = false;
+      vocabularyPage.practicePaper = "";
+      skills.setSetting(state.snapshot.vocab_study ||= scores.normalize({}), "active_book", "");
+      navigate("vocab");
+      vocabularyPage.setMode("flash");
+    }, () => {
+      const rows = currentMistakes({ pending: true, kind: "wrong", query: "", paper: "" });
+      if (rows.some((row) => row.options?.length && row.answer)) startRedo(rows);
+      else if (questions) navigate("mistakes");
+      else if (errors) { navigate("vocab"); vocabularyPage.openErrorBook(); }
+      else navigate("mistakes");
+    }, () => {
+      const exam = scores.setting(state.snapshot.vocab_study || study, "exam_target");
+      const paper = allPapers().find((row) => row.exam === (exam.startsWith("kaoyan") ? "kaoyan" : exam));
+      if (paper) openPaperCommand(paper);
+      else navigate("workbench");
+    }];
+    root.querySelectorAll("[data-sprint-action]").forEach((button) => { button.onclick = actions[Number(button.dataset.sprintAction)]; });
     document.getElementById("go-sync-top").onclick = () => navigate("sync");
     document.getElementById("go-practice-top").onclick = () => navigate("workbench");
     root.querySelectorAll(".open-paper-btn").forEach((btn) => {
@@ -570,9 +644,10 @@
     state.webRecords.mastery = sync.mergeMastery(state.webRecords.mastery, [{ uid, resolved, updated_at }]);
   }
 
-  function recordAnswer(row, chosen) {
+  function recordAnswer(row, chosen, roundFinished = false) {
     state.webRecords.attempts.push({ uid: row.uid, paper_key: row.paper_key, q_no: row.q_no,
-      chosen, answer: row.answer, is_correct: Number(chosen === row.answer), submitted_at: Date.now() / 1000 });
+      chosen, answer: row.answer, is_correct: Number(chosen === row.answer), submitted_at: Date.now() / 1000,
+      ...(roundFinished && chosen ? { round_finished: true } : {}) });
     const explicit = state.webRecords.mastery.find((entry) => entry.uid === row.uid);
     const resolved = explicit?.resolved ?? state.snapshot.study?.wrong_book?.find((entry) => entry.uid === row.uid)?.resolved;
     if (chosen !== row.answer && resolved) {
@@ -603,7 +678,7 @@
     pauseMock();
     const rows = paper.questions.map((row) => ({ ...row, paper_key: paper.paper_key }));
     mock.report = tools.gradeRound(rows, mock.answers, Math.min(mock.elapsed, mock.limit));
-    for (const item of mock.report.details) recordAnswer(item.row, item.chosen);
+    for (const item of mock.report.details) recordAnswer(item.row, item.chosen, true);
     saveState();
     renderPage();
   }
@@ -692,8 +767,6 @@
       const width = panel.offsetWidth, height = panel.offsetHeight;
       panel.style.left = Math.max(8, Math.min(innerWidth - width - 8, box.left)) + "px";
       panel.style.top = (box.bottom + height + 8 <= innerHeight ? box.bottom + 6 : Math.max(8, box.top - height - 6)) + "px";
-      const key = window.VerbaVocabCore.wordKey(term);
-      const local = state.snapshot.vocabulary.find((row) => window.VerbaVocabCore.wordKey(row.term) === key);
       const fill = (entry) => {
         if (!entry || current !== card) return;
         card.usphone ||= entry.usphone;
@@ -702,10 +775,12 @@
         panel.querySelector("[data-phones]").textContent = [card.usphone && "美 /" + card.usphone + "/",
           card.ukphone && "英 /" + card.ukphone + "/"].filter(Boolean).join(" · ");
       };
-      fill(local);
-      if (!local?.meaning || (!local.usphone && !local.ukphone)) window.VerbaDicts.lookupCachedTerm(term).then(fill, () => {});
+      window.VerbaDicts.lookupLocalTerm(term, state.snapshot.vocabulary, fill).then(fill);
     };
     meaning.oninput = () => { if (current) current.edited = true; };
+    panel.querySelector("[data-preview-word]").onclick = () => {
+      if (current) collectorSpeech.speakOffline(current.term, skills.setting(study(), "accent"));
+    };
     panel.onsubmit = (event) => {
       event.preventDefault();
       if (!current) return;
@@ -785,6 +860,7 @@
       <form id="workbench-collector" class="selection-card" aria-label="收入生词本" hidden>
         <div class="row"><strong></strong><span data-phones></span></div>
         <div class="row"><input class="input-control" aria-label="中文释义" maxlength="3000" placeholder="中文释义（可选）">
+          <button class="btn-secondary" type="button" data-preview-word>朗读试听</button>
           <button class="btn-primary" type="submit">收入生词本</button></div>
       </form>
       <div id="workbench-listening" hidden></div>
@@ -948,7 +1024,11 @@
             option.classList.toggle("selected", option === btn));
           return;
         }
-        recordAnswer({ ...q, paper_key: paper.paper_key }, chosen);
+        const day = skills.localDay();
+        const answered = new Set(state.webRecords.attempts.filter((item) => item.paper_key === paper.paper_key &&
+          item.chosen && skills.localDay(new Date(item.submitted_at * 1000)) === day).map((item) => item.uid));
+        answered.add(uid);
+        recordAnswer({ ...q, paper_key: paper.paper_key }, chosen, paper.questions.every((item) => answered.has(item.uid)));
         saveState();
         renderPage();
       };
@@ -978,7 +1058,7 @@
     bindQuestionAI(root, paper.questions, paper);
   }
 
-  function currentMistakes() {
+  function currentMistakes(filters = mistakeFilters) {
     const native = state.snapshot.study?.wrong_book || [];
     const explicit = new Set(state.webRecords.mastery.map((row) => row.uid));
     const fromNative = native.filter((row) => !explicit.has(row.uid)).map((row) => ({
@@ -988,7 +1068,7 @@
       ...state.webRecords,
       mastery: window.VerbaSync.mergeMastery(state.webRecords.mastery, fromNative),
     };
-    return tools.mistakeRows(records, questionLookup(), { ...mistakeFilters, nativeWrong: native.map((row) => row.uid) });
+    return tools.mistakeRows(records, questionLookup(), { ...filters, nativeWrong: native.map((row) => row.uid) });
   }
 
   function startRedo(rows) {
@@ -1035,7 +1115,14 @@
         };
       });
       bindQuestionAI(root, [current], undefined, chosen);
-      const next = () => { redo.index += 1; renderPage(); };
+      const next = () => {
+        redo.index += 1;
+        if (redo.index === redo.rows.length) {
+          const attempt = state.webRecords.attempts.findLast((row) => row.uid === current.uid && row.chosen);
+          if (attempt) { attempt.round_finished = true; saveState(); }
+        }
+        renderPage();
+      };
       const mastered = root.querySelector("#redo-mastered");
       if (mastered) mastered.onclick = () => { setMastery(current.uid, true); saveState(); next(); };
       const nextButton = root.querySelector("#redo-next");
@@ -1115,6 +1202,22 @@
     const maxMissed = Math.max(0, ...Object.values(allMissed));
     const keyLevel = (count) => !count || !maxMissed ? 0 : count / maxMissed <= 0.34 ? 1 : count / maxMissed <= 0.67 ? 2 : 3;
     const qwertyRows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"];
+    const wrong = currentMistakes({ pending: false, kind: "wrong", query: "", paper: "" });
+    const after = new Date();
+    after.setHours(0, 0, 0, 0);
+    after.setDate(after.getDate() - 29);
+    const attempts = state.webRecords.attempts.filter((row) => row.submitted_at * 1000 >= +after);
+    const native = (state.snapshot.study?.sessions || []).filter((row) => tools.activityTime(row.submitted_at) >= +after).map((row) => {
+      try { return JSON.parse(row.result_json) || {}; } catch { return {}; }
+    });
+    const [mastered, resolved, accuracy, essays] = tools.readiness({
+      cards: s.cards, mastered: state.snapshot.vocabulary.filter((card) => card.stage >= 3).length,
+      wrong: wrong.length, resolved: wrong.filter((row) => row.resolved).length,
+      answers: attempts.length + native.reduce((n, row) => n + (row.correct || 0) + (row.wrong || 0) + (row.unanswered || 0), 0),
+      correct: attempts.filter((row) => Number(row.is_correct) === 1).length + native.reduce((n, row) => n + (row.correct || 0), 0),
+      essays: state.webRecords.compositions.filter((row) => row.draft.trim() || row.ai_feedback.trim()).length,
+    });
+    const rateLabel = (value) => value === null ? "—" : value + "%";
     const level = (keys) => keys === 0 ? 0 : keys < 20 ? 1 : keys < 60 ? 2 : 3;
     root.innerHTML = `
       <div class="page-header">
@@ -1129,6 +1232,14 @@
         <div class="metric-card"><div class="metric-value">${reviewedCards}</div><div class="metric-label">已温故词卡</div></div>
         <div class="metric-card"><div class="metric-value">${s.desktopSessions}</div><div class="metric-label">同步到的桌面练习</div></div>
       </div>
+      <section class="card" aria-labelledby="readiness-title">
+        <h2 class="card-title" id="readiness-title">备考准备度总览</h2>
+        <dl class="readiness-grid">
+          ${[[rateLabel(mastered), "词库掌握率"], [rateLabel(resolved), "错题清零率"],
+            [rateLabel(accuracy), "近 30 天正确率"], [essays, "写译沉淀篇数"]].map(([value, title]) =>
+              `<div><dt>${title}</dt><dd>${value}</dd></div>`).join("")}
+        </dl>
+      </section>
       <section class="card" aria-labelledby="goal-calendar-title">
         <div class="row space-between">
           <h2 class="card-title" id="goal-calendar-title">每日目标达成日历</h2>
@@ -1449,6 +1560,7 @@
             ${rubric.map((item, index) => `<label><input type="checkbox" value="${index}"${record.rubric_checks.includes(index) ? " checked" : ""}> ${escapeHtml(item)}</label>`).join("")}
           </fieldset>
           <div class="row">
+            <button id="workshop-complete" class="btn-secondary" type="button">完成练习</button>
             <button id="workshop-grade" class="btn-primary" type="button">提交 AI 精批</button>
             <button id="workshop-export" class="btn-secondary" type="button">导出 Markdown</button>
           </div>
@@ -1464,6 +1576,7 @@
     const count = find("workshop-count");
     const progress = find("workshop-progress");
     const grade = find("workshop-grade");
+    const complete = find("workshop-complete");
     const clock = find("workshop-clock");
     const label = find("workshop-countdown");
     const boxes = [...root.querySelectorAll(".workshop-rubric input")];
@@ -1478,7 +1591,7 @@
         progress.max = min || max;
         progress.value = Math.min(words, progress.max);
       }
-      grade.disabled = !draft.value.trim();
+      grade.disabled = complete.disabled = !draft.value.trim();
     }
     function showClock() {
       const remaining = timer.endsAt === null ? timer.remaining : Math.max(0, timer.endsAt - Date.now());
@@ -1504,11 +1617,15 @@
       }
       showClock();
     };
+    complete.onclick = () => {
+      updateWorkshop(paper, task, { completed_at: Date.now() / 1000 });
+      showToast("已完成本篇练习");
+    };
     grade.onclick = () => {
       const text = draft.value;
       openAssistant("composition", paper.paper_key, assistant.compositionPrompt(paper, task, text, rubric), {
         auto: true, backToWorkshop: true, feedback: (reply) => {
-          const saved = updateWorkshop(paper, task, { ai_feedback: reply }, text);
+          const saved = updateWorkshop(paper, task, { ai_feedback: reply, completed_at: Date.now() / 1000 }, text);
           const target = document.getElementById("workshop-feedback");
           if (saved && target?.dataset.uid === task.uid && state.activePaperKey === paper.paper_key) {
             target.innerHTML = assistant.renderMarkdown(saved.ai_feedback);
@@ -1740,12 +1857,7 @@
       }
     };
 
-    document.getElementById("export-json-btn").onclick = () => {
-      const payload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, "");
-      tools.download(JSON.stringify(payload, null, 2),
-        "verba-folio-backup-" + window.VerbaVocabStudy.localDay() + ".json", "application/json");
-      showToast("已导出本地学习档案");
-    };
+    document.getElementById("export-json-btn").onclick = exportBackup;
 
     document.getElementById("import-json-input").onchange = async (e) => {
       const file = e.target.files && e.target.files[0];
@@ -1870,17 +1982,209 @@
     };
   }
 
+  function exportBackup() {
+    const payload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, "");
+    tools.download(JSON.stringify(payload, null, 2),
+      "verba-folio-backup-" + skills.localDay() + ".json", "application/json");
+    showToast("已导出本地学习档案");
+  }
+
+  function cycleTheme() {
+    const modes = ["system", "light", "dark"];
+    setTheme(modes[(modes.indexOf(themeMode()) + 1) % modes.length]);
+    const select = document.getElementById("set-dark");
+    if (select) select.value = themeMode();
+  }
+
+  function openPaperCommand(paper) {
+    state.exam = paper.exam;
+    document.getElementById("exam-select").value = paper.exam;
+    workshopOpen = false;
+    state.activePaperKey = paper.paper_key;
+    navigate("workbench");
+  }
+
+  function ambientSettings() {
+    const data = state.snapshot.vocab_study || skills.normalize({});
+    return [skills.setting(data, "ambient_sound"), skills.setting(data, "ambient_volume")];
+  }
+
+  function refreshAmbient() {
+    const [sound, volume] = ambientSettings();
+    if (ambient.playing !== "off" && ambient.playing !== sound) ambient.stop();
+    if (ambient.volume !== volume) ambient.setVolume(volume);
+    for (const button of document.querySelectorAll("[data-ambient]")) {
+      button.classList.toggle("ambient-active", ambient.playing !== "off");
+      button.title = ambient.playing === "off" ? "专注白噪音" : ambientPresets[ambient.playing];
+    }
+    const dialog = document.getElementById("ambient-dialog");
+    dialog.querySelector("#ambient-preset").value = sound;
+    dialog.querySelector("#ambient-volume").value = volume;
+    dialog.querySelector("#ambient-level").textContent = volume + "%";
+    dialog.querySelector("#ambient-toggle").textContent = ambient.playing === "off" ? "开始播放" : "停止播放";
+  }
+
+  async function playAmbient(preset) {
+    skills.setSetting(study(), "ambient_sound", preset);
+    // Start the requested track directly in the activation handler.
+    saveState();
+    const played = await ambient.play(preset, ambientSettings()[1]);
+    const status = document.getElementById("ambient-status");
+    status.textContent = preset !== "off" && !played && ambient.playing === "off" ? "当前音频设备不可用。" : "";
+    if (status.textContent && !document.getElementById("ambient-dialog").open) showToast(status.textContent);
+    refreshAmbient();
+  }
+
+  function toggleAmbient() {
+    if (ambient.playing !== "off") { ambient.stop(); refreshAmbient(); return; }
+    const [sound] = ambientSettings();
+    return playAmbient(sound === "off" ? "rain" : sound);
+  }
+
+  function commandEntries() {
+    const redoPending = () => {
+      const rows = currentMistakes({ kind: "wrong", paper: "", query: "", pending: true });
+      if (!rows.some((row) => row.options?.length)) navigate("mistakes");
+      else startRedo(rows);
+    };
+    const columns = [...document.querySelectorAll(".nav-item")].map((item) => ({
+      title: item.textContent.trim(), tags: item.dataset.page + (item.dataset.page === "assistant" ? " AI 助教" : ""),
+      kind: "栏目", run: () => navigate(item.dataset.page),
+    }));
+    const action = (title, tags, run) => ({ title, tags, run, kind: "动作" });
+    return [
+      ...columns,
+      action("切换主题", "theme 暗色 浅色", cycleTheme),
+      action("开始错题重练", "redo", redoPending),
+      action("开关专注白噪音", "ambient white noise", toggleAmbient),
+      action("专注白噪音音量", "ambient volume 调节", () => document.getElementById("ambient-dialog").showModal()),
+      action("导出本地 JSON 备份", "backup export", exportBackup),
+      ...Object.entries(ambientPresets).map(([preset, label]) =>
+        action(preset === "off" ? "关闭专注白噪音" : label, "白噪音 " + preset, () => playAmbient(preset))),
+      ...allPapers().map((paper) => ({
+        title: paper.title, tags: paper.paper_key + " " + paper.exam + " 试卷", kind: "试卷", run: () => openPaperCommand(paper),
+      })),
+      ...state.snapshot.vocabulary.map((card) => ({
+        title: card.term, tags: card.meaning + " 生词", kind: "词条", run: () => {
+          vocabularyPage.library = true;
+          vocabularyPage.libraryQuery = card.term;
+          vocabularyPage.libraryPage = 0;
+          vocabularyPage.libraryPaper = "";
+          navigate("vocab");
+          document.querySelector("#vocab-library-search")?.focus({ preventScroll: true });
+        },
+      })),
+    ];
+  }
+
+  function bindGlobalControls() {
+    const dialog = document.getElementById("commands");
+    const search = document.getElementById("command-query");
+    const list = document.getElementById("command-results");
+    const empty = document.getElementById("command-empty");
+    let entries = [], results = [], selected = 0, previousFocus = null, restore = false;
+    const select = (index) => {
+      if (!results.length) return;
+      selected = (index + results.length) % results.length;
+      for (const [i, row] of [...list.children].entries()) row.setAttribute("aria-selected", i === selected);
+      const row = list.children[selected];
+      search.setAttribute("aria-activedescendant", row.id);
+      row.scrollIntoView({ block: "nearest" });
+    };
+    const render = () => {
+      results = tools.searchCommands(entries, search.value);
+      list.innerHTML = results.map((row, index) => `<li role="option" id="command-result-${index}" data-command="${index}">
+        <span>${escapeHtml(row.title)}</span><small>${row.kind}</small></li>`).join("");
+      empty.hidden = results.length > 0;
+      search.removeAttribute("aria-activedescendant");
+      select(0);
+    };
+    const run = (index) => {
+      if (!results[index]) return;
+      restore = false;
+      dialog.close();
+      results[index].run();
+    };
+    const open = (from = document.activeElement) => {
+      if (document.querySelector("dialog[open]")) return;
+      previousFocus = from;
+      restore = true;
+      entries = commandEntries();
+      search.value = "";
+      dialog.showModal();
+      search.focus();
+      render();
+    };
+    for (const button of document.querySelectorAll("[data-commands]")) button.onclick = () => open(button);
+    document.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k" && !event.isComposing) {
+        event.preventDefault();
+        if (!event.repeat) open();
+      }
+    });
+    document.getElementById("command-close").onclick = () => dialog.close();
+    dialog.addEventListener("close", () => {
+      if (dialog.open) return;
+      if (restore && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+      entries = results = [];
+    });
+    search.oninput = render;
+    search.onkeydown = (event) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dialog.close();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        select(selected + (event.key === "ArrowDown" ? 1 : -1));
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        run(selected);
+      }
+    };
+    list.onclick = (event) => {
+      const row = event.target.closest("[data-command]");
+      if (row) run(Number(row.dataset.command));
+    };
+
+    const ambientDialog = document.getElementById("ambient-dialog");
+    const preset = document.getElementById("ambient-preset");
+    preset.innerHTML = Object.entries(ambientPresets).map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
+    for (const button of document.querySelectorAll("[data-ambient]")) button.onclick = () => {
+      document.getElementById("ambient-status").textContent = "";
+      ambientDialog.showModal();
+    };
+    preset.onchange = () => playAmbient(preset.value);
+    document.getElementById("ambient-toggle").onclick = toggleAmbient;
+    document.getElementById("ambient-volume").oninput = (event) => {
+      const volume = event.target.valueAsNumber;
+      skills.setSetting(study(), "ambient_volume", volume);
+      ambient.setVolume(volume);
+      saveState();
+    };
+    refreshAmbient();
+  }
+
   function init() {
     applyAppearance();
-    themeQuery.addEventListener("change", applyAppearance);
-    document.querySelectorAll("[data-theme-toggle]").forEach((button) => {
-      button.onclick = () => {
-        const modes = ["system", "light", "dark"];
-        setTheme(modes[(modes.indexOf(themeMode()) + 1) % modes.length]);
-        const select = document.getElementById("set-dark");
-        if (select) select.value = themeMode();
-      };
+    bindGlobalControls();
+    let currentDay = skills.localDay();
+    const refreshDay = () => {
+      const day = skills.localDay();
+      if (day === currentDay) return;
+      currentDay = day;
+      if (state.page === "today") renderPage();
+    };
+    setInterval(refreshDay, 60_000);
+    document.addEventListener("visibilitychange", refreshDay);
+    window.addEventListener("storage", (event) => {
+      if (event.key === STORAGE_KEY && state.page === "today") {
+        mergeSavedProgress();
+        renderPage();
+      }
     });
+    themeQuery.addEventListener("change", applyAppearance);
+    document.querySelectorAll("[data-theme-toggle]").forEach((button) => { button.onclick = cycleTheme; });
     document.addEventListener("selectionchange", () => document.getElementById("page-root").scanSelection?.());
     document.addEventListener("pointerdown", (event) => {
       const collector = document.getElementById("workbench-collector");

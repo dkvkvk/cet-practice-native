@@ -50,6 +50,10 @@
       </nav>
 
       <div class="sidebar-footer">
+        <div class="row sidebar-tools">
+          <button class="btn-quiet" data-commands type="button" aria-haspopup="dialog">命令面板</button>
+          <button class="btn-quiet" data-ambient type="button" aria-haspopup="dialog">专注音</button>
+        </div>
         <button class="btn-quiet" data-theme-toggle type="button">跟随系统</button>
         <div id="sync-badge" class="sync-badge">本地学习 · 未登录云端</div>
         <div class="sidebar-links">
@@ -70,6 +74,8 @@
         <button id="menu-toggle" class="btn-quiet" type="button">☰ 栏目</button>
         <span class="mobile-brand">素笺研习 · Verba Folio</span>
         <button id="quick-sync-btn" class="btn-quiet" type="button">云端互通</button>
+        <button class="btn-quiet mobile-tool" data-commands type="button" aria-label="打开命令面板" aria-haspopup="dialog">⌕</button>
+        <button class="btn-quiet mobile-tool" data-ambient type="button" aria-label="专注白噪音" aria-haspopup="dialog">♫</button>
         <button class="btn-quiet" data-theme-toggle type="button">跟随系统</button>
       </header>
       <main id="page-root" class="page-root"></main>
@@ -84,6 +90,7 @@
         <button class="btn-quiet" type="submit" autofocus>关闭</button>
       </div>
       <dl>
+        <div><dt><kbd>Ctrl / ⌘ + K</kbd></dt><dd>打开命令面板</dd></div>
         <div><dt><kbd>Ctrl+J</kbd></dt><dd>朗读</dd></div>
         <div><dt><kbd>Ctrl+V</kbd></dt><dd>切换默写</dd></div>
         <div><dt><kbd>Tab</kbd></dt><dd>按住偷看</dd></div>
@@ -93,6 +100,25 @@
     </form>
   </dialog>
 
+  <dialog id="commands" class="quick-dialog" aria-labelledby="command-title">
+    <div class="row space-between"><h2 class="card-title" id="command-title">命令面板</h2>
+      <button id="command-close" class="btn-quiet" type="button">关闭</button></div>
+    <input id="command-query" class="input-control" type="search" role="combobox" aria-label="搜索命令"
+      aria-controls="command-results" aria-expanded="true" aria-autocomplete="list" placeholder="栏目、试卷、词条或动作" autofocus>
+    <ul id="command-results" role="listbox" aria-label="命令结果"></ul>
+    <p id="command-empty" role="status" hidden>没有匹配结果</p>
+  </dialog>
+  <dialog id="ambient-dialog" class="quick-dialog" aria-labelledby="ambient-title">
+    <div class="row space-between"><h2 class="card-title" id="ambient-title">专注白噪音</h2>
+      <form method="dialog"><button class="btn-quiet">关闭</button></form></div>
+    <label for="ambient-preset">预设</label>
+    <select id="ambient-preset" class="select-control"></select>
+    <label for="ambient-volume">音量 <output id="ambient-level"></output></label>
+    <input id="ambient-volume" type="range" min="0" max="100">
+    <div class="row"><button id="ambient-toggle" class="btn-primary" type="button">开始播放</button>
+      <span id="ambient-status" role="status"></span></div>
+  </dialog>
+
   <script src="./sample-papers.js"></script>
   <script src="./vocab-core.js"></script>
   <script src="./study-tools.js"></script>
@@ -100,6 +126,7 @@
   <script src="./vocab-study.js"></script>
   <script src="./dicts-store.js"></script>
   <script src="./vocab-audio.js"></script>
+  <script src="./ambient-audio.js"></script>
   <script src="./sync.js"></script>
   <script src="./vocab-page.js"></script>
   <script src="./guide.js"></script>

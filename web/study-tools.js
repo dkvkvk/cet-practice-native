@@ -184,5 +184,55 @@
       questions, ...(tasks.length ? { tasks } : {}), audio_url: audioUrl, transcript, custom: true };
   }
 
-  root.VerbaStudyTools = { wordExport, mistakeExport, download, mistakeRows, gradeRound, selectionSentence, normalizePaper, taskTitle, taskRubric, wordCounts, compositionExport };
+  const EXAMS = { cet4: "大学英语四级", cet6: "大学英语六级", kaoyan1: "考研英语一", kaoyan2: "考研英语二" };
+
+  function countdown(examDate, today) {
+    if (!root.VerbaVocabStudy.validExamDate(examDate)) return null;
+    const utcDay = (value) => Date.parse(value + "T00:00:00Z");
+    return (utcDay(examDate) - utcDay(today)) / 86400000;
+  }
+
+  function checklist({ words, goal, due, cards, questions, errors, practice }) {
+    return [words >= goal || (cards > 0 && due === 0), questions + errors === 0, Boolean(practice)];
+  }
+
+  function readiness({ cards = 0, mastered = 0, wrong = 0, resolved = 0, answers = 0, correct = 0, essays = 0 }) {
+    const rate = (n, d) => d ? Math.round(100 * n / d) : null;
+    return [rate(mastered, cards), rate(resolved, wrong), rate(correct, answers), essays];
+  }
+
+  function activityTime(stamp) {
+    return typeof stamp === "number" ? stamp * 1000 : typeof stamp === "string" ? Date.parse(stamp.replace(" ", "T")) : NaN;
+  }
+
+  function completedPractice(attempts, sessions, compositions, papers, today, localDay) {
+    const day = (stamp) => stamp && localDay(new Date(activityTime(stamp))) === today;
+    if (sessions.some((session) => day(session.submitted_at)) || compositions.some((row) => day(row.completed_at))) return true;
+    const todayAttempts = attempts.filter((row) => row.chosen && day(row.submitted_at));
+    if (todayAttempts.some((row) => row.round_finished)) return true;
+    const answered = new Set(todayAttempts.map((row) => row.uid));
+    return papers.some((paper) => paper.questions.length && paper.questions.every((row) => answered.has(row.uid)));
+  }
+
+  function searchCommands(commands, query, limit = 12) {
+    const tokens = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return commands.slice(0, limit);
+    function score(value, token) {
+      if (value === token) return 0;
+      if (value.startsWith(token)) return 1;
+      if (value.includes(token)) return 2;
+      let index = 0;
+      for (const char of value) if (char === token[index]) index += 1;
+      return index === token.length ? 3 : Infinity;
+    }
+    return commands.flatMap((row, index) => {
+      const title = row.title.toLowerCase();
+      const aliases = [title, row.tags?.toLowerCase() || ""];
+      const rank = tokens.reduce((total, token) => total + Math.min(score(aliases[0], token), 2 + score(aliases[1], token)), 0);
+      return Number.isFinite(rank) ? [{ rank, index, row }] : [];
+    }).sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, limit).map(({ row }) => row);
+  }
+
+  root.VerbaStudyTools = { wordExport, mistakeExport, download, mistakeRows, gradeRound, selectionSentence, normalizePaper, taskTitle, taskRubric, wordCounts, compositionExport,
+    EXAMS, countdown, checklist, readiness, activityTime, completedPractice, searchCommands };
 })(typeof window === "undefined" ? globalThis : window);

@@ -107,7 +107,13 @@
       }
     }
 
-    synthesize(word, accent, repeat, generation) {
+    speakOffline(term, accent = "us") {
+      this.stop();
+      const word = core.speechTerm(term);
+      if (word) this.synthesize(word, accent, false, this.generation, true);
+    }
+
+    synthesize(word, accent, repeat, generation, localOnly = false) {
       if (this.generation !== generation) return;
       const engine = this.platform.speechSynthesis;
       if (!engine || !this.platform.SpeechSynthesisUtterance) {
@@ -116,7 +122,11 @@
       }
       const voice = new this.platform.SpeechSynthesisUtterance(word);
       voice.lang = accent === "uk" ? "en-GB" : "en-US";
-      const english = engine.getVoices().filter((item) => /^en\b/i.test(item.lang));
+      const english = engine.getVoices().filter((item) => /^en\b/i.test(item.lang) && (!localOnly || item.localService));
+      if (localOnly && !english.length) {
+        this.report("当前设备没有可用的离线英文语音。");
+        return;
+      }
       const matching = english.filter((item) => item.lang.replace("_", "-").toLowerCase() === voice.lang.toLowerCase());
       const candidates = matching.length ? matching : english;
       if (candidates.length) voice.voice = candidates.find((item) => item.localService) || candidates[0];

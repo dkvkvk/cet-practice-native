@@ -7,10 +7,10 @@ import os
 import sys
 import threading
 
-from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon, QRawFont
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QScrollArea,
+from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl, Slot
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence, QRawFont, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSlider, QTextEdit,
     QSizePolicy, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from practice import Audio, Practice, QuestionDetail
@@ -18,6 +18,8 @@ from esq import ESQPackage, JsonPaperPackage
 from cloud_sync import export_local_backup, import_local_backup, loaded_web_records, review_mastery, set_review_mastery
 from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
 from sync_help import SyncHelp, WEB_SYNC_URL
+from ambient_audio import AmbientAudio, PRESETS as AMBIENT_PRESETS
+from command_palette import Command, CommandPalette
 from assistant import AssistantMiniPopup, AssistantPanel, ChatStore
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
@@ -1003,6 +1005,12 @@ class Window(QMainWindow):
                 sidebar_body.addWidget(nav)
             sidebar_body.addSpacing(7)
         sidebar_body.addStretch(1)
+        side_tools = toolbar(button("命令面板", self.open_commands, "Quiet"), button("快捷键", self.show_shortcuts, "Quiet"))
+        sidebar_body.addLayout(side_tools)
+        self.ambient = AmbientAudio(self)
+        self.ambient.changed.connect(self.refresh_ambient)
+        self.ambient_button = button("专注白噪音", self.open_ambient, "Quiet")
+        sidebar_body.addWidget(self.ambient_button)
         sidebar_body.addWidget(divider())
         sidebar_body.addSpacing(5)
         self.status = label("词卡可离线使用", "Muted")
@@ -1024,6 +1032,14 @@ class Window(QMainWindow):
             self.stack.addWidget(page)
         shell.addWidget(self.stack, 1)
         self.setCentralWidget(main)
+        for sequence, action in (("Ctrl+K", self.open_commands), ("?", self.show_shortcuts)):
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(action)
+            if sequence == "?":
+                self.shortcut_help = shortcut
+        QApplication.instance().focusChanged.connect(self.update_shortcut_focus)
         if self.prefs.get("dark") and "theme_mode" not in self.book.study.data["settings"]:
             self.book.study.set_setting("theme_mode", "dark")
         QApplication.instance().styleHints().colorSchemeChanged.connect(self.refresh_synced_theme)
@@ -1221,10 +1237,194 @@ class Window(QMainWindow):
         return mode == "dark" or (mode == "system" and QApplication.instance().styleHints().colorScheme() == Qt.ColorScheme.Dark)
 
     def refresh_synced_theme(self, *_):
+        self.refresh_ambient()
+        if self.current == "today":
+            self.study_action(self.today.refresh)
         if self.current == "settings":
             choice = self.preferences.theme_choice
             choice.setCurrentIndex(choice.findData(self.book.study.setting("theme_mode")))
         self.apply_appearance(save=False)
+
+    def cycle_theme(self):
+        modes = ("system", "light", "dark")
+        current = self.book.study.setting("theme_mode")
+        self.book.study.set_setting("theme_mode", modes[(modes.index(current) + 1) % len(modes)])
+        self.refresh_synced_theme()
+
+    def refresh_ambient(self):
+        sound = self.book.study.setting("ambient_sound")
+        if self.ambient.requested != "off" and self.ambient.requested != sound:
+            self.ambient.stop()
+        self.ambient.set_volume(self.book.study.setting("ambient_volume"))
+        self.ambient_button.setText(AMBIENT_PRESETS[self.ambient.playing] if self.ambient.playing != "off" else "专注白噪音")
+
+    def play_ambient(self, sound):
+        self.book.study.set_setting("ambient_sound", sound)
+        played = self.ambient.play(sound, self.book.study.setting("ambient_volume"))
+        self.refresh_ambient()
+        if sound != "off" and not played:
+            self.status.setText("当前音频设备不可用。")
+        return played
+
+    def toggle_ambient(self):
+        if self.ambient.requested != "off":
+            self.ambient.stop()
+        else:
+            sound = self.book.study.setting("ambient_sound")
+            self.play_ambient("rain" if sound == "off" else sound)
+
+    def open_ambient(self):
+        dialog = QDialog(QApplication.activeWindow() or self)
+        dialog.setWindowTitle("专注白噪音")
+        dialog.setMinimumWidth(360)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.addWidget(label("专注白噪音", "Heading"))
+        preset = ChoiceBox()
+        preset.setAccessibleName("环境音预设")
+        for name, title in AMBIENT_PRESETS.items():
+            preset.addItem(title, name)
+        preset.setCurrentIndex(preset.findData(self.book.study.setting("ambient_sound")))
+        layout.addLayout(toolbar(label("预设"), preset))
+        volume = QSlider(Qt.Orientation.Horizontal)
+        volume.setAccessibleName("环境音音量")
+        volume.setRange(0, 100)
+        volume.setValue(self.book.study.setting("ambient_volume"))
+        level = label(f"{volume.value()}%")
+        layout.addLayout(toolbar(label("音量"), volume, level))
+        status = label("", "Muted")
+        toggle = button("", style="Primary")
+        layout.addLayout(toolbar(toggle, status, None, button("关闭", dialog.accept, "Quiet")))
+
+        def refresh():
+            toggle.setText("停止播放" if self.ambient.requested != "off" else "开始播放")
+
+        def apply(sound):
+            available = self.play_ambient(sound)
+            status.setText("当前音频设备不可用。" if sound != "off" and not available else "")
+            refresh()
+
+        def switch():
+            if self.ambient.requested != "off":
+                self.ambient.stop()
+                refresh()
+            elif preset.currentData() == "off":
+                preset.setCurrentIndex(preset.findData("rain"))
+            else:
+                apply(preset.currentData())
+
+        def change_volume(value):
+            level.setText(f"{value}%")
+            self.book.study.set_setting("ambient_volume", value)
+            self.ambient.set_volume(value)
+
+        preset.currentIndexChanged.connect(lambda _: apply(preset.currentData()))
+        volume.valueChanged.connect(change_volume)
+        toggle.clicked.connect(switch)
+        self.ambient.changed.connect(refresh)
+        refresh()
+        try:
+            dialog.exec()
+        finally:
+            self.ambient.changed.disconnect(refresh)
+            dialog.deleteLater()
+
+    def open_target_exam(self, target):
+        exam = "kaoyan" if target.startswith("kaoyan") else target
+        self.selector.blockSignals(True)
+        self.selector.setCurrentIndex(self.selector.findData(exam))
+        self.selector.blockSignals(False)
+        self.exam = exam
+        self.prefs["exam"] = exam
+        self.save_prefs()
+        self.go("papers")
+        if exam == "kaoyan":
+            variant = target[-1] if target in ("kaoyan1", "kaoyan2") else ""
+            self.papers.variant.setCurrentIndex(self.papers.variant.findData(variant))
+
+    def open_command_paper(self, paper, exam):
+        self.open_target_exam(exam)
+        self.papers.open_selected(False, paper)
+
+    def open_command_word(self, key):
+        self.go("words")
+        self.words.tabs.setCurrentIndex(1)
+        self.words.library_paper.setCurrentIndex(0)
+        self.words.search.setText(self.book.items[key]["term"])
+        self.words.refresh()
+        index = self.words.rows.index(key)
+        self.words.list.setCurrentCell(index, 0)
+        self.words.load_for_edit(index, 0)
+        self.words.search.setFocus()
+
+    def redo_command(self):
+        self.today.refresh()
+        self.today.start_errors()
+
+    def command_entries(self):
+        pages = [Command(nav.text(), "栏目", lambda name=key: self.go(name),
+                         f"{key} {'研习案台' if key == 'papers' else ''}")
+                 for key, nav in self.navigation.items()]
+        pages.append(Command("云端互通", "栏目", self.show_cloud_sync, "sync"))
+        actions = [
+            Command("切换主题", "动作", self.cycle_theme, "theme 暗色 浅色"),
+            Command("开始错题重练", "动作", self.redo_command, "redo"),
+            Command("开关专注白噪音", "动作", self.toggle_ambient, "ambient white noise"),
+            Command("专注白噪音音量", "动作", self.open_ambient, "ambient volume 调节"),
+            Command("导出本地 JSON 备份", "动作", self.preferences.export_backup, "backup export"),
+        ]
+        actions.extend(Command("关闭专注白噪音" if sound == "off" else title, "动作",
+                               lambda name=sound: self.play_ambient(name), f"白噪音 {sound}")
+                       for sound, title in AMBIENT_PRESETS.items())
+        papers = []
+        if self.api.client:
+            for exam, title in EXAMS.items():
+                if exam != "esq" and not self.api.public_ready:
+                    continue
+                for row in self.api.request("papers", params={"exam": exam})["papers"]:
+                    papers.append(Command(paper_title(row), "试卷", lambda paper=row, group=exam: self.open_command_paper(paper, group),
+                                          f"{row['paper_key']} {title} 试卷"))
+        words = [Command(row["term"], "词条", lambda term=key: self.open_command_word(term),
+                         f"{row['meaning']} 生词") for key, row in self.book.items.items()]
+        return pages + actions + papers + words
+
+    @safe
+    def open_commands(self):
+        parent = QApplication.activeWindow() or self
+        if isinstance(parent, CommandPalette):
+            return
+        focus = QApplication.focusWidget()
+        dialog = CommandPalette(parent, self.command_entries())
+        try:
+            chosen = dialog.chosen if dialog.exec() else None
+        finally:
+            dialog.deleteLater()
+        if chosen:
+            if isinstance(parent, Practice) and chosen.kind != "动作" and not parent.close():
+                return
+            chosen.run()
+        elif focus:
+            parent.activateWindow()
+            QApplication.setActiveWindow(parent)
+            focus.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    @Slot(QWidget, QWidget)
+    def update_shortcut_focus(self, _, current):
+        self.shortcut_help.setEnabled(not isinstance(current, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox)))
+
+    def show_shortcuts(self):
+        parent = QApplication.activeWindow() or self
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("快捷键")
+        body = QVBoxLayout(dialog)
+        body.setContentsMargins(18, 16, 18, 16)
+        body.addWidget(label("快捷键", "Heading"))
+        for key, name in (("Ctrl / ⌘ + K", "打开命令面板"), ("Ctrl+J", "朗读"), ("Ctrl+V", "切换默写"),
+                          ("Tab", "按住偷看"), ("Esc", "关闭面板"), ("?", "打开快捷键速查")):
+            body.addWidget(label(f"{key}  ·  {name}"))
+        body.addLayout(toolbar(None, button("关闭", dialog.accept)))
+        dialog.exec()
+        dialog.deleteLater()
 
     def change_exam(self, _):
         self.exam = self.selector.currentData()
@@ -1389,6 +1589,7 @@ class Window(QMainWindow):
         self.go(self.current)
 
     def closeEvent(self, event):
+        self.ambient.close()
         if self.job:
             self.job.stop.set()
         if self.esq_job:

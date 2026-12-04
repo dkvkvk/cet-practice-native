@@ -22,6 +22,7 @@
     dictation_show_phonetics: false, loop_times: 1,
     key_sound_style: "mechanical", key_sound_volume: 70,
     dictation_cloze: true, daily_goal: 20, theme_mode: "system",
+    exam_target: "cet6", exam_date: "", ambient_sound: "off", ambient_volume: 35,
   };
   const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
   const lookup = (map, key, fallback) => own(map, key) ? map[key] : fallback;
@@ -55,10 +56,14 @@
       !/[\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(key);
   }
 
-  function validDay(key) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || key < "1970-01-01") return false;
+  function validExamDate(key) {
+    if (typeof key !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(key) || key < "0001-01-01") return false;
     const day = new Date(key + "T00:00:00Z");
     return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === key;
+  }
+
+  function validDay(key) {
+    return key >= "1970-01-01" && validExamDate(key);
   }
 
   function validSetting(key, value) {
@@ -69,6 +74,10 @@
     if (key === "key_sound_style") return value === "soft" || value === "mechanical";
     if (key === "key_sound_volume") return Number.isInteger(value) && value >= 0 && value <= 100;
     if (key === "daily_goal") return Number.isInteger(value) && value >= 5 && value <= 200;
+    if (key === "exam_target") return ["cet4", "cet6", "kaoyan1", "kaoyan2"].includes(value);
+    if (key === "exam_date") return value === "" || validExamDate(value);
+    if (key === "ambient_sound") return ["off", "rain", "brown", "wind", "cafe"].includes(value);
+    if (key === "ambient_volume") return Number.isInteger(value) && value >= 0 && value <= 100;
     if (key === "theme_mode") return ["system", "light", "dark"].includes(value);
     return typeof value === "boolean";
   }
@@ -588,6 +597,6 @@
   root.VerbaVocabStudy = {
     PERSONAL_BOOK, normalize, merge, checkSyncStudy, cardMistakes, mergeCardMistakes, projectWord,
     book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, spellingDays,
-    allMissedLetters, topMissedLetters, errorWords, setCleared, studyStreak, goalCalendar, localDay,
+    allMissedLetters, topMissedLetters, errorWords, setCleared, studyStreak, goalCalendar, localDay, validExamDate,
   };
 })(typeof window !== "undefined" ? window : globalThis);

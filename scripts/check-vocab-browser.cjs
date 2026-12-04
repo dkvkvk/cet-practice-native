@@ -901,6 +901,172 @@ async function checkVersion30Part1(browser, base, viewport, useMobile) {
   }
 }
 
+async function checkVersion30Sprint(browser, base, viewport, useMobile) {
+  const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(9000);
+    const failures = [];
+    page.on("pageerror", (error) => failures.push(error.message));
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    await page.addInitScript(stubSpeech);
+    await page.addInitScript(() => {
+      const key = "verba_folio_web_state_v1";
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+        onboardingVersion: 999, starterVocabLoaded: true, starterPhonesVersion: 1,
+        snapshot: {
+          vocabulary: [{ term: "echo", meaning: "个人释义", stage: 3, due: Date.now() / 1000 + 86400 }],
+          vocab_study: { settings: { theme_mode: { value: "light", at: 10 }, ambient_sound: { value: "rain", at: 10 } } },
+        },
+      }));
+      window.ambientStarts = 0;
+      window.ambientStopped = 0;
+      class Context {
+        state = "running";
+        currentTime = 1;
+        destination = {};
+        createBuffer(_channels, frames) { const data = new Float32Array(frames); return { getChannelData: () => data }; }
+        createBiquadFilter() { return { frequency: { value: 0 }, Q: { value: 0 }, connect() {}, disconnect() {} }; }
+        createGain() {
+          return { gain: { cancelAndHoldAtTime() {}, linearRampToValueAtTime() {}, setValueAtTime() {} }, connect() {}, disconnect() {} };
+        }
+        createBufferSource() { return { start() { if (this.loop) window.ambientStarts++; },
+          stop() { if (this.loop) window.ambientStopped++; }, connect() {}, disconnect() {} }; }
+      }
+      window.AudioContext = Context;
+    });
+    const select = (id) => page.locator(id);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const nav = (name) => navigate(page, name, useMobile);
+    const input = select("#command-query");
+    const open = async (query, key = "Control+k") => {
+      await page.keyboard.press(key);
+      await select("#commands").waitFor();
+      await input.fill(query);
+    };
+    const run = async (query) => { await open(query); await input.press("Enter"); await select("#commands").waitFor({ state: "hidden" }); };
+    const step = (i) => select('[data-step="' + i + '"]');
+    await page.goto(base + "?page=today");
+    assert.equal(await page.evaluate(() => ambientStarts), 0);
+    const exam = await page.evaluate(() => {
+      const day = new Date();
+      day.setDate(day.getDate() + 5);
+      return VerbaVocabStudy.localDay(day);
+    });
+    await select("#sprint-target").selectOption("kaoyan2");
+    await select("#sprint-date").fill(exam);
+    await select("#sprint-date").press("Tab");
+    assert.match(await select("#sprint-countdown").textContent(), /还有 5 天/);
+    await page.reload();
+    assert.equal(await select("#sprint-target").inputValue(), "kaoyan2");
+    assert.equal(await select("#sprint-date").inputValue(), exam);
+    assert.match(await select("#sprint-countdown").textContent(), /还有 5 天/);
+    assert.equal(await step(0).getAttribute("data-done"), "true");
+    assert.equal(await step(1).getAttribute("data-done"), "true");
+    assert.equal(await step(2).getAttribute("data-done"), "false");
+
+    await select("#sprint-target").focus();
+    await open("页面不存在", "Meta+k");
+    assert.ok(await select("#command-empty").isVisible());
+    await input.press("Escape");
+    await select("#commands").waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement.id === "sprint-target");
+
+    await run("切换主题");
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    await open("白噪音");
+    await input.press("ArrowDown");
+    await input.press("ArrowUp");
+    await checkLayout(page, ["#commands", "#command-query", "#command-results"]);
+    await input.press("Escape");
+    await select("#commands").waitFor({ state: "hidden" });
+    await run("林间微风");
+    await page.waitForFunction(() => ambientStarts === 1);
+    const ambientButton = select(useMobile ? ".mobile-bar [data-ambient]" : ".sidebar [data-ambient]");
+    await ambientButton.click();
+    assert.equal(await select("#ambient-preset").inputValue(), "wind");
+    await select("#ambient-volume").evaluate((node) => {
+      node.value = "64";
+      node.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    assert.equal(await select("#ambient-level").textContent(), "64%");
+    await checkLayout(page, ["#ambient-dialog", "#ambient-preset", "#ambient-volume"]);
+    await select("#ambient-dialog").getByRole("button", { name: "关闭" }).click();
+    await page.reload();
+    assert.equal(await page.evaluate(() => ambientStarts), 0);
+    await ambientButton.click();
+    assert.equal(await select("#ambient-preset").inputValue(), "wind");
+    assert.equal(await select("#ambient-volume").inputValue(), "64");
+    assert.equal(await select("#ambient-toggle").textContent(), "开始播放");
+    await select("#ambient-toggle").click();
+    await page.waitForFunction(() => ambientStarts === 1);
+    await select("#ambient-toggle").click();
+    assert.equal(await page.evaluate(() => ambientStopped), 1);
+    await select("#ambient-dialog").getByRole("button", { name: "关闭" }).click();
+
+    await run("六级精读样卷");
+    assert.equal(await select("#paper-picker").inputValue(), "cet6-2025-12-sample");
+    await select("#workshop-toggle").click();
+    await select("#workshop-draft").fill("Libraries offer readers a welcoming place to learn.");
+    await button("完成练习").click();
+    await nav("今日日课");
+    assert.equal(await step(2).getAttribute("data-done"), "true");
+    await run("echo");
+    assert.equal(await select("#vocab-library-search").inputValue(), "echo");
+    await run("研习案台");
+    const custom = { id: "offline-sprint", level: "cet6", title: "冲刺离线词卷",
+      passage: "An echo filled the quiet room.", questions: [
+        { q_no: 1, stem: "What was heard?", options: ["An echo", "A bell"], answer: "A" },
+      ] };
+    await select("#import-paper-input").setInputFiles({ name: "sprint.json", mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(custom)) });
+    await page.waitForFunction(() => document.getElementById("paper-picker").value === "custom-offline-sprint");
+    await select("#paper-picker").selectOption("cet6-2025-12-sample");
+    await run("offline-sprint");
+    assert.equal(await select("#paper-picker").inputValue(), "custom-offline-sprint");
+    await select(".option-btn[data-letter='B']").click();
+    await nav("今日日课");
+    assert.equal(await step(1).getAttribute("data-done"), "false");
+    await run("冲刺离线词卷");
+
+    const cached = await page.evaluate(async () => (await VerbaDicts.importFile(new File([JSON.stringify([
+      { name: "echo", trans: ["缓存释义"], usphone: "ˈekoʊ", ukphone: "ˈekəʊ" },
+    ])], "offline-sprint.json", { type: "application/json" }))).cached);
+    assert.equal(cached, true);
+    await context.setOffline(true);
+    const outside = [];
+    page.on("request", (request) => { if (!request.url().startsWith(base)) outside.push(request.url()); });
+    await select("#passage-area").scrollIntoViewIfNeeded();
+    await select("#passage-area").evaluate((element) => {
+      const range = document.createRange();
+      const node = element.firstChild;
+      const start = node.textContent.indexOf("echo");
+      range.setStart(node, start);
+      range.setEnd(node, start + 4);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    const collector = select("#workbench-collector");
+    await collector.waitFor();
+    await collector.getByText("美 /ˈekoʊ/ · 英 /ˈekəʊ/").waitFor();
+    assert.equal(await collector.locator("input").inputValue(), "个人释义");
+    await collector.getByRole("button", { name: "朗读试听" }).click();
+    assert.deepEqual(await page.evaluate(() => spoken.at(-1)), { text: "echo", lang: "en-US" });
+    assert.deepEqual(outside, []);
+    await checkLayout(page, ["#workbench-collector", "#workbench-collector button", ".mobile-bar"]);
+    await collector.getByRole("button", { name: "收入生词本" }).click();
+    await nav("学情析微");
+    await select("#readiness-title").waitFor();
+    assert.match(await select(".readiness-grid").textContent(), /写译沉淀篇数\s*1/);
+    await checkLayout(page, [".readiness-grid", "#readiness-title"]);
+    assert.deepEqual(failures, []);
+    console.log(viewport.width + "×" + viewport.height + ": sprint checklist, command routing, silent refresh, ambient controls and offline word lookup passed");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -921,6 +1087,8 @@ async function main() {
     await checkVersion29(browser, base, { width: 360, height: 780 }, true);
     await checkVersion30Part1(browser, base, { width: 1366, height: 850 }, false);
     await checkVersion30Part1(browser, base, { width: 360, height: 780 }, true);
+    await checkVersion30Sprint(browser, base, { width: 1366, height: 850 }, false);
+    await checkVersion30Sprint(browser, base, { width: 360, height: 780 }, true);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

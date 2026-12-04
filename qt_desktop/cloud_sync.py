@@ -345,10 +345,12 @@ def normalize_web_records(raw=None, *, strict=False):
         "bookmarks": lambda row: target(row) and stamp(row.get("updated_at", 0)),
         "notes": lambda row: target(row) and isinstance(row.get("note"), str) and stamp(row.get("updated_at", 0)),
         "attempts": lambda row: identifier(row.get("uid")) and isinstance(row.get("chosen"), str)
-        and stamp(row.get("submitted_at", 0)) and type(row.get("is_correct")) in (bool, int) and row["is_correct"] in (0, 1),
+        and stamp(row.get("submitted_at", 0)) and type(row.get("is_correct")) in (bool, int) and row["is_correct"] in (0, 1)
+        and ("round_finished" not in row or type(row["round_finished"]) is bool),
         "compositions": lambda row: identifier(row.get("uid")) and identifier(row.get("paper_key"))
         and row.get("type") in ("writing", "translation") and isinstance(row.get("draft"), str)
         and isinstance(row.get("ai_feedback"), str) and stamp(row.get("updated_at"))
+        and ("completed_at" not in row or stamp(row["completed_at"]))
         and isinstance(row.get("rubric_checks"), list)
         and all(type(i) in (int, float) and 0 <= i < 20 and int(i) == i for i in row["rubric_checks"]),
         "mastery": lambda row: identifier(row.get("uid")) and type(row.get("resolved")) is bool and stamp(row.get("updated_at")),
@@ -363,7 +365,8 @@ def normalize_web_records(raw=None, *, strict=False):
     result["mastery"] = [{key: row[key] for key in ("uid", "resolved", "updated_at")} for row in result["mastery"]]
     result["compositions"] = [
         {**{key: row[key] for key in ("uid", "paper_key", "type", "draft", "ai_feedback", "updated_at")},
-         "rubric_checks": sorted({int(index) for index in row["rubric_checks"]})}
+         "rubric_checks": sorted({int(index) for index in row["rubric_checks"]}),
+         **({"completed_at": row["completed_at"]} if "completed_at" in row else {})}
         for row in result["compositions"]
     ]
     return result
@@ -375,12 +378,14 @@ def merge_compositions(left, right):
         return text.encode("utf-16-be", errors="surrogatepass")
     def rank(row):
         return (row["updated_at"], wire(row["type"]), wire(row["draft"]), wire(row["ai_feedback"]),
-                ",".join(map(str, row["rubric_checks"])))
+                ",".join(map(str, row["rubric_checks"])), row.get("completed_at", -1))
     records = {}
     for row in left + right:
         key = (wire(row["paper_key"]), wire(row["uid"]))
-        if key not in records or rank(row) > rank(records[key]):
-            records[key] = row
+        previous = records.get(key, {})
+        winner = row if not previous or rank(row) > rank(previous) else previous
+        completed = max(previous.get("completed_at", -1), row.get("completed_at", -1))
+        records[key] = winner if completed < 0 else {**winner, "completed_at": completed}
     return [records[key] for key in sorted(records)]
 
 
