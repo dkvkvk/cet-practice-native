@@ -1067,6 +1067,168 @@ async function checkVersion30Sprint(browser, base, viewport, useMobile) {
   }
 }
 
+async function checkVersion31(browser, base, viewport, useMobile) {
+  const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile, acceptDownloads: true });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(9000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    await page.addInitScript(stubSpeech);
+    await page.addInitScript(() => {
+      const key = "verba_folio_web_state_v1";
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+        onboardingVersion: 999, starterVocabLoaded: true, starterPhonesVersion: 1,
+        activePaperKey: "custom-v31-reading",
+        customPapers: [{ id: "v31-reading", title: "精读验证", level: "cet6",
+          passage: "An echo follows a quiet step. <img> stays in the original.",
+          transcript: "Listen for the quiet step.",
+          questions: [{ q_no: 1, stem: "What follows?", options: ["An echo", "A bell"], answer: "A" }] }],
+        snapshot: { vocabulary: [
+          { term: "echo", meaning: "回音", stage: 1, contexts: [{ paper_key: "custom-v31-reading", title: "精读验证", uid: "custom-v31-reading:1", sentence: "An echo follows a quiet step." }] },
+          { term: "lesson", meaning: "课程", stage: 1, due: 0 },
+          { term: "desk", meaning: "桌面", stage: 1, due: 0 },
+          { term: "bell", meaning: "铃声", stage: 1, due: 0 },
+        ], vocab_study: { settings: { theme_mode: { value: "dark", at: 10 } } } },
+      }));
+      window.focusSounds = { ambient: 0, stopped: 0, tones: 0 };
+      const node = () => ({ connect() {}, disconnect() {} });
+      const param = () => ({ value: 0, cancelAndHoldAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {} });
+      window.AudioContext = class {
+        state = "running";
+        currentTime = 1;
+        destination = {};
+        createBuffer(_channels, length) { const data = new Float32Array(length); return { getChannelData: () => data }; }
+        createBiquadFilter() { return { ...node(), frequency: param(), Q: param() }; }
+        createGain() { return { ...node(), gain: param() }; }
+        createBufferSource() { return { ...node(), start() { if (this.loop) focusSounds.ambient++; },
+          stop() { if (this.loop) focusSounds.stopped++; } }; }
+        createOscillator() { return { ...node(), frequency: param(), start() { focusSounds.tones++; }, stop() {} }; }
+      };
+    });
+    const select = (id) => page.locator(id);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const nav = (name) => navigate(page, name, useMobile);
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("verba_folio_web_state_v1")));
+    const on = (attribute) => select((useMobile ? ".mobile-bar" : ".sidebar") + " [" + attribute + "]");
+    const clock = select("#focus-dialog");
+    await page.clock.install();
+    await page.goto(base + "?page=today");
+
+    await on("data-ambient").click();
+    await select("#ambient-preset").selectOption("rain");
+    await select("#ambient-dialog").getByRole("button", { name: "关闭" }).click();
+    await page.keyboard.press("Control+k");
+    await select("#command-query").fill("番茄专注钟");
+    await select("#command-query").press("Enter");
+    await clock.waitFor();
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    await checkLayout(page, ["#focus-dialog", "#focus-start", "#focus-minutes", "#focus-break"]);
+    await select('[data-focus-preset="45/10"]').click();
+    assert.equal(await select("#focus-time").textContent(), "45:00");
+    assert.equal(await select("#focus-break").inputValue(), "10");
+    await select("#focus-minutes").fill("5");
+    await select("#focus-minutes").press("Tab");
+    await select("#focus-start").click();
+    await page.clock.fastForward(10000);
+    await select("#focus-start").click();
+    const paused = await select("#focus-time").textContent();
+    await page.clock.fastForward(15000);
+    assert.equal(await select("#focus-time").textContent(), paused);
+    await select("#focus-start").click();
+    await page.clock.fastForward(5 * 60000);
+    await clock.getByText("休息", { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => focusSounds), { ambient: 1, stopped: 1, tones: 2 });
+    assert.equal(await page.evaluate(() => VerbaVocabStudy.dailySummary(
+      VerbaVocabStudy.normalize(JSON.parse(localStorage.getItem("verba_folio_web_state_v1")).snapshot.vocab_study), 1).focus_minutes), 5);
+    await clock.getByRole("button", { name: "关闭" }).click();
+    assert.match(await select("#today-focus").textContent(), /今日专注 5 分钟.*近 14 天 5 分钟.*近 30 天 5 分钟/);
+
+    await nav("拾词温故");
+    await button("选义速刷").click();
+    assert.equal(await select("[data-quick-grade]").count(), 4);
+    await select("#quick-listen").check();
+    assert.equal(await select(".quick-vocab .vocab-word").textContent(), "听发音，选择词义");
+    await page.waitForFunction(() => spoken.some((entry) => entry.text === "echo"));
+    const correct = select("[data-quick-grade]").filter({ hasText: "回音" });
+    if (useMobile) await correct.click();
+    else await page.keyboard.press(String(Number(await correct.getAttribute("data-quick-grade")) + 1));
+    assert.equal((await stored()).snapshot.vocabulary.find((row) => row.term === "echo").stage, 2);
+    const incorrect = select("[data-quick-grade]").filter({ hasNotText: "课程" }).first();
+    await incorrect.click();
+    assert.match(await select(".quick-feedback").textContent(), /已记入错词/);
+    assert.equal((await stored()).snapshot.vocabulary.find((row) => row.term === "lesson").wrong_count, 1);
+    await button("闪卡速刷").click();
+    assert.equal(await select("[data-quick-grade]").count(), 0);
+    if (useMobile) await select("#quick-flip").click();
+    else await page.keyboard.press("Space");
+    await select("[data-quick-grade]").first().waitFor();
+    const forgotten = await select(".quick-flip .vocab-word").textContent();
+    if (useMobile) await select('[data-quick-grade="2"]').click();
+    else await page.keyboard.press("3");
+    assert.equal((await stored()).snapshot.vocabulary.find((row) => row.term === forgotten).stage, 0);
+    await checkLayout(page, [".quick-vocab", ".quick-choices", ".mobile-bar"]);
+
+    await nav("研习案台");
+    const chooseText = async (element, value) => {
+      await select(element).scrollIntoViewIfNeeded();
+      await select(element).evaluate((source, text) => {
+        const walk = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) {
+          const node = walk.currentNode;
+          const start = node.data.indexOf(text);
+          if (start < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, start + text.length);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          return;
+        }
+        throw new Error("No text to select: " + text);
+      }, value);
+      await select("#workbench-collector").waitFor();
+    };
+    await chooseText("#passage-area", "echo");
+    await button("附带札记").click();
+    await select("#highlight-color").selectOption("green");
+    await select("#highlight-note").fill("复盘这句 <img>");
+    await button("保存标注").click();
+    await select('#passage-area mark[data-highlight-color="green"]').waitFor();
+    await select("summary").filter({ hasText: "听力原文" }).first().click();
+    await chooseText('[data-highlight-target="transcript"]', "quiet");
+    await select('[data-mark-color="blue"]').click();
+    await select('[data-highlight-target="transcript"] mark[data-highlight-color="blue"]').waitFor();
+    await page.goto(base + "?page=workbench");
+    assert.match(await select("#highlight-list").textContent(), /复盘这句 <img>/);
+    assert.equal(await select("#highlight-list img").count(), 0);
+    await select("#passage-area mark").click();
+    assert.equal(await select("#highlight-color").inputValue(), "green");
+    await select("#highlight-color").selectOption("yellow");
+    await select("#highlight-note").fill("修改后的札记");
+    await checkLayout(page, ["#highlight-editor", "#highlight-color", "#highlight-note"]);
+    await button("保存标注").click();
+    await select('#passage-area mark[data-highlight-color="yellow"]').waitFor();
+    const [file] = await Promise.all([page.waitForEvent("download"), button("导出精读笔记").click()]);
+    const contents = await readFile(await file.path(), "utf8");
+    assert.match(contents, /修改后的札记/);
+    assert.match(contents, /听力原文 · 蓝色/);
+    await select("#passage-area mark").click();
+    await button("删除标注").click();
+    await select("#passage-area mark").waitFor({ state: "detached" });
+    assert.equal((await stored()).webRecords.highlights.find((row) => row.target === "passage").deleted, true);
+    await page.reload();
+    assert.equal(await select("#passage-area mark").count(), 0);
+    await checkLayout(page, ["#highlight-list", "#export-highlights", "#passage-area", ".mobile-bar"]);
+    assert.deepEqual(errors, []);
+    console.log(viewport.width + "×" + viewport.height + ": focus timer, ambient fade, quick SRS reviews and highlight notes passed");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -1089,6 +1251,8 @@ async function main() {
     await checkVersion30Part1(browser, base, { width: 360, height: 780 }, true);
     await checkVersion30Sprint(browser, base, { width: 1366, height: 850 }, false);
     await checkVersion30Sprint(browser, base, { width: 360, height: 780 }, true);
+    await checkVersion31(browser, base, { width: 1366, height: 850 }, false);
+    await checkVersion31(browser, base, { width: 360, height: 780 }, true);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

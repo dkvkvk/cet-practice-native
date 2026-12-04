@@ -1579,3 +1579,34 @@ html[data-theme="dark"] .qwerty-key[data-level="3"] { border-color: var(--bad); 
   .mobile-bar { gap: 4px; }
   .mobile-bar .mobile-tool { padding-inline: 6px; }
 }
+
+.focus-clock { display: flex; align-items: baseline; gap: 12px; color: var(--accent); font-size: 1.35rem; }
+.focus-clock output { font-size: 2.15rem; }
+.focus-settings label { display: flex; align-items: center; gap: 5px; }
+.focus-settings input { width: 75px; }
+
+.quick-flip { display: grid; gap: 8px; width: 100%; padding: 12px; border: 1px solid var(--border);
+  border-radius: 16px; background: var(--surface-alt); color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+.quick-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; }
+.quick-choices button { min-height: 46px; text-align: start; overflow-wrap: anywhere; }
+.quick-feedback { min-height: 1.35em; margin-block: 6px 0; }
+@media (max-width: 560px) { .quick-choices { grid-template-columns: minmax(0, 1fr); } }
+
+mark[data-highlight-color], [data-mark-color] {
+  color: var(--mark-ink); background: var(--mark-fill); border-radius: 4px;
+}
+mark[data-highlight-color] { cursor: pointer; }
+[data-mark-color] { min-width: 34px; border-radius: 11px; }
+[data-highlight-color="yellow"], [data-mark-color="yellow"] { --mark-fill: #ffecab; --mark-ink: #2d230c; }
+[data-highlight-color="green"], [data-mark-color="green"] { --mark-fill: #c8ead3; --mark-ink: #163222; }
+[data-highlight-color="blue"], [data-mark-color="blue"] { --mark-fill: #cce4fb; --mark-ink: #142d48; }
+[data-theme="dark"] [data-highlight-color="yellow"], [data-theme="dark"] [data-mark-color="yellow"] { --mark-fill: #624a16; --mark-ink: #fff2bd; }
+[data-theme="dark"] [data-highlight-color="green"], [data-theme="dark"] [data-mark-color="green"] { --mark-fill: #254b37; --mark-ink: #ddfae5; }
+[data-theme="dark"] [data-highlight-color="blue"], [data-theme="dark"] [data-mark-color="blue"] { --mark-fill: #254363; --mark-ink: #e1f1ff; }
+[data-highlight-tools] { margin-top: 8px; }
+.highlight-summary { margin-top: 18px; }
+.highlight-summary ul { margin: 6px 0; padding-inline-start: 20px; }
+.highlight-entry, .highlight-summary p, .highlight-editor-form blockquote { overflow-wrap: anywhere; white-space: pre-wrap; }
+.highlight-entry { max-width: 100%; text-align: start; }
+.highlight-editor-form { display: grid; min-width: 0; gap: 8px; }
+.highlight-editor-form blockquote { max-height: 20dvh; overflow: auto; margin: 0; padding: 8px; background: var(--surface-alt); border-radius: 11px; }

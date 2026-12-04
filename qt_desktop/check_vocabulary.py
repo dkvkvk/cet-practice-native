@@ -399,6 +399,160 @@ process.stdout.write(JSON.stringify(VerbaSync.buildPayload(merged.snapshot, merg
         search_commands(entries, "切换主题")[0].run()
         self.assertEqual(window.book.study.setting("theme_mode"), "light")
 
+    def test_focus_timer_cross_client_minutes_and_silent_audio(self):
+        from focus_timer import FocusChime, FocusDialog, FocusTimer, chime_wave
+
+        window = SimpleNamespace(book=WordBook(self.profile), api=SimpleNamespace(client=None))
+        progress = window.book.study
+        self.assertEqual([progress.setting(key) for key in ("focus_minutes", "break_minutes", "focus_auto_stop_ambient")],
+                         [25, 5, True])
+        for key, value in (("focus_minutes", 4), ("focus_minutes", 121), ("break_minutes", 0),
+                           ("break_minutes", 31), ("break_minutes", True), ("focus_auto_stop_ambient", 1)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                normalize_study({"settings": {key: {"value": value, "at": 1}}}, strict=True)
+        now = [0]
+        calls = []
+
+        def finish(phase, minutes):
+            calls.append((phase, minutes))
+            if phase == "focus":
+                progress.record("wordbook", delta={"focus_minutes": minutes})
+
+        timer = FocusTimer(lambda phase: 5 if phase == "focus" else 1, finish, lambda: now[0])
+        timer.start()
+        now[0] = 120
+        timer.pause()
+        now[0] = 620
+        self.assertEqual(timer.remaining(), 180)
+        self.assertFalse(timer.tick())
+        timer.start()
+        now[0] = 800
+        self.assertTrue(timer.tick())
+        self.assertFalse(timer.tick())
+        timer.advance()
+        self.assertEqual(calls, [("focus", 5)])
+        self.assertEqual(daily_summary(progress.data, 1)["focus_minutes"], 5)
+        chime = FocusChime(devices=lambda: [])
+        self.assertFalse(chime.play())
+        self.assertIsNone(chime.player)
+        with wave.open(BytesIO(chime_wave()), "rb") as stream:
+            self.assertEqual(stream.getsampwidth(), 2)
+            self.assertIn(stream.getframerate(), (22050,))
+            self.assertTrue(any(stream.readframes(stream.getnframes())))
+
+        path = self.profile / "focus.json"
+        export_local_backup(window, path)
+        node = r"""
+global.window = globalThis;
+for (const file of ["vocab-core", "vocab-study", "sync"]) require("./web/" + file + ".js");
+const raw = VerbaSync.parseBackup(require("node:fs").readFileSync(0,"utf8"));
+const study = VerbaVocabStudy.normalize({}, true);
+VerbaVocabStudy.setSetting(study, "focus_minutes", 45, 100);
+VerbaVocabStudy.setSetting(study, "break_minutes", 10, 101);
+VerbaVocabStudy.setSetting(study, "focus_auto_stop_ambient", false, 102);
+VerbaVocabStudy.record(study, "web", "wordbook", null, false, "", {focus_minutes: 45},
+  Object.keys(raw.snapshot.vocab_study.daily_stats)[0]);
+const result = VerbaSync.mergeState(raw.snapshot, raw.web_records, {snapshot:{vocabulary:[],vocab_study:study}});
+process.stdout.write(JSON.stringify(VerbaSync.buildPayload(result.snapshot,result.web_records,"")));
+"""
+        bridged = subprocess.run(["node", "-e", node], cwd=ROOT, input=path.read_text(encoding="utf-8"),
+                                 text=True, encoding="utf-8", capture_output=True, check=True)
+        path.write_text(bridged.stdout, encoding="utf-8")
+        for _ in range(2):
+            import_local_backup(window, path)
+            self.assertEqual(daily_summary(progress.data, 1)["focus_minutes"], 50)
+            self.assertEqual([progress.setting(key) for key in ("focus_minutes", "break_minutes", "focus_auto_stop_ambient")],
+                             [45, 10, False])
+
+        native = Window(self.profile / "focus-ui")
+        self.addCleanup(native.close)
+        dialog = FocusDialog(native)
+        with patch.object(native.ambient, "stop") as stop, patch.object(dialog.chime, "play") as play:
+            dialog.finish_phase("focus", 5)
+            stop.assert_called_once()
+            play.assert_called_once()
+            self.assertEqual(daily_summary(native.book.study.data, 1)["focus_minutes"], 5)
+            native.book.study.set_setting("focus_auto_stop_ambient", False)
+            dialog.finish_phase("focus", 10)
+            dialog.finish_phase("break", 1)
+            stop.assert_called_once()
+            self.assertEqual(play.call_count, 3)
+            self.assertEqual(daily_summary(native.book.study.data, 1)["focus_minutes"], 15)
+
+    def test_quick_review_choices_flash_and_srs_mistakes(self):
+        from random import Random
+        from vocab_practice import meaning_choices, quick_schedule
+
+        pairs = {"echo": "回音", "lesson": "课程", "desk": "桌面", "bell": "铃声"}
+        card = {"term": "echo", "meaning": "回音"}
+        self.assertEqual(set(meaning_choices(card, [{"meaning": "回音 "}, {"meaning": " 重复"}, {"meaning": "重复"}], Random(2))),
+                         {"回音", "重复"})
+        self.assertEqual(quick_schedule(dict(card, stage=2), "known", 0), {"stage": 3, "due": 7 * 86400})
+        window = Window(self.profile)
+        self.addCleanup(window.close)
+        window.book.merge([{"term": word, "meaning": meaning, "stage": 1, "due": 0} for word, meaning in pairs.items()])
+        window.book._commit({key: window.book.items[key] for key in pairs})
+        window.go("words")
+        page = window.words
+        page.mode.setCurrentIndex(page.mode.findData("all"))
+        page.switch_mode("meaning")
+        focus = page.active_card()
+        term = focus["term"]
+        self.assertEqual(len(set(page.quick_choices)), 4)
+        page.quick_panel.listen_only.setChecked(True)
+        self.assertNotIn(term, page.quick_panel.term.text())
+        page.grade_quick(page.quick_choices.index(focus["meaning"]))
+        self.assertEqual(window.book.items[term]["stage"], 2)
+        self.assertEqual(daily_summary(page.study.data, 1)["reviews"], 1)
+        current = page.active_card()
+        page.grade_quick(next(i for i, choice in enumerate(page.quick_choices) if choice != current["meaning"]))
+        self.assertIn(current["term"], {row["term"] for row in error_words(page.study.data, window.book.items.values())})
+        page.switch_mode("quick-flash")
+        current = page.active_card()
+        before = page.quick_index
+        page.grade_quick(2)
+        self.assertEqual(page.quick_index, before)
+        page.quick_panel.flip_card()
+        self.assertEqual(page.quick_panel.meaning.text(), current["meaning"])
+        page.grade_quick(2)
+        self.assertEqual(window.book.items[current["term"]]["stage"], 0)
+        self.assertIn(current["term"], {row["term"] for row in error_words(page.study.data, window.book.items.values())})
+
+    def test_highlights_utf16_tombstones_and_web_backup_replay(self):
+        window = SimpleNamespace(book=WordBook(self.profile), api=SimpleNamespace(client=None))
+        active = {"id": "mark-1", "paper_key": "custom-paper", "target": "passage", "start": 4, "end": 7,
+                  "text": "😀a", "color": "yellow", "note": "保留札记", "deleted": False, "updated_at": 20}
+        deleted = dict(active, deleted=True, color="green")
+        extra = dict(active, id="mark-2", target="transcript", updated_at=21)
+        for key, bad in (("start", 5), ("end", 8), ("target", "stem"), ("note", None), ("deleted", 1), ("color", "red")):
+            with self.subTest(key=key, bad=bad), self.assertRaisesRegex(ValueError, "web_records.highlights"):
+                normalize_web_records({"highlights": [dict(active, **{key: bad})]}, strict=True)
+        self.assertEqual(normalize_web_records({}, strict=True)["highlights"], [])
+        expected = merge_web_records({"highlights": [active, extra]}, {"highlights": [deleted]})
+        self.assertEqual(expected["highlights"], [deleted, extra])
+        self.assertEqual(merge_web_records(expected, {"highlights": [active]}), expected)
+        payload = build_sync_payload(window)
+        payload["web_records"]["highlights"] = [active, extra]
+        apply_remote_payload(window, payload)
+        path = self.profile / "highlights.json"
+        export_local_backup(window, path)
+        node = r"""
+global.window = globalThis;
+for (const file of ["vocab-core", "vocab-study", "sync"]) require("./web/" + file + ".js");
+const [raw, deleted] = JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+const local = VerbaSync.parseBackup(JSON.stringify(raw));
+const next = VerbaSync.mergeState(local.snapshot,local.web_records,{snapshot:local.snapshot,web_records:{highlights:[deleted]}});
+process.stdout.write(JSON.stringify(VerbaSync.buildPayload(next.snapshot,next.web_records,"")));
+"""
+        response = subprocess.run(["node", "-e", node], cwd=ROOT, input=json.dumps([read_json(path, {}), deleted]),
+                                  text=True, encoding="utf-8", capture_output=True, check=True)
+        path.write_text(response.stdout, encoding="utf-8")
+        self.assertEqual(json.loads(response.stdout)["web_records"]["highlights"], expected["highlights"])
+        for _ in range(2):
+            import_local_backup(window, path)
+            apply_remote_payload(window, payload)
+            self.assertEqual(loaded_web_records(window)["highlights"], expected["highlights"])
+
     def test_theme_goal_calendar_and_mastery_restore(self):
         progress = normalize_study({"settings": {"theme_mode": {"value": "dark", "at": 1}, "daily_goal": {"value": 5, "at": 1}},
                                     "daily_stats": {"2025-12-31": {"dev": {"words": 5}}, "2026-01-01": {"dev": {"words": 7}},

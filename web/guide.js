@@ -1,6 +1,6 @@
 // First-run welcome guide & data-transfer help for Verba Folio Web Edition
 (function () {
-  const GUIDE_VERSION = 1;
+  const GUIDE_VERSION = 2;
   const RELEASES_URL = "https://github.com/dkvkvk/cet-practice-native/releases/latest";
   const NEW_REPO_URL = "https://github.com/new";
   const TOKENS_MANAGE_URL = "https://github.com/settings/tokens";
@@ -156,12 +156,12 @@
           <h2 class="guide-title">认识左侧栏</h2>
           <p class="muted">所有栏目按「研习 → 省思 → 器用」排列，点卡片右上角「前往」可直接进入对应页面；手机端可点左上角「☰ 栏目」展开。</p>
           <div class="guide-grid">
-            ${tipCard("今日日课", "查看待温故词卡、总词量、正确率与当前考试推荐样卷。", { label: "前往 →", page: "today" })}
-            ${tipCard("拾词温故", "翻卡背词、间隔复习打分，也可一键向 AI 助教请求词根与搭配记忆。", { label: "前往 →", page: "vocab" })}
+            ${tipCard("今日日课", "设置目标考试和日期，按三步日课温故词卡、攻克错题错词和完成实战。", { label: "前往 →", page: "today" })}
+            ${tipCard("拾词温故", "可拼写、语境默写、看词或听音选义，也可用闪卡速刷翻面自评。答对与认识计入每日词汇目标。", { label: "前往 →", page: "vocab" })}
             ${tipCard("研习案台", "左侧精读原文、划词收入词本、写札记；右侧作答、收藏并看解析。", { label: "前往 →", page: "workbench" })}
             ${tipCard("错题拾遗", "自动汇总做错或收藏的题目，附带解析方便集中回看。", { label: "前往 →", page: "mistakes" })}
-            ${tipCard("学情析微", "汇总网页样卷作答统计、已温故词卡，以及从桌面版同步过来的练习场次。", { label: "前往 →", page: "analytics" })}
-            ${tipCard("AI 研习助教", "填写 OpenAI 兼容接口后可按试卷分对话提问（API Key 仅存本地浏览器）。", { label: "前往 →", page: "assistant" })}
+            ${tipCard("学情析微", "查看备考准备度、每日目标达成日历与 14/30 天专注累计。", { label: "前往 →", page: "analytics" })}
+            ${tipCard("AI 研习助教", "配置 OpenAI 兼容接口后，选用六类学习任务。可从题卡、错题或词卡带上下文提问，按卷切换会话或停止生成。", { label: "前往 →", page: "assistant" })}
             ${tipCard("云端互通", "用 GitHub Token（私密 Gist / 仓库）同步双端进度，或离线导出导入 JSON。", { label: "前往 →", page: "sync" })}
             ${tipCard("书斋设置", "切换牛津 / 晨曦 / 青黛配色方案、深色护眼模式与 4 类字体搭配。", { label: "前往 →", page: "settings" })}
           </div>
@@ -170,10 +170,10 @@
           <h2 class="guide-title">实用小技巧</h2>
           <p class="muted">几个能让网页版更好用的快捷操作：</p>
           <div class="guide-grid">
-            ${tipCard("划词入本", "在「研习案台」左侧文章用鼠标选中生词或短语，点击右上角「划词入本」即可收入词本。", { label: "去试一试 →", page: "workbench" })}
-            ${tipCard("按卷问 AI", "点击「按本卷问 AI」或「问 AI 本题」，会自动带着原文和题目切换到该卷独立对话。", { label: "打开助教 →", page: "assistant" })}
-            ${tipCard("收藏与随篇札记", "难题点「☆ 收藏本题」归入错题拾遗；原文下方可记长难句笔记。", { label: "去错题拾遗 →", page: "mistakes" })}
-            ${tipCard("配色与阅读字体", "在「书斋设置」可分别定制界面、标题、阅读正文与等宽计时字体。", { label: "去设置 →", page: "settings" })}
+            ${tipCard("选词秒查与荧光标注", "在研习案台选中文字。浮层可从本机词本和已缓存词书查词并试听，也可标注黄、绿、蓝三色并写随堂札记。点击已有标注可编辑，原文下方可导出精读笔记。", { label: "前往案台 →", page: "workbench" })}
+            ${tipCard("写作与翻译工坊", "打开含主观题的试卷，切换到「写作 / 翻译」可计时作答、自查、交给 AI 精批并对照参考稿。", { label: "前往案台 →", page: "workbench" })}
+            ${tipCard("命令面板", "按 Ctrl+K（macOS 用 ⌘K）可搜索试卷、栏目、词条与动作。用方向键和回车执行，按 Esc 返回。")}
+            ${tipCard("专注白噪音与番茄钟", "从栏目的专注音和番茄钟入口选好预设，再点击开始。专注自然结束后计入时长，也可按设置淡出环境音。")}
           </div>
         `,
         `

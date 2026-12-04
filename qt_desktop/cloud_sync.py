@@ -331,6 +331,28 @@ def normalize_snapshot(raw_snapshot):
     return result
 
 
+HIGHLIGHT_FIELDS = ("id", "paper_key", "target", "start", "end", "text", "color", "note", "deleted", "updated_at")
+
+
+def _valid_highlight(row, identifier, stamp):
+    start, end = row.get("start"), row.get("end")
+    text, note = row.get("text"), row.get("note")
+    if not (identifier(row.get("id")) and identifier(row.get("paper_key"))
+            and row.get("target") in ("passage", "transcript") and row.get("color") in ("yellow", "green", "blue")
+            and type(start) in (int, float) and type(end) in (int, float) and 0 <= start < end <= 3_000_000
+            and int(start) == start and int(end) == end
+            and isinstance(text, str) and end - start <= 8000
+            and isinstance(note, str) and len(note) <= 4000 and type(row.get("deleted")) is bool
+            and stamp(row.get("updated_at"))):
+        return False
+    try:
+        for value in (row["id"], row["paper_key"], note):
+            value.encode("utf-16-be")
+        return len(text.encode("utf-16-be")) // 2 == end - start
+    except UnicodeEncodeError:
+        return False
+
+
 def normalize_web_records(raw=None, *, strict=False):
     if strict and not isinstance(raw, dict):
         raise ValueError("web_records 应为对象。")
@@ -347,6 +369,7 @@ def normalize_web_records(raw=None, *, strict=False):
         "attempts": lambda row: identifier(row.get("uid")) and isinstance(row.get("chosen"), str)
         and stamp(row.get("submitted_at", 0)) and type(row.get("is_correct")) in (bool, int) and row["is_correct"] in (0, 1)
         and ("round_finished" not in row or type(row["round_finished"]) is bool),
+        "highlights": lambda row: _valid_highlight(row, identifier, stamp),
         "compositions": lambda row: identifier(row.get("uid")) and identifier(row.get("paper_key"))
         and row.get("type") in ("writing", "translation") and isinstance(row.get("draft"), str)
         and isinstance(row.get("ai_feedback"), str) and stamp(row.get("updated_at"))
@@ -362,6 +385,8 @@ def normalize_web_records(raw=None, *, strict=False):
         if strict and (not isinstance(rows, list) or len(selected) != len(rows)):
             raise ValueError(f"web_records.{field} 含无效记录。")
         result[field] = selected
+    result["highlights"] = [{key: int(row[key]) if key in ("start", "end") else row[key] for key in HIGHLIGHT_FIELDS}
+                            for row in result["highlights"]]
     result["mastery"] = [{key: row[key] for key in ("uid", "resolved", "updated_at")} for row in result["mastery"]]
     result["compositions"] = [
         {**{key: row[key] for key in ("uid", "paper_key", "type", "draft", "ai_feedback", "updated_at")},
@@ -389,6 +414,20 @@ def merge_compositions(left, right):
     return [records[key] for key in sorted(records)]
 
 
+def merge_highlights(left, right):
+    def wire(text):
+        return text.encode("utf-16-be", errors="surrogatepass")
+    def rank(row):
+        return (row["updated_at"], row["deleted"], wire(row["target"]), row["start"], row["end"],
+                wire(row["text"]), wire(row["color"]), wire(row["note"]))
+    records = {}
+    for row in left + right:
+        key = (wire(row["paper_key"]), wire(row["id"]))
+        if key not in records or rank(row) > rank(records[key]):
+            records[key] = row
+    return [records[key] for key in sorted(records)]
+
+
 def merge_web_records(left, right):
     left, right = normalize_web_records(left), normalize_web_records(right)
     def index(field, row):
@@ -396,6 +435,9 @@ def merge_web_records(left, right):
         return (uid, row.get("submitted_at", 0), row["chosen"]) if field == "attempts" else uid
     result = {}
     for field in left:
+        if field == "highlights":
+            result[field] = merge_highlights(left[field], right[field])
+            continue
         if field == "compositions":
             result[field] = merge_compositions(left[field], right[field])
             continue
@@ -540,7 +582,10 @@ def apply_remote_payload(window, remote_payload, *, include_manual_fixes=False):
         return {"merged": False, "sessions": 0, "vocab_changed": 0, "vocab_total": 0}
     snapshot = _payload_snapshot(remote_payload)
     previous = loaded_web_records(window)
-    records = merge_web_records(previous, remote_payload.get("web_records"))
+    remote_records = remote_payload.get("web_records")
+    if isinstance(remote_records, dict) and "highlights" in remote_records:
+        normalize_web_records({"highlights": remote_records["highlights"]}, strict=True)
+    records = merge_web_records(previous, remote_records)
     sessions_count, vocab_changed = merge_snapshot(window, snapshot, allow_word_only=True,
                                                    include_manual_fixes=include_manual_fixes)
     if previous != records:

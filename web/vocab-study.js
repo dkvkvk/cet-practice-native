@@ -15,7 +15,7 @@
   const REPLICA = /^[a-z0-9-]{1,32}$/;
   const LETTER_PAIR = /^[ -~]>[ -~]$/;
   const LOCAL_BOOK = /^local-[0-9a-f]{64}$/;
-  const DAILY_METRICS = [...core.METRICS, "reviews"];
+  const DAILY_METRICS = [...core.METRICS, "reviews", "focus_minutes"];
   const SETTINGS = {
     accent: "us", auto_read: false, repeat_audio: false, key_sound: true, error_sound: false,
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
@@ -23,6 +23,7 @@
     key_sound_style: "mechanical", key_sound_volume: 70,
     dictation_cloze: true, daily_goal: 20, theme_mode: "system",
     exam_target: "cet6", exam_date: "", ambient_sound: "off", ambient_volume: 35,
+    focus_minutes: 25, break_minutes: 5, focus_auto_stop_ambient: true,
   };
   const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
   const lookup = (map, key, fallback) => own(map, key) ? map[key] : fallback;
@@ -73,6 +74,8 @@
     if (key === "loop_times") return Number.isInteger(value) && [0, 1, 3, 5].includes(value);
     if (key === "key_sound_style") return value === "soft" || value === "mechanical";
     if (key === "key_sound_volume") return Number.isInteger(value) && value >= 0 && value <= 100;
+    if (key === "focus_minutes") return Number.isInteger(value) && value >= 5 && value <= 120;
+    if (key === "break_minutes") return Number.isInteger(value) && value >= 1 && value <= 30;
     if (key === "daily_goal") return Number.isInteger(value) && value >= 5 && value <= 200;
     if (key === "exam_target") return ["cet4", "cet6", "kaoyan1", "kaoyan2"].includes(value);
     if (key === "exam_date") return value === "" || validExamDate(value);
@@ -412,14 +415,14 @@
     return today.getFullYear() + "-" + String(today.getMonth() + 1).padStart(2, "0") + "-" + String(today.getDate()).padStart(2, "0");
   }
 
-  function record(study, device, id, row, learned, pair, delta, day = localDay()) {
-    if (row && (pair || (learned && id !== PERSONAL_BOOK))) {
+  function record(study, device, id, row, learned, pair, delta, day = localDay(), missed = false) {
+    if (row && (pair || missed || (learned && id !== PERSONAL_BOOK))) {
       const progress = book(study, id);
       const key = core.wordKey(row.term);
       if (learned && id !== PERSONAL_BOOK) {
         progress.learned = Array.from(new Set([...(progress.learned || []), key])).sort();
       }
-      if (pair) {
+      if (pair || missed) {
         if (!progress.wrong) progress.wrong = newMap();
         const replicas = unfoldReplicas(lookup(progress.wrong, key, {}));
         if (!Object.keys(replicas).length && id === PERSONAL_BOOK) {
@@ -430,7 +433,8 @@
         }
         const ours = lookup(replicas, device, { count: 0 });
         const letters = { ...ours.letters };
-        letters[pair] = Math.min(MAX_COUNT, (letters[pair] || 0) + 1);
+        if (pair) letters[pair] = Math.min(MAX_COUNT, (letters[pair] || 0) + 1);
+        if (missed) setCleared(study, row.term, false);
         const kept = {};
         for (const key of Object.keys(letters).sort().slice(0, MAX_PAIRS)) kept[key] = letters[key];
         replicas[device] = { count: Math.min(MAX_COUNT, ours.count + 1), letters: kept };
@@ -470,11 +474,11 @@
     start.setDate(start.getDate() - days + 1);
     const min = localDay(start);
     const max = localDay(today);
-    const total = core.emptyMetrics();
+    const total = { ...core.emptyMetrics(), reviews: 0, focus_minutes: 0 };
     for (const [day, replicas] of Object.entries(study.daily_stats)) {
       if (min <= day && day <= max) {
         for (const item of Object.values(unfoldReplicas(replicas))) {
-          for (const key of core.METRICS) total[key] += item[key] || 0;
+          for (const key of DAILY_METRICS) total[key] += item[key] || 0;
         }
       }
     }
@@ -516,7 +520,7 @@
       date.setDate(date.getDate() + index - days + 1);
       const day = localDay(date);
       const totals = sumCounters(Object.values(unfoldReplicas(study.daily_stats[day] || {})), false);
-      const words = totals.words || 0;
+      const words = (totals.words || 0) + (totals.reviews || 0);
       const status = words >= goal ? "met" : words || totals.keystrokes || totals.reviews ? "active" : "none";
       if (status !== "none") active += 1;
       if (index === days - 1) current = consecutive;

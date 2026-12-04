@@ -95,6 +95,35 @@ def masked_letters(answer, mask):
     return set()
 
 
+def meaning_choices(card, pool, rng=None):
+    from random import sample, shuffle
+    select = rng.sample if rng else sample
+    reorder = rng.shuffle if rng else shuffle
+    correct = (card.get("meaning") or "").strip()
+    if not correct:
+        return []
+    seen = {" ".join(correct.split()).lower()}
+    others = []
+    for row in pool:
+        meaning = (row.get("meaning") or "").strip()
+        key = " ".join(meaning.split()).lower()
+        if key and key not in seen:
+            seen.add(key)
+            others.append(meaning)
+    answer = [correct, *select(others, min(3, len(others)))]
+    reorder(answer)
+    return answer
+
+
+def quick_schedule(card, grade, now):
+    stage = card.get("stage", 0)
+    if grade == "known":
+        return {"stage": min(stage + 1, 4), "due": now + SRS_INTERVALS[stage] * 86400}
+    if grade == "fuzzy":
+        return {"stage": stage, "due": now + 86400}
+    return {"stage": 0, "due": now + 600}
+
+
 def score(metrics):
     keys, errors, elapsed = (metrics[key] for key in ("keystrokes", "errors", "elapsed_ms"))
     correct = max(0, keys - errors)

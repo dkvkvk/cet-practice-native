@@ -20,6 +20,7 @@ from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
 from sync_help import SyncHelp, WEB_SYNC_URL
 from ambient_audio import AmbientAudio, PRESETS as AMBIENT_PRESETS
 from command_palette import Command, CommandPalette
+from focus_timer import FocusDialog
 from assistant import AssistantMiniPopup, AssistantPanel, ChatStore
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
@@ -1010,7 +1011,9 @@ class Window(QMainWindow):
         self.ambient = AmbientAudio(self)
         self.ambient.changed.connect(self.refresh_ambient)
         self.ambient_button = button("专注白噪音", self.open_ambient, "Quiet")
-        sidebar_body.addWidget(self.ambient_button)
+        self.focus_dialog = None
+        self.focus_button = button("番茄专注钟", self.open_focus, "Quiet")
+        sidebar_body.addLayout(toolbar(self.ambient_button, self.focus_button))
         sidebar_body.addWidget(divider())
         sidebar_body.addSpacing(5)
         self.status = label("词卡可离线使用", "Muted")
@@ -1273,6 +1276,12 @@ class Window(QMainWindow):
             sound = self.book.study.setting("ambient_sound")
             self.play_ambient("rain" if sound == "off" else sound)
 
+    def open_focus(self):
+        if self.focus_dialog is None:
+            self.focus_dialog = FocusDialog(self)
+        if not self.focus_dialog.isVisible():
+            self.focus_dialog.open_panel()
+
     def open_ambient(self):
         dialog = QDialog(QApplication.activeWindow() or self)
         dialog.setWindowTitle("专注白噪音")
@@ -1367,6 +1376,7 @@ class Window(QMainWindow):
                  for key, nav in self.navigation.items()]
         pages.append(Command("云端互通", "栏目", self.show_cloud_sync, "sync"))
         actions = [
+            Command("番茄专注钟", "动作", self.open_focus, "focus pomodoro 计时"),
             Command("切换主题", "动作", self.cycle_theme, "theme 暗色 浅色"),
             Command("开始错题重练", "动作", self.redo_command, "redo"),
             Command("开关专注白噪音", "动作", self.toggle_ambient, "ambient white noise"),

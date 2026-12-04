@@ -5,7 +5,7 @@ const path = require("node:path");
 const { createHash, webcrypto } = require("node:crypto");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "study-tools", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
+for (const file of ["vocab-core", "study-tools", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
 const core = VerbaVocabCore;
 const study = VerbaVocabStudy;
 const sync = VerbaSync;
@@ -430,7 +430,7 @@ test("merges chapter LWW, learned union and additive yet idempotent counters", (
   assert.deepEqual(merged.book_progress.CET4_T.learned, ["echo", "other"]);
   assert.deepEqual(study.wordMistakes(merged, "CET4_T", "echo"), { wrong_count: 2, letter_mistakes: { "c>x": 2 } });
   assert.deepEqual(study.dailySummary(merged, 1, new Date(2026, 11, 3, 12)),
-    { keystrokes: 11, errors: 2, words: 2, rounds: 0, elapsed_ms: 1400, accuracy: 82, wpm: 77 });
+    { keystrokes: 11, errors: 2, words: 2, rounds: 0, elapsed_ms: 1400, reviews: 0, focus_minutes: 0, accuracy: 82, wpm: 77 });
 });
 
 test("replica overflow compacts legacy, linked and stale records into at most 32 wire replicas", () => {
@@ -858,7 +858,7 @@ test("Completion markers preserve legacy data and survive a newer edit and repla
   const attempt = { uid: "q", chosen: "A", submitted_at: 7, is_correct: 1, round_finished: true };
   const payload = sync.buildPayload(snapshot, { compositions: [old], attempts: [attempt] });
   const newer = sync.buildPayload(snapshot, { compositions: [next] });
-  assert.equal(payload.version, "3.0.0");
+  assert.equal(payload.version, "3.1.0");
   const result = sync.mergeState(snapshot, payload.web_records, sync.parseBackup(JSON.stringify(newer)));
   assert.deepEqual(result.web_records.compositions, [{ ...next, completed_at: 8 }]);
   assert.deepEqual(result.web_records.attempts, [attempt]);
@@ -937,4 +937,125 @@ test("Offline word lookup fills missing personal fields from cached books and le
     { term: "ECHO", meaning: "回音", ukphone: "ˈekəʊ", usphone: "ˈekoʊ" });
   assert.deepEqual(await dicts.lookupLocalTerm("absent", [], undefined, async () => { throw new Error("DB blocked"); }),
     { term: "absent" });
+});
+
+test("Focus settings validate, pick the latest edit and merge additive replica minutes idempotently", () => {
+  const empty = study.normalize({}, true);
+  assert.equal(study.setting(empty, "focus_minutes"), 25);
+  assert.equal(study.setting(empty, "break_minutes"), 5);
+  assert.equal(study.setting(empty, "focus_auto_stop_ambient"), true);
+  for (const [key, values] of Object.entries({
+    focus_minutes: [4, 121, 6.5, "25", true], break_minutes: [0, 31, 2.5], focus_auto_stop_ambient: [0, "true", null],
+  })) for (const value of values) assert.throws(() => study.normalize({ settings: { [key]: { value, at: 1 } } }, true));
+  assert.throws(() => study.normalize({ daily_stats: { "2026-12-04": { web: { focus_minutes: -1 } } } }, true));
+  const first = study.normalize({}), second = study.normalize({});
+  const date = new Date(2026, 11, 4), day = study.localDay(date);
+  const record = (data, replica, minutes) => study.record(data, replica, "wordbook", null, false, "", { focus_minutes: minutes }, day);
+  record(first, "web", 25);
+  record(first, "web", 5);
+  record(second, "qt", 45);
+  study.setSetting(first, "focus_minutes", 45, 10);
+  study.setSetting(second, "focus_minutes", 5, 20);
+  study.setSetting(second, "break_minutes", 10, 21);
+  study.setSetting(second, "focus_auto_stop_ambient", false, 22);
+  const merged = study.merge(first, second);
+  assert.equal(study.setting(merged, "focus_minutes"), 5);
+  assert.equal(study.setting(merged, "break_minutes"), 10);
+  assert.equal(study.setting(merged, "focus_auto_stop_ambient"), false);
+  assert.equal(study.dailySummary(merged, 1, date).focus_minutes, 75);
+  assert.deepEqual(plain(study.merge(merged, first)), plain(merged));
+  assert.equal(study.dailySummary(merged, 1, new Date(2026, 11, 5)).focus_minutes, 0);
+});
+
+test("Focus timer pauses, finishes each deadline exactly once and skips without credit", () => {
+  const { FocusTimer, FocusChime, finishFocus } = VerbaFocusTimer;
+  let now = 0, autoStop = true;
+  const events = [];
+  const clock = new FocusTimer((phase) => phase === "focus" ? 5 : 1, (phase, minutes) => finishFocus(phase, minutes, {
+    record: (count) => events.push(count), autoStop: () => autoStop,
+    stopAmbient: () => events.push("stop"), chime: () => events.push("tone"),
+  }), () => now);
+  clock.start();
+  now = 120000;
+  clock.pause();
+  now = 800000;
+  assert.equal(clock.remaining(), 180000);
+  assert.equal(clock.tick(), false);
+  clock.start();
+  now = 980000;
+  assert.equal(clock.tick(), true);
+  assert.equal(clock.tick(), false);
+  assert.equal(clock.phase, "break");
+  assert.deepEqual(events, [5, "stop", "tone"]);
+  clock.advance();
+  clock.start();
+  clock.reset();
+  now += 900000;
+  assert.equal(clock.tick(), false);
+  autoStop = false;
+  clock.start();
+  now += 300000;
+  clock.tick();
+  clock.start();
+  now += 60000;
+  clock.tick();
+  assert.deepEqual(events, [5, "stop", "tone", 5, "tone", "tone"]);
+  const chime = new FocusChime({});
+  assert.equal(chime.unlock(), false);
+  assert.equal(chime.play(), false);
+});
+
+test("Meaning choices are distinct, degrade for small books and quick ratings update the existing schedule", () => {
+  const card = { term: "echo", meaning: "回音", stage: 1 };
+  const alternatives = [" 回音 ", "重复", "重试", "重复 ", "", "修订", "习惯"].map((meaning) => ({ meaning }));
+  const choices = core.meaningChoices(card, alternatives, () => 0);
+  assert.deepEqual(choices, ["回音", "重复", "重试", "修订"]);
+  assert.deepEqual(core.meaningChoices(card, alternatives.slice(0, 2), () => 0), ["回音", "重复"]);
+  assert.deepEqual(core.meaningChoices({ term: "empty" }, alternatives), []);
+  core.rateQuick(card, "known", 5);
+  assert.deepEqual([card.stage, card.due, card.reviewed_at], [2, 259205, 5]);
+  core.rateQuick(card, "fuzzy", 10);
+  assert.deepEqual([card.stage, card.due], [2, 86410]);
+  core.rateQuick(card, "forgot", 20);
+  assert.deepEqual([card.stage, card.due], [0, 620]);
+  const day = new Date(2026, 11, 4), local = study.localDay(day);
+  const data = study.normalize({ daily_stats: { [local]: { a: { words: 19 } } } });
+  study.record(data, "a", "wordbook", card, true, "", { reviews: 1 }, local);
+  study.record(data, "a", "wordbook", card, false, "", {}, local, true);
+  assert.deepEqual(study.wordMistakes(data, "wordbook", "echo"), { wrong_count: 1, letter_mistakes: {} });
+  assert.equal(study.goalCalendar(data, 1, day).attained, 1);
+});
+
+test("Highlights validate offsets, settle tombstone ties and render overlapping text without HTML interpretation", () => {
+  const highlight = { id: "one", paper_key: "p", target: "passage", start: 0, end: 11, text: "sample <img",
+    color: "yellow", note: "<script>text</script>", deleted: false, updated_at: 12 };
+  const overlap = { ...highlight, id: "two", start: 7, end: 12, text: "<img>", color: "blue", updated_at: 13 };
+  const content = "sample <img> safe";
+  const pieces = VerbaHighlights.segments(content, [overlap, highlight]);
+  assert.equal(pieces.map(({ text }) => text).join(""), content);
+  assert.deepEqual(pieces.map((piece) => piece.highlight?.id), ["one", "two", "two", undefined]);
+  const nodes = [];
+  const fakeDocument = {
+    createDocumentFragment: () => ({ append: (node) => nodes.push(node) }),
+    createTextNode: (value) => ({ textContent: value }),
+    createElement: (tag) => ({ tag, dataset: {} }),
+  };
+  const container = { ownerDocument: fakeDocument, replaceChildren() {} };
+  VerbaHighlights.render(container, content, [overlap, highlight], () => {});
+  assert.equal(nodes.map(({ textContent }) => textContent).join(""), content);
+  assert.equal(nodes.some(({ tag }) => tag === "img"), false);
+  assert.match(VerbaHighlights.exportNotes("<title>", [highlight]), /&lt;script&gt;text&lt;\/script&gt;/);
+  const old = { format: sync.LAN_FORMAT, study: null, vocabulary: [] };
+  const snapshot = sync.mergeState(old, {}, null).snapshot;
+  const payload = (row) => sync.buildPayload(snapshot, { highlights: [row] });
+  assert.deepEqual(sync.mergeState(old, {}, sync.parseBackup(JSON.stringify(old))).web_records.highlights, []);
+  const deleted = { ...highlight, deleted: true };
+  const merged = sync.mergeState(snapshot, payload(highlight).web_records, payload(deleted));
+  assert.deepEqual(merged.web_records.highlights, [deleted]);
+  assert.deepEqual(sync.mergeState(merged.snapshot, merged.web_records, payload(highlight)), merged);
+  assert.deepEqual(sync.mergeHighlights([deleted], [highlight]), sync.mergeHighlights([highlight], [deleted]));
+  for (const invalid of [{ color: "red" }, { start: -1 }, { end: 9 }, { deleted: "true" }, { note: null }, { target: "question" }]) {
+    assert.throws(() => sync.parseBackup(JSON.stringify({ ...payload(highlight), web_records: { highlights: [{ ...highlight, ...invalid }] } })),
+      /web_records.highlights/);
+  }
 });

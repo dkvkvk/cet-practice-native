@@ -56,6 +56,7 @@
         attempts: [],
         mastery: [],
         compositions: [],
+        highlights: [],
       },
       ai: {
         baseUrl: "https://api.openai.com/v1",
@@ -77,6 +78,7 @@
     };
   }
 
+  let focusControls;
   let hadStoredState = false;
   let lastSavedState = null;
   let state = loadState();
@@ -155,6 +157,7 @@
         if (progress) state.snapshot.vocab_study = window.VerbaVocabStudy.merge(state.snapshot.vocab_study, progress);
         const records = window.VerbaSync.normalizeWebRecords(outside.webRecords);
         state.webRecords.compositions = window.VerbaSync.mergeCompositions(state.webRecords.compositions, records.compositions);
+        state.webRecords.highlights = window.VerbaSync.mergeHighlights(state.webRecords.highlights, records.highlights);
       } catch { /* The current state remains available if external storage is unreadable. */ }
     }
   }
@@ -364,7 +367,8 @@
       mistakes: renderMistakes,
       analytics: renderAnalytics,
       assistant: renderAssistant,
-      sync: renderSync,
+      sync: (page) => window.VerbaSyncPage.render(page,
+        { state, escapeHtml, openSyncHelp, saveState, showToast, applyAppearance, exportBackup }),
       settings: renderSettings,
     };
     (renderers[state.page] || renderToday)(root);
@@ -377,7 +381,9 @@
     const study = state.snapshot.vocab_study || scores.normalize({});
     const today = new Date();
     const goal = scores.setting(study, "daily_goal");
-    const words = scores.dailySummary(study, 1, today).words;
+    const daily = scores.dailySummary(study, 1, today);
+    const words = daily.words + daily.reviews;
+    const goalCaption = daily.reviews ? "今日已练" : "今日已拼";
     const target = scores.setting(study, "exam_target");
     const examDate = scores.setting(study, "exam_date");
     const day = scores.localDay(today);
@@ -390,7 +396,7 @@
       state.webRecords.compositions, allPapers(), day, scores.localDay);
     const done = tools.checklist({ words, goal, due: s.due, cards: s.cards, questions, errors, practice });
     const tasks = [
-      ["词汇温故", `${s.due} 张到期 · 今日已拼 ${words} / ${goal} 词`, "开始温故"],
+      ["词汇温故", `${s.due} 张到期 · ${goalCaption} ${words} / ${goal} 词`, "开始温故"],
       ["错题与错词", `${questions} 道待攻克错题 · ${errors} 个待攻克错词`, questions ? "重练错题" : errors ? "打开错词本" : "查看错题"],
       ["真题与写译", practice ? "今天已完成练习" : "完成一套真题或一篇写译", "进入案台"],
     ];
@@ -428,8 +434,9 @@
         </ul>
       </section>
       <div class="card daily-goal-card">
-        <label for="daily-goal-progress">今日已拼 ${words} / ${goal} 词 · 连续 ${scores.studyStreak(study, today)} 天</label>
+        <label for="daily-goal-progress">${goalCaption} ${words} / ${goal} 词 · 连续 ${scores.studyStreak(study, today)} 天</label>
         <progress id="daily-goal-progress" max="${goal}" value="${Math.min(words, goal)}"></progress>
+        <p id="today-focus">${focusSummary(study)}</p>
       </div>
 
       <div class="metrics-grid">
@@ -498,141 +505,6 @@
 
   function renderVocab(root) {
     vocabularyPage.render(root);
-  }
-
-  function createListeningPanel(paper) {
-    const panel = document.createElement("section");
-    panel.className = "card listening-panel";
-    panel.innerHTML = `
-      <h2 class="card-title">听力精听</h2>
-      <div class="row">
-        <button type="button" data-audio-open class="btn-secondary">打开听力音频</button>
-        <input type="file" accept="audio/*,.m4a" hidden>
-        ${paper.listening_file ? `<a class="sidebar-help-btn" href="https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0"
-          target="_blank" rel="noopener">下载听力素材</a>
-        <span class="mono listening-file">${escapeHtml(paper.listening_file)}</span>` : ""}
-      </div>
-      <audio controls preload="metadata" aria-label="听力音频"></audio>
-      <div class="row listening-controls">
-        <label>倍速 <select class="select-control" aria-label="听力播放速度" data-rate>
-          <option value="0.75">0.75×</option><option value="1" selected>1.0×</option><option value="1.25">1.25×</option>
-        </select></label>
-        <button type="button" class="btn-quiet" data-seek="-3">快退 3 秒</button>
-        <button type="button" class="btn-quiet" data-seek="3">快进 3 秒</button>
-        <button type="button" class="btn-secondary" data-marker="a">设 A 点</button>
-        <button type="button" class="btn-secondary" data-marker="b">设 B 点</button>
-        <button type="button" class="btn-quiet" data-clear>清除复读</button>
-        <span class="mono" data-range></span>
-      </div>
-      <div role="status" data-audio-status></div>`;
-    const audio = panel.querySelector("audio");
-    if (paper.audio_url) audio.src = paper.audio_url;
-    const file = panel.querySelector("input");
-    const rate = panel.querySelector("[data-rate]");
-    const jumps = Array.from(panel.querySelectorAll("[data-seek]"));
-    const setA = panel.querySelector('[data-marker="a"]');
-    const setB = panel.querySelector('[data-marker="b"]');
-    const clear = panel.querySelector("[data-clear]");
-    const range = panel.querySelector("[data-range]");
-    const status = panel.querySelector("[data-audio-status]");
-    const ready = () => Number.isFinite(audio.duration) && audio.duration > 0;
-    let a = null;
-    let b = null;
-    let url = "";
-    let frame = 0;
-    const active = () => ready() && a !== null && b !== null && b <= audio.duration;
-    const position = (point) => Math.max(0, Math.min(point, audio.duration));
-    const stamp = (time) => {
-      if (time === null) return "—";
-      const tenths = Math.floor(time * 10);
-      return String(Math.floor(tenths / 600)).padStart(2, "0") + ":" + ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
-    };
-    function refresh() {
-      for (const control of [...jumps, setA]) control.disabled = !ready();
-      setB.disabled = !ready() || a === null;
-      clear.disabled = a === null;
-      range.textContent = `A ${stamp(a)} · B ${stamp(b)}`;
-    }
-    function repeat() {
-      if (active() && !audio.seeking && audio.currentTime >= b) audio.currentTime = a;
-    }
-    function tick() {
-      repeat();
-      frame = active() && !audio.paused ? requestAnimationFrame(tick) : 0;
-    }
-    function syncLoop() {
-      cancelAnimationFrame(frame);
-      frame = active() && !audio.paused ? requestAnimationFrame(tick) : 0;
-    }
-    function clearMarkers() {
-      a = b = null;
-      status.textContent = "";
-      refresh();
-      syncLoop();
-    }
-    panel.querySelector("[data-audio-open]").onclick = () => file.click();
-    file.onchange = () => {
-      const selected = file.files[0];
-      if (!selected) return;
-      file.value = "";
-      audio.pause();
-      if (url) URL.revokeObjectURL(url);
-      url = URL.createObjectURL(selected);
-      audio.src = url;
-      audio.playbackRate = Number(rate.value);
-      clearMarkers();
-    };
-    rate.onchange = () => {
-      audio.defaultPlaybackRate = audio.playbackRate = Number(rate.value);
-    };
-    for (const jump of jumps) {
-      jump.onclick = () => { if (ready()) audio.currentTime = position(audio.currentTime + Number(jump.dataset.seek)); };
-    }
-    setA.onclick = () => {
-      a = audio.currentTime;
-      if (b !== null && b - a < 0.3) b = null;
-      status.textContent = "";
-      refresh();
-      syncLoop();
-    };
-    setB.onclick = () => {
-      if (audio.currentTime - a < 0.3) {
-        status.textContent = "B 点须至少晚于 A 点 0.3 秒。";
-        return;
-      }
-      b = audio.currentTime;
-      audio.currentTime = a;
-      status.textContent = "";
-      refresh();
-      syncLoop();
-    };
-    clear.onclick = clearMarkers;
-    audio.addEventListener("loadedmetadata", refresh);
-    audio.addEventListener("durationchange", refresh);
-    audio.addEventListener("timeupdate", () => { if (!audio.paused) repeat(); });
-    audio.addEventListener("play", () => {
-      if (active() && (audio.currentTime < a || audio.currentTime >= b)) audio.currentTime = a;
-      syncLoop();
-    });
-    audio.addEventListener("pause", syncLoop);
-    audio.addEventListener("ended", () => {
-      if (active()) {
-        audio.currentTime = a;
-        audio.play().catch(() => {});
-      }
-    });
-    audio.addEventListener("error", () => { status.textContent = "无法播放此音频，请选择其他文件。"; });
-    refresh();
-    return {
-      panel,
-      key: paper.paper_key,
-      pause: () => audio.pause(),
-      dispose: () => {
-        audio.pause();
-        cancelAnimationFrame(frame);
-        if (url) URL.revokeObjectURL(url);
-      },
-    };
   }
 
   function setMastery(uid, resolved) {
@@ -732,94 +604,6 @@
     }, 250);
   }
 
-  function bindWordCollector(root, paper) {
-    const panel = root.querySelector("#workbench-collector");
-    const meaning = panel.querySelector("input");
-    let current = null;
-    let frame = 0;
-    const hide = () => { current = null; panel.hidden = true; };
-    const collect = () => {
-      const selection = window.getSelection();
-      if (!selection.rangeCount || selection.isCollapsed) {
-        if (!panel.contains(document.activeElement)) hide();
-        return;
-      }
-      const range = selection.getRangeAt(0);
-      const element = (node) => node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-      const source = element(range.startContainer).closest("[data-word-source]");
-      const term = selection.toString().replace(/\s+/g, " ").trim();
-      if (!source || !root.contains(source) || !source.contains(element(range.endContainer)) ||
-          !/^[A-Za-z][A-Za-z0-9'’ -]{0,159}$/.test(term)) return;
-      const leading = range.cloneRange();
-      leading.selectNodeContents(source);
-      leading.setEnd(range.startContainer, range.startOffset);
-      const from = leading.toString().length;
-      const question = source.closest(".question-box");
-      const context = { paper_key: paper.paper_key, title: paper.title, uid: question?.dataset.uid || paper.paper_key,
-        sentence: tools.selectionSentence(source.textContent, from, from + range.toString().length), section: paper.section };
-      if (!panel.hidden && current?.term === term && current.context.sentence === context.sentence && current.context.uid === context.uid) return;
-      const card = current = { term, context };
-      const box = range.getBoundingClientRect();
-      panel.querySelector("strong").textContent = term;
-      panel.querySelector("[data-phones]").textContent = "";
-      meaning.value = "";
-      panel.hidden = false;
-      const width = panel.offsetWidth, height = panel.offsetHeight;
-      panel.style.left = Math.max(8, Math.min(innerWidth - width - 8, box.left)) + "px";
-      panel.style.top = (box.bottom + height + 8 <= innerHeight ? box.bottom + 6 : Math.max(8, box.top - height - 6)) + "px";
-      const fill = (entry) => {
-        if (!entry || current !== card) return;
-        card.usphone ||= entry.usphone;
-        card.ukphone ||= entry.ukphone;
-        if (!meaning.value && !card.edited) meaning.value = entry.meaning || "";
-        panel.querySelector("[data-phones]").textContent = [card.usphone && "美 /" + card.usphone + "/",
-          card.ukphone && "英 /" + card.ukphone + "/"].filter(Boolean).join(" · ");
-      };
-      window.VerbaDicts.lookupLocalTerm(term, state.snapshot.vocabulary, fill).then(fill);
-    };
-    meaning.oninput = () => { if (current) current.edited = true; };
-    panel.querySelector("[data-preview-word]").onclick = () => {
-      if (current) collectorSpeech.speakOffline(current.term, skills.setting(study(), "accent"));
-    };
-    panel.onsubmit = (event) => {
-      event.preventDefault();
-      if (!current) return;
-      const { context, term, usphone, ukphone } = current;
-      const core = window.VerbaVocabCore;
-      const existing = state.snapshot.vocabulary.find((row) => core.wordKey(row.term) === core.wordKey(term));
-      const result = { term, meaning: meaning.value, usphone, ukphone, contexts: [context] };
-      window.VerbaVocabPage.addWords(state.snapshot.vocabulary, [result]);
-      if (existing && meaning.value.trim() !== existing.meaning) {
-        existing.meaning = meaning.value.trim();
-        existing.updated_at = Date.now() / 1000;
-      }
-      saveState();
-      hide();
-      window.getSelection().removeAllRanges();
-      showToast("已收入生词本");
-    };
-    root.onpointerup = (event) => {
-      if (panel.contains(event.target)) return;
-      if (!event.target.closest("[data-word-source]")) { hide(); return; }
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(collect);
-    };
-    root.ondblclick = (event) => {
-      if (event.target.closest("[data-word-source]")) collect();
-    };
-    root.onkeydown = (event) => {
-      if (event.key === "Escape" && !panel.hidden) {
-        hide();
-        event.stopPropagation();
-      }
-    };
-    root.querySelector("#grab-selection-btn").onclick = collect;
-    root.scanSelection = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(collect);
-    };
-  }
-
   function renderWorkbench(root) {
     const papers = allPapers();
     const paper = paperByKey(state.activePaperKey);
@@ -859,16 +643,22 @@
       ${mockMarkup()}
       <form id="workbench-collector" class="selection-card" aria-label="收入生词本" hidden>
         <div class="row"><strong></strong><span data-phones></span></div>
-        <div class="row"><input class="input-control" aria-label="中文释义" maxlength="3000" placeholder="中文释义（可选）">
+        <div class="row" data-collect-word><input class="input-control" aria-label="中文释义" maxlength="3000" placeholder="中文释义（可选）">
           <button class="btn-secondary" type="button" data-preview-word>朗读试听</button>
           <button class="btn-primary" type="submit">收入生词本</button></div>
+        <div class="row" data-highlight-tools aria-label="荧光标注">
+          <button type="button" class="btn-quiet" data-mark-color="yellow" aria-label="荧光标注 · 黄色">黄</button>
+          <button type="button" class="btn-quiet" data-mark-color="green" aria-label="荧光标注 · 绿色">绿</button>
+          <button type="button" class="btn-quiet" data-mark-color="blue" aria-label="荧光标注 · 蓝色">蓝</button>
+          <button type="button" class="btn-secondary" data-highlight-note>附带札记</button>
+        </div>
       </form>
       <div id="workbench-listening" hidden></div>
       <div class="workbench-grid">
         <div class="card">
           <h2 class="card-title">原文精读</h2>
-          <div id="passage-area" class="passage-body" data-word-source>${escapeHtml(paper.passage)}</div>
-          ${paper.transcript ? `<details><summary>听力原文</summary><div data-word-source class="passage-body">${escapeHtml(paper.transcript)}</div></details>` : ""}
+          <div id="passage-area" class="passage-body" data-word-source data-highlight-target="passage"></div>
+          ${paper.transcript ? '<details><summary>听力原文</summary><div data-word-source data-highlight-target="transcript" class="passage-body"></div></details>' : ""}
           <hr class="divider" />
           <label class="nav-group-label" for="paper-note">随篇札记</label>
           <textarea id="paper-note" class="textarea-control" placeholder="记录句式拆解或生词搭配…">${escapeHtml(
@@ -877,6 +667,24 @@
           <div class="row" style="margin-top:8px;">
             <button id="save-note-btn" class="btn-secondary">保存札记</button>
           </div>
+          <section class="highlight-summary" aria-labelledby="highlight-summary-title">
+            <div class="row space-between"><h3 id="highlight-summary-title" class="card-title">本卷标注与札记</h3>
+              <button type="button" class="btn-secondary" id="export-highlights">导出精读笔记</button></div>
+            <ul id="highlight-list"></ul>
+          </section>
+          <dialog class="quick-dialog" id="highlight-editor" aria-labelledby="highlight-title">
+            <form class="highlight-editor-form">
+              <div class="row space-between"><h2 id="highlight-title" class="card-title">荧光标注与札记</h2>
+                <button type="button" class="btn-quiet" data-highlight-close>关闭</button></div>
+              <blockquote></blockquote>
+              <label for="highlight-color">颜色</label>
+              <select id="highlight-color" class="select-control"><option value="yellow">黄</option><option value="green">绿</option><option value="blue">蓝</option></select>
+              <label for="highlight-note">随堂札记</label>
+              <textarea id="highlight-note" class="textarea-control" maxlength="4000" rows="4"></textarea>
+              <div class="row"><button class="btn-primary" type="submit">保存标注</button>
+                <button class="btn-quiet" type="button" data-highlight-remove>删除标注</button></div>
+            </form>
+          </dialog>
         </div>
 
         <div>
@@ -931,7 +739,7 @@
     }
     if (listeningPanel?.key !== paper.paper_key) {
       listeningPanel?.dispose();
-      listeningPanel = paper.listening_file || paper.audio_url ? createListeningPanel(paper) : null;
+      listeningPanel = paper.listening_file || paper.audio_url ? window.VerbaListening.createListeningPanel(paper, escapeHtml) : null;
     }
     if (listeningPanel) {
       const shelf = document.getElementById("workbench-listening");
@@ -946,7 +754,9 @@
       renderPage();
     };
 
-    bindWordCollector(root, paper);
+    window.VerbaWordCollector.bind(root, paper, {
+      state, tools, collectorSpeech, skills, study, saveState, showToast, sync: window.VerbaSync, mergeSavedProgress,
+    });
     const input = document.getElementById("import-paper-input");
     document.getElementById("import-paper-btn").onclick = () => input.click();
     input.onchange = async () => {
@@ -1232,6 +1042,9 @@
         <div class="metric-card"><div class="metric-value">${reviewedCards}</div><div class="metric-label">已温故词卡</div></div>
         <div class="metric-card"><div class="metric-value">${s.desktopSessions}</div><div class="metric-label">同步到的桌面练习</div></div>
       </div>
+      <section class="card" aria-labelledby="analytics-focus">
+        <h2 class="card-title" id="analytics-focus">专注时长</h2><p>${focusSummary(study)}</p>
+      </section>
       <section class="card" aria-labelledby="readiness-title">
         <h2 class="card-title" id="readiness-title">备考准备度总览</h2>
         <dl class="readiness-grid">
@@ -1249,7 +1062,7 @@
           </div>
         </div>
         <p>每天 ${goals.goal} 词 · 达标 ${goals.attained} 天（${goals.rate}%）· 当前连续 ${goals.current} 天 · 最长连续 ${goals.longest} 天</p>
-        <ul class="spelling-heatmap goal-calendar" aria-label="每日拼写目标">
+        <ul class="spelling-heatmap goal-calendar" aria-label="每日词汇目标">
           ${goals.entries.map(({ day, words, status }) => {
             const detail = day + " · " + goalStatus[status] + " · " + words + " / " + goals.goal + " 词";
             return `<li data-status="${status}" title="${detail}" aria-label="${detail}">${day.slice(5).replace("-", "/")}</li>`;
@@ -1639,253 +1452,6 @@
     workshopTimer = setInterval(showClock, 250);
   }
 
-  function renderSync(root) {
-    const c = state.cloud;
-    root.innerHTML = `
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">云端互通</h1>
-          <p class="page-sub">使用 GitHub Personal Access Token 登录，借用免费私密 Gist 或私有仓库与桌面端双向互通学习数据。</p>
-        </div>
-        <div class="row">
-          <button id="open-sync-help-page-btn" class="btn-secondary" type="button">数据互传教程</button>
-        </div>
-      </div>
-
-      <div class="sync-guide-strip">
-        <div>
-          <strong>第一次在多端同步？</strong>
-          <span class="muted">选「私密 Gist」无需建仓库，生成一个 Token 即可与桌面版合并单词本与记录；也可不登录直接导出/导入 JSON。</span>
-        </div>
-        <div class="row">
-          <button id="sync-strip-cloud-btn" class="btn-quiet" type="button">5 步配置 GitHub 同步</button>
-          <button id="sync-strip-file-btn" class="btn-quiet" type="button">离线文件说明</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2 class="card-title">1. GitHub 账号与存储仓库设置</h2>
-        <div class="form-grid">
-          <label for="cloud-mode">存储后端</label>
-          <select id="cloud-mode" class="select-control">
-            <option value="gist" ${c.mode === "gist" ? "selected" : ""}>GitHub 私密 Gist（零配置，自动读写 verba-folio-sync.json）</option>
-            <option value="repo" ${c.mode === "repo" ? "selected" : ""}>GitHub 私有仓库（owner/repo，与桌面端共用）</option>
-          </select>
-
-          <label for="cloud-token">GitHub Token</label>
-          <div>
-            <input id="cloud-token" type="password" class="input-control" value="${escapeHtml(c.token)}" placeholder="ghp_... 或 github_pat_...（需勾选 gist 或 repo 权限）" />
-            <div class="row space-between" style="margin-top:6px;">
-              <span class="muted">只需在 GitHub 生成一次令牌，自动预设好权限。</span>
-              <div class="row" style="gap:12px;">
-                <a id="token-help-link" class="repo-link" href="https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync" target="_blank" rel="noopener">一键创建 Gist Token (gist) ↗</a>
-                <a class="repo-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener">管理已有 Token ↗</a>
-              </div>
-            </div>
-          </div>
-
-          <label id="gist-row-label" for="cloud-gist-id">Gist ID</label>
-          <input id="cloud-gist-id" class="input-control" value="${escapeHtml(c.gistId)}" placeholder="可留空，首次同步自动定位/创建私密 Gist" />
-
-          <label id="repo-row-label" for="cloud-repo">私有仓库</label>
-          <div id="repo-input-wrap">
-            <input id="cloud-repo" class="input-control" value="${escapeHtml(c.repo)}" placeholder="owner/repo（例如 alice/verba-folio-data）" />
-            <div class="row space-between" style="margin-top:6px;">
-              <span class="muted">需先在 GitHub 建好 Private 仓库。</span>
-              <a class="repo-link" href="https://github.com/new" target="_blank" rel="noopener">前往新建私有仓库 ↗</a>
-            </div>
-          </div>
-
-          <label id="branch-row-label" for="cloud-branch">分支</label>
-          <input id="cloud-branch" class="input-control" value="${escapeHtml(c.branch || "main")}" placeholder="main" />
-        </div>
-
-        <p id="cloud-status-line" class="muted" style="margin-top:12px;">
-          ${c.user ? `当前已绑定 GitHub 账号：@${escapeHtml(c.user)}` : "Token 仅保存在当前浏览器 localStorage 中，不经过任何第三方服务器。"}
-        </p>
-
-        <div class="row" style="margin-top:12px;">
-          <button id="cloud-verify-btn" class="btn-secondary">登录验证</button>
-          <button id="cloud-sync-btn" class="btn-primary">双向同步（推荐）</button>
-          <button id="cloud-pull-btn" class="btn-secondary">仅拉取云端</button>
-          <button id="cloud-push-btn" class="btn-secondary">仅上传网页端</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="row space-between" style="margin-bottom:8px;">
-          <h2 class="card-title" style="margin:0;">2. 离线文件互传（兼容桌面端 JSON 备份）</h2>
-          <button id="sync-file-help-btn" class="btn-quiet" type="button">文件互传注意事项</button>
-        </div>
-        <p class="muted">如暂不配置 Token，也可直接导出互通 JSON 或导入 Windows 桌面端「导出备份」的 .json 文件（所有导入均为合并）。</p>
-        <div class="row">
-          <button id="export-json-btn" class="btn-secondary">导出本地备份 JSON</button>
-          <label class="btn-secondary" style="display:inline-block; cursor:pointer;">
-            导入桌面端备份 JSON
-            <input id="import-json-input" type="file" accept=".json" class="hidden" />
-          </label>
-        </div>
-      </div>
-    `;
-
-    document.getElementById("open-sync-help-page-btn").onclick = () => openSyncHelp("overview");
-    document.getElementById("sync-strip-cloud-btn").onclick = () => openSyncHelp("cloud");
-    document.getElementById("sync-strip-file-btn").onclick = () => openSyncHelp("file");
-    document.getElementById("sync-file-help-btn").onclick = () => openSyncHelp("file");
-
-    const toggleRows = () => {
-      const mode = document.getElementById("cloud-mode").value;
-      const isRepo = mode === "repo";
-      document.getElementById("gist-row-label").classList.toggle("hidden", isRepo);
-      document.getElementById("cloud-gist-id").classList.toggle("hidden", isRepo);
-      document.getElementById("repo-row-label").classList.toggle("hidden", !isRepo);
-      document.getElementById("repo-input-wrap").classList.toggle("hidden", !isRepo);
-      document.getElementById("branch-row-label").classList.toggle("hidden", !isRepo);
-      document.getElementById("cloud-branch").classList.toggle("hidden", !isRepo);
-      const tokenLink = document.getElementById("token-help-link");
-      if (tokenLink && window.VerbaGuide) {
-        tokenLink.href = window.VerbaGuide.tokenCreateUrl(mode);
-        tokenLink.textContent = isRepo ? "一键创建仓库 Token (repo) ↗" : "一键创建 Gist Token (gist) ↗";
-      }
-    };
-    const saveCloudInputs = () => {
-      state.cloud.mode = document.getElementById("cloud-mode").value;
-      state.cloud.token = document.getElementById("cloud-token").value.trim();
-      state.cloud.gistId = document.getElementById("cloud-gist-id").value.trim();
-      state.cloud.repo = document.getElementById("cloud-repo").value.trim();
-      state.cloud.branch = document.getElementById("cloud-branch").value.trim() || "main";
-      saveState();
-    };
-    document.getElementById("cloud-mode").onchange = () => { saveCloudInputs(); toggleRows(); };
-    toggleRows();
-
-    const statusLine = document.getElementById("cloud-status-line");
-    const gistField = document.getElementById("cloud-gist-id");
-    const setStatus = (msg) => {
-      statusLine.textContent = msg;
-      if (statusLine.isConnected) showToast(msg);
-    };
-
-    document.getElementById("cloud-verify-btn").onclick = async () => {
-      try {
-        saveCloudInputs();
-        const user = await window.VerbaSync.verifyToken(state.cloud.token);
-        state.cloud.user = user.login;
-        saveState();
-        setStatus(`验证成功：@${user.login}`);
-      } catch (e) {
-        setStatus(e.message);
-      }
-    };
-
-    document.getElementById("cloud-pull-btn").onclick = async () => {
-      try {
-        saveCloudInputs();
-        const res = state.cloud.mode === "repo"
-          ? await window.VerbaSync.pullRepo(state.cloud.token, state.cloud.repo, state.cloud.branch)
-          : await window.VerbaSync.pullGist(state.cloud.token, state.cloud.gistId);
-        if (res.gist_id) {
-          state.cloud.gistId = res.gist_id;
-          gistField.value = res.gist_id;
-        }
-        if (!res.payload) {
-          setStatus("云端尚无同步文件，可点击「双向同步」首次创建。");
-          return;
-        }
-        const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, res.payload);
-        state.snapshot = merged.snapshot;
-        state.webRecords = merged.web_records;
-        applyAppearance();
-        state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
-        saveState();
-        setStatus(`已拉取并合并：词卡 ${state.snapshot.vocabulary.length} 条 · 桌面练习 ${(state.snapshot.study && state.snapshot.study.sessions ? state.snapshot.study.sessions.length : 0)} 次。`);
-      } catch (e) {
-        setStatus(e.message);
-      }
-    };
-
-    document.getElementById("cloud-push-btn").onclick = async () => {
-      try {
-        saveCloudInputs();
-        const payload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, state.cloud.user);
-        const res = state.cloud.mode === "repo"
-          ? await window.VerbaSync.pushRepo(state.cloud.token, state.cloud.repo, payload, state.cloud.branch)
-          : await window.VerbaSync.pushGist(state.cloud.token, payload, state.cloud.gistId);
-        if (res.gist_id) {
-          state.cloud.gistId = res.gist_id;
-          gistField.value = res.gist_id;
-        }
-        state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
-        saveState();
-        setStatus("已将网页端最新进度上传至 GitHub。");
-      } catch (e) {
-        setStatus(e.message);
-      }
-    };
-
-    document.getElementById("cloud-sync-btn").onclick = async () => {
-      try {
-        saveCloudInputs();
-        if (!state.cloud.user) {
-          const user = await window.VerbaSync.verifyToken(state.cloud.token);
-          state.cloud.user = user.login;
-        }
-        const remote = state.cloud.mode === "repo"
-          ? await window.VerbaSync.pullRepo(state.cloud.token, state.cloud.repo, state.cloud.branch)
-          : await window.VerbaSync.pullGist(state.cloud.token, state.cloud.gistId);
-        if (remote.gist_id) {
-          state.cloud.gistId = remote.gist_id;
-          gistField.value = remote.gist_id;
-        }
-        const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, remote.payload);
-        state.snapshot = merged.snapshot;
-        state.webRecords = merged.web_records;
-        applyAppearance();
-        const mergedPayload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, state.cloud.user);
-        const saved = state.cloud.mode === "repo"
-          ? await window.VerbaSync.pushRepo(state.cloud.token, state.cloud.repo, mergedPayload, state.cloud.branch, undefined, remote.sha)
-          : await window.VerbaSync.pushGist(state.cloud.token, mergedPayload, state.cloud.gistId);
-        if (saved.gist_id) {
-          state.cloud.gistId = saved.gist_id;
-          gistField.value = saved.gist_id;
-        }
-        state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
-        saveState();
-        setStatus(`双向互通完成：共 ${state.snapshot.vocabulary.length} 条词卡 · 桌面练习 ${(state.snapshot.study && state.snapshot.study.sessions ? state.snapshot.study.sessions.length : 0)} 次 · 网页作答 ${state.webRecords.attempts.length} 次。`);
-      } catch (e) {
-        setStatus(e.message);
-      }
-    };
-
-    document.getElementById("export-json-btn").onclick = exportBackup;
-
-    document.getElementById("import-json-input").onchange = async (e) => {
-      const file = e.target.files && e.target.files[0];
-      e.target.value = "";
-      if (!file) return;
-      try {
-        if (file.size > 32 * 1024 * 1024) throw new Error("备份文件超过 32 MiB。");
-        const parsed = window.VerbaSync.parseBackup(await file.text());
-        const before = state.snapshot, records = state.webRecords;
-        const merged = window.VerbaSync.mergeState(before, records, parsed);
-        const cards = new Map(before.vocabulary.map((card) => [window.VerbaVocabCore.wordKey(card.term), JSON.stringify(card)]));
-        const changed = merged.snapshot.vocabulary.filter((card) => cards.get(window.VerbaVocabCore.wordKey(card.term)) !== JSON.stringify(card)).length;
-        state.snapshot = merged.snapshot;
-        state.webRecords = merged.web_records;
-        try { saveState(); } catch (error) {
-          state.snapshot = before;
-          state.webRecords = records;
-          if (error.name === "QuotaExceededError") throw new Error("浏览器存储空间不足，原有学习记录已保留。");
-          throw error;
-        }
-        applyAppearance();
-        setStatus(`已合并导入备份 · 新增或更新 ${changed} 张词卡 · 桌面练习 ${state.snapshot.study?.sessions.length || 0} 次 · 网页作答 ${state.webRecords.attempts.length} 次 · 掌握状态 ${state.webRecords.mastery.length} 条`);
-      } catch (err) {
-        setStatus(`导入失败：${err.message}`);
-      }
-    };
-  }
-
   function renderSettings(root) {
     root.innerHTML = `
       <div class="page-header">
@@ -2041,6 +1607,10 @@
     return playAmbient(sound === "off" ? "rain" : sound);
   }
 
+  function focusSummary(data) {
+    return `今日专注 ${skills.dailySummary(data, 1).focus_minutes} 分钟 · 近 14 天 ${skills.dailySummary(data, 14).focus_minutes} 分钟 · 近 30 天 ${skills.dailySummary(data, 30).focus_minutes} 分钟`;
+  }
+
   function commandEntries() {
     const redoPending = () => {
       const rows = currentMistakes({ kind: "wrong", paper: "", query: "", pending: true });
@@ -2054,6 +1624,7 @@
     const action = (title, tags, run) => ({ title, tags, run, kind: "动作" });
     return [
       ...columns,
+      action("番茄专注钟", "focus pomodoro 计时", () => focusControls.open()),
       action("切换主题", "theme 暗色 浅色", cycleTheme),
       action("开始错题重练", "redo", redoPending),
       action("开关专注白噪音", "ambient white noise", toggleAmbient),
@@ -2078,74 +1649,7 @@
   }
 
   function bindGlobalControls() {
-    const dialog = document.getElementById("commands");
-    const search = document.getElementById("command-query");
-    const list = document.getElementById("command-results");
-    const empty = document.getElementById("command-empty");
-    let entries = [], results = [], selected = 0, previousFocus = null, restore = false;
-    const select = (index) => {
-      if (!results.length) return;
-      selected = (index + results.length) % results.length;
-      for (const [i, row] of [...list.children].entries()) row.setAttribute("aria-selected", i === selected);
-      const row = list.children[selected];
-      search.setAttribute("aria-activedescendant", row.id);
-      row.scrollIntoView({ block: "nearest" });
-    };
-    const render = () => {
-      results = tools.searchCommands(entries, search.value);
-      list.innerHTML = results.map((row, index) => `<li role="option" id="command-result-${index}" data-command="${index}">
-        <span>${escapeHtml(row.title)}</span><small>${row.kind}</small></li>`).join("");
-      empty.hidden = results.length > 0;
-      search.removeAttribute("aria-activedescendant");
-      select(0);
-    };
-    const run = (index) => {
-      if (!results[index]) return;
-      restore = false;
-      dialog.close();
-      results[index].run();
-    };
-    const open = (from = document.activeElement) => {
-      if (document.querySelector("dialog[open]")) return;
-      previousFocus = from;
-      restore = true;
-      entries = commandEntries();
-      search.value = "";
-      dialog.showModal();
-      search.focus();
-      render();
-    };
-    for (const button of document.querySelectorAll("[data-commands]")) button.onclick = () => open(button);
-    document.addEventListener("keydown", (event) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k" && !event.isComposing) {
-        event.preventDefault();
-        if (!event.repeat) open();
-      }
-    });
-    document.getElementById("command-close").onclick = () => dialog.close();
-    dialog.addEventListener("close", () => {
-      if (dialog.open) return;
-      if (restore && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
-      entries = results = [];
-    });
-    search.oninput = render;
-    search.onkeydown = (event) => {
-      if (event.isComposing) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        dialog.close();
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        select(selected + (event.key === "ArrowDown" ? 1 : -1));
-      } else if (event.key === "Enter") {
-        event.preventDefault();
-        run(selected);
-      }
-    };
-    list.onclick = (event) => {
-      const row = event.target.closest("[data-command]");
-      if (row) run(Number(row.dataset.command));
-    };
+    window.VerbaPalette.bind(commandEntries, tools.searchCommands, escapeHtml);
 
     const ambientDialog = document.getElementById("ambient-dialog");
     const preset = document.getElementById("ambient-preset");
@@ -2168,6 +1672,21 @@
   function init() {
     applyAppearance();
     bindGlobalControls();
+    focusControls = window.VerbaFocusTimer.bind({
+      setting: (key) => skills.setting(study(), key),
+      saveSettings: (values) => {
+        for (const [key, value] of Object.entries(values)) skills.setSetting(study(), key, value);
+        saveState();
+      },
+      record: (minutes) => {
+        mergeSavedProgress();
+        skills.record(study(), vocabularyPage.device, skills.PERSONAL_BOOK, null, false, "", { focus_minutes: minutes });
+        try { saveState(); } catch (error) { showToast("专注记录暂存在当前页面：" + error.message); }
+        if (state.page === "today" || state.page === "analytics") renderPage();
+      },
+      stopAmbient: () => { ambient.stop(); refreshAmbient(); },
+      notify: showToast,
+    });
     let currentDay = skills.localDay();
     const refreshDay = () => {
       const day = skills.localDay();

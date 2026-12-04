@@ -22,7 +22,7 @@ MAX_PAIRS = 64
 REPLICA = re.compile(r"[a-z0-9-]{1,32}", re.ASCII)
 LETTER_PAIR = re.compile(r"[ -~]>[ -~]", re.ASCII)
 LOCAL_BOOK = re.compile(r"local-[0-9a-f]{64}", re.ASCII)
-DAILY_METRICS = (*METRICS, "reviews")
+DAILY_METRICS = (*METRICS, "reviews", "focus_minutes")
 SETTINGS = {
     "accent": "us", "auto_read": False, "repeat_audio": False, "key_sound": True, "error_sound": False,
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
@@ -30,6 +30,7 @@ SETTINGS = {
     "key_sound_style": "mechanical", "key_sound_volume": 70,
     "dictation_cloze": True, "daily_goal": 20, "theme_mode": "system",
     "exam_target": "cet6", "exam_date": "", "ambient_sound": "off", "ambient_volume": 35,
+    "focus_minutes": 25, "break_minutes": 5, "focus_auto_stop_ambient": True,
 }
 
 
@@ -92,6 +93,9 @@ def _valid_setting(key, value):
         return isinstance(value, str) and value in {"soft", "mechanical"}
     if key == "key_sound_volume":
         return type(value) is int and 0 <= value <= 100
+    if key in ("focus_minutes", "break_minutes"):
+        low, high = (5, 120) if key == "focus_minutes" else (1, 30)
+        return type(value) in (int, float) and low <= value <= high and int(value) == value
     if key == "daily_goal":
         return type(value) is int and 5 <= value <= 200
     if key == "exam_target":
@@ -210,7 +214,7 @@ def normalize_study(raw, strict=False):
         entry = _object(raw_entry, strict)
         value, stamp = entry.get("value"), _integer(entry.get("at", 0), MAX_TIMESTAMP, strict)
         if _valid_setting(key, value):
-            settings[key] = {"value": int(value) if key == "ambient_volume" else value, "at": stamp}
+            settings[key] = {"value": int(value) if key in ("ambient_volume", "focus_minutes", "break_minutes") else value, "at": stamp}
         elif strict:
             raise ValueError("拼写练习设置无效。")
     if strict:
@@ -383,11 +387,11 @@ def daily_summary(study, days=7, today=None):
     today = today or date.today()
     start = (today - timedelta(days=days - 1)).isoformat()
     finish = today.isoformat()
-    metrics = dict.fromkeys(METRICS, 0)
+    metrics = dict.fromkeys(DAILY_METRICS, 0)
     for day, replicas in study["daily_stats"].items():
         if start <= day <= finish:
             for counters in _unfold_replicas(replicas).values():
-                for key in METRICS:
+                for key in DAILY_METRICS:
                     metrics[key] += counters.get(key, 0)
     return dict(metrics, **score(metrics))
 
@@ -419,7 +423,7 @@ def goal_calendar(study, days, today=None):
     for offset in range(days - 1, -1, -1):
         day = today - timedelta(days=offset)
         totals = _sum_counters(_unfold_replicas(study["daily_stats"].get(day.isoformat(), {})).values(), False)
-        words = totals.get("words", 0)
+        words = totals.get("words", 0) + totals.get("reviews", 0)
         status = "met" if words >= goal else "active" if words or totals.get("keystrokes") or totals.get("reviews") else "none"
         active += status != "none"
         if offset == 0:
@@ -574,14 +578,14 @@ class VocabStudy:
                 "name": name, "length": info["length"], "at": max(milliseconds(), old.get("at", 0) + 1),
             })))
 
-    def record(self, book_id, row=None, learned=False, pair="", delta=None, *, mastered=False):
+    def record(self, book_id, row=None, learned=False, pair="", delta=None, *, mastered=False, missed=False):
         fresh = self.data
-        if row and (pair or (learned and book_id != PERSONAL_BOOK)):
+        if row and (pair or missed or (learned and book_id != PERSONAL_BOOK)):
             book = self.book(book_id).copy()
             key = word_key(row["term"])
             if learned and book_id != PERSONAL_BOOK:
                 book["learned"] = sorted(set(book.get("learned", ())) | {key})
-            if pair:
+            if pair or missed:
                 wrong = book.get("wrong", {}).copy()
                 replicas = _unfold_replicas(wrong.get(key, {}))
                 if not replicas and book_id == PERSONAL_BOOK:
@@ -590,7 +594,8 @@ class VocabStudy:
                         replicas["legacy"] = {"count": old.get("wrong_count", 0), "letters": old.get("letter_mistakes", {})}
                 ours = replicas.get(self.device, {})
                 letters = dict(ours.get("letters", {}))
-                letters[pair] = min(MAX_COUNT, letters.get(pair, 0) + 1)
+                if pair:
+                    letters[pair] = min(MAX_COUNT, letters.get(pair, 0) + 1)
                 replicas[self.device] = {"count": min(MAX_COUNT, ours.get("count", 0) + 1),
                                          "letters": {key: letters[key] for key in sorted(letters)[:MAX_PAIRS]}}
                 wrong[key] = _compact_replicas(replicas, True)
@@ -605,7 +610,7 @@ class VocabStudy:
             replicas[self.device] = {key: value for key, value in metrics.items() if value}
             daily[today] = _compact_replicas(replicas, False)
             fresh = dict(fresh, daily_stats={key: daily[key] for key in sorted(daily)[-MAX_DAYS:]})
-        if mastered and row:
-            fresh = _set_cleared(fresh, row["term"], True)
+        if row and (mastered or missed):
+            fresh = _set_cleared(fresh, row["term"], mastered and not missed)
         if fresh != self.data:
             self.commit(fresh)

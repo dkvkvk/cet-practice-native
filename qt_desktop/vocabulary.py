@@ -21,9 +21,9 @@ from ui import ChoiceBox, box, button, choose, divider, label, menu_button, prog
 from vocab_audio import KeySoundPlayer, Pronunciation
 from vocab_dicts import (CHAPTER_SIZE, MAX_DICT_BYTES, WORD_FIELDS, DictionaryCache, catalog, chapter_count,
                          chapter_words, delimited_words, dictionary_words, normalize_word, read_dictionary_bytes, word_key)
-from vocab_practice import CORRECT_DELAY, MASKS, SRS_INTERVALS, SRS_RESET_ERRORS, WRONG_DELAY, SpellingRound, score
+from vocab_practice import CORRECT_DELAY, MASKS, SRS_INTERVALS, SRS_RESET_ERRORS, WRONG_DELAY, SpellingRound, meaning_choices, quick_schedule, score
 from vocab_study import PERSONAL_BOOK, VocabStudy, card_mistakes, error_words, merge_card_mistakes, project_word
-from vocab_widgets import ErrorBookDialog, SpellingPanel, VocabularyDirectory, WordListDialog, open_settings, phonetics
+from vocab_widgets import ErrorBookDialog, QuickReviewPanel, SpellingPanel, VocabularyDirectory, WordListDialog, open_settings, phonetics
 
 
 def word_contexts(*groups):
@@ -155,6 +155,11 @@ class WordBook:
                                                        due=due, updated_at=now, reviewed_at=now))
         self._commit(fresh)
 
+    def rate_quick(self, key, grade):
+        now = time.time()
+        row = dict(self.items[key], **quick_schedule(self.items[key], grade, now), updated_at=now, reviewed_at=now)
+        self._commit({**self.items, key: project_word(self.study.data, row)})
+
     def spelling_result(self, key, outcome, errors):
         if key not in self.items:
             return
@@ -179,6 +184,10 @@ class VocabularyPage(QWidget):
         self.dictionary = []
         self.chapter = 1
         self.practice_mode = "flash"
+        self.quick_rows = []
+        self.quick_index = 0
+        self.quick_revealed = False
+        self.quick_choices = []
         self.round = None
         self.full_round = []
         self.peeking = False
@@ -225,7 +234,8 @@ class VocabularyPage(QWidget):
         review, review_body = box("Flat", 0, 12)
         self.study_mode = ChoiceBox()
         self.study_mode.setAccessibleName("词汇练习模式")
-        for key, title in (("flash", "闪卡回忆"), ("spelling", "拼写练习"), ("dictation", "默写模式")):
+        for key, title in (("flash", "闪卡回忆"), ("spelling", "拼写练习"), ("dictation", "默写模式"),
+                           ("meaning", "选义速刷"), ("quick-flash", "闪卡速刷")):
             self.study_mode.addItem(title, key)
         self.mask = ChoiceBox()
         self.mask.setAccessibleName("默写档位")
@@ -306,6 +316,8 @@ class VocabularyPage(QWidget):
         flash_body.addLayout(toolbar(None, self.reveal, self.flash_dictate, None))
         flash_body.addStretch(1)
         self.workout = SpellingPanel(self)
+        self.quick_panel = QuickReviewPanel(self)
+        drill_body.addWidget(self.quick_panel.widget, 1)
         drill_body.addWidget(self.flash, 1)
         drill_body.addWidget(self.workout.widget, 1)
 
@@ -461,9 +473,14 @@ class VocabularyPage(QWidget):
         is_flash = self.practice_mode == "flash"
         self.flash.setVisible(is_flash)
         self.rating_row.setVisible(is_flash)
-        self.workout.widget.setVisible(not is_flash)
+        typing = self.practice_mode in ("spelling", "dictation")
+        self.workout.widget.setVisible(typing)
+        self.quick_panel.widget.setVisible(self.is_quick())
         self.mask.setVisible(self.practice_mode == "dictation")
-        self.loop_select.setVisible(not is_flash)
+        self.loop_select.setVisible(typing)
+        for control in (self.context, self.source, self.next_context, self.ask):
+            if self.is_quick():
+                control.hide()
         self.mode.setVisible(self.tabs.currentIndex() == 0 and not self.chapter_source)
         self.refresh_chapter()
         self.refresh_papers()
@@ -473,6 +490,16 @@ class VocabularyPage(QWidget):
         else:
             available = self.available_words()
             rows = [self.book.items[key] for key in available]
+        if self.is_quick():
+            if not rows and not self.chapter_source:
+                rows = [row for row in self.book.items.values()
+                        if self.from_paper(row, self.practice_paper.currentData())]
+            self.round = None
+            self.quick_rows = [row for row in rows if self.practice_mode != "meaning" or row.get("meaning", "").strip()][:CHAPTER_SIZE]
+            self.quick_index = 0
+            self.quick_panel.feedback.clear()
+            self.show_quick()
+            return
         if not is_flash:
             self.begin_typing(rows[:CHAPTER_SIZE] if practice_rows is None else practice_rows, mastery=mastery)
             return
@@ -501,10 +528,54 @@ class VocabularyPage(QWidget):
     def active_book(self):
         return self.chapter_source["id"] if self.chapter_source else PERSONAL_BOOK
 
+    def is_quick(self):
+        return self.practice_mode in ("meaning", "quick-flash")
+
     def active_card(self):
+        if self.is_quick():
+            return self.quick_rows[self.quick_index] if self.quick_index < len(self.quick_rows) else None
         if self.practice_mode != "flash":
             return self.round.current if self.round else None
         return self.current if self.chapter_source else self.book.items.get(self.current)
+
+    def show_quick(self):
+        card = self.active_card()
+        self.quick_revealed = False
+        pool = self.dictionary if self.chapter_source else [row for row in self.book.items.values()
+                                                           if self.from_paper(row, self.practice_paper.currentData())]
+        self.quick_choices = meaning_choices(card, pool) if card and self.practice_mode == "meaning" else []
+        self.progress.setText(f"本轮 {self.quick_index} / {len(self.quick_rows)}")
+        self.review_progress.setRange(0, max(1, len(self.quick_rows)))
+        self.review_progress.setValue(self.quick_index)
+        self.quick_panel.refresh(focus=True)
+        self.maybe_speak()
+
+    def grade_quick(self, index):
+        card = self.active_card()
+        if not card or not self.is_quick():
+            return
+        if self.practice_mode == "meaning":
+            if not 0 <= index < len(self.quick_choices):
+                return
+            grade = "known" if self.quick_choices[index] == card["meaning"].strip() else "forgot"
+        else:
+            if not self.quick_revealed or not 0 <= index < 3:
+                return
+            grade = ("known", "fuzzy", "forgot")[index]
+
+        def save():
+            known = grade == "known"
+            self.study.record(self.active_book(), card, learned=known, delta={"reviews": int(known)}, missed=grade == "forgot")
+            key = word_key(card["term"])
+            if key in self.book.items:
+                self.book.rate_quick(key, grade)
+
+        if self.attempt(save):
+            self.quick_index += 1
+            self.quick_panel.feedback.setText("已计入今日温故" if grade == "known" else "稍后再温故" if grade == "fuzzy"
+                                               else "已记入错词 · " + (card.get("meaning") or card["term"]))
+            self.refresh_chapter()
+            self.show_quick()
 
     def advance(self):
         if self.practice_mode != "flash":
@@ -613,17 +684,20 @@ class VocabularyPage(QWidget):
         card = self.active_card()
         if card:
             self.flash_status.hide()
-            self.audio.speak(card["term"], self.study.setting("accent"), self.study.setting("repeat_audio"))
+            self.audio.speak(card["term"], self.study.setting("accent"), not self.is_quick() and self.study.setting("repeat_audio"))
 
     def maybe_speak(self):
         self.audio.stop()
-        if self.isVisible() and self.isActiveWindow() and self.tabs.currentIndex() == 0 and self.study.setting("auto_read"):
+        listen = self.practice_mode == "meaning" and self.quick_panel.listen_only.isChecked()
+        if self.isVisible() and self.isActiveWindow() and self.tabs.currentIndex() == 0 and (listen or self.study.setting("auto_read")):
             self.speak()
 
     def audio_message(self, message):
         if self.practice_mode == "flash":
             self.flash_status.setText(message)
             self.flash_status.show()
+        elif self.is_quick():
+            self.quick_panel.feedback.setText(message)
         elif self.round and self.round.current:
             self.workout.status.setText(message)
 
@@ -718,7 +792,7 @@ class VocabularyPage(QWidget):
         errors = self.study.book(self.active_book()).get("wrong", {})
         rows = [row for row in chapter_words(self.dictionary, self.chapter) if word_key(row["term"]) in errors]
         if rows:
-            if self.practice_mode == "flash":
+            if self.practice_mode != "dictation":
                 self.set_mode("spelling")
             self.start(practice_rows=rows)
 
@@ -751,7 +825,8 @@ class VocabularyPage(QWidget):
         self.switch_mode(self.study_mode.currentData())
 
     def switch_mode(self, mode):
-        keep_round = (self.practice_mode != "flash" and mode != "flash" and self.round and self.round.current)
+        typing = ("spelling", "dictation")
+        keep_round = (self.practice_mode in typing and mode in typing and self.round and self.round.current)
         self.set_mode(mode)
         if keep_round:
             self.set_peek(False)
@@ -913,7 +988,7 @@ class VocabularyPage(QWidget):
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted and dialog.practice_rows:
                 self.tabs.setCurrentIndex(0)
-                if self.practice_mode == "flash":
+                if self.practice_mode != "dictation":
                     self.set_mode("spelling")
                 self.start(practice_rows=dialog.practice_rows[:CHAPTER_SIZE], mastery=True)
             else:

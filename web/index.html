@@ -53,6 +53,7 @@
         <div class="row sidebar-tools">
           <button class="btn-quiet" data-commands type="button" aria-haspopup="dialog">命令面板</button>
           <button class="btn-quiet" data-ambient type="button" aria-haspopup="dialog">专注音</button>
+          <button class="btn-quiet" data-focus type="button" aria-haspopup="dialog">番茄钟</button>
         </div>
         <button class="btn-quiet" data-theme-toggle type="button">跟随系统</button>
         <div id="sync-badge" class="sync-badge">本地学习 · 未登录云端</div>
@@ -76,6 +77,7 @@
         <button id="quick-sync-btn" class="btn-quiet" type="button">云端互通</button>
         <button class="btn-quiet mobile-tool" data-commands type="button" aria-label="打开命令面板" aria-haspopup="dialog">⌕</button>
         <button class="btn-quiet mobile-tool" data-ambient type="button" aria-label="专注白噪音" aria-haspopup="dialog">♫</button>
+        <button class="btn-quiet mobile-tool" data-focus type="button" aria-label="番茄专注钟" aria-haspopup="dialog">◷</button>
         <button class="btn-quiet" data-theme-toggle type="button">跟随系统</button>
       </header>
       <main id="page-root" class="page-root"></main>
@@ -119,6 +121,24 @@
       <span id="ambient-status" role="status"></span></div>
   </dialog>
 
+  <dialog id="focus-dialog" class="quick-dialog" aria-labelledby="focus-title">
+    <div class="row space-between"><h2 class="card-title" id="focus-title">番茄专注钟</h2>
+      <form method="dialog"><button class="btn-quiet">关闭</button></form></div>
+    <div class="focus-clock"><span id="focus-phase"></span> <output id="focus-time" class="mono"></output></div>
+    <div class="row"><button id="focus-start" class="btn-primary" type="button">开始</button>
+      <button id="focus-reset" class="btn-secondary" type="button">重置</button>
+      <button id="focus-skip" class="btn-quiet" type="button">跳过阶段</button></div>
+    <div class="row">
+      <button data-focus-preset="25/5" class="btn-quiet" type="button">25 / 5</button>
+      <button data-focus-preset="45/10" class="btn-quiet" type="button">45 / 10</button>
+    </div>
+    <div class="row focus-settings">
+      <label>专注分钟 <input id="focus-minutes" class="input-control" type="number" min="5" max="120" required></label>
+      <label>休息分钟 <input id="focus-break" class="input-control" type="number" min="1" max="30" required></label>
+    </div>
+    <label><input id="focus-ambient" type="checkbox"> 专注完成后停止环境音</label>
+  </dialog>
+
   <script src="./sample-papers.js"></script>
   <script src="./vocab-core.js"></script>
   <script src="./study-tools.js"></script>
@@ -127,7 +147,13 @@
   <script src="./dicts-store.js"></script>
   <script src="./vocab-audio.js"></script>
   <script src="./ambient-audio.js"></script>
+  <script src="./focus-timer.js"></script>
+  <script src="./palette.js"></script>
+  <script src="./listening.js"></script>
   <script src="./sync.js"></script>
+  <script src="./sync-page.js"></script>
+  <script src="./highlights.js"></script>
+  <script src="./word-collector.js"></script>
   <script src="./vocab-page.js"></script>
   <script src="./guide.js"></script>
   <script src="./app.js"></script>

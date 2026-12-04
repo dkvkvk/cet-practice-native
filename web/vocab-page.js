@@ -5,7 +5,8 @@
   const core = window.VerbaVocabCore;
   const scores = window.VerbaVocabStudy;
   const dicts = window.VerbaDicts;
-  const MODES = [["flash", "闪卡回忆"], ["spelling", "拼写练习"], ["dictation", "默写模式"]];
+  const MODES = [["flash", "闪卡回忆"], ["spelling", "拼写练习"], ["dictation", "默写模式"],
+    ["meaning", "选义速刷"], ["quick-flash", "闪卡速刷"]];
   const LOOP_OPTIONS = [[1, "1 次"], [3, "3 次"], [5, "5 次"], [0, "无限循环"]];
   const OPTIONS = [
     ["auto_read", "自动朗读下一词"], ["repeat_audio", "循环朗读"], ["key_sound", "打字按键音效"],
@@ -115,6 +116,8 @@
       this.device = replicaId();
       this.root = null;
       this.mode = "flash";
+      this.quick = null;
+      this.listenOnly = false;
       this.source = null;
       this.chapter = 1;
       this.flashIndex = 0;
@@ -318,6 +321,10 @@
         if (this.library) {
           this.libraryPage = 0;
           this.renderLibraryRows();
+        } else if (this.isQuick()) {
+          this.resetQuick();
+          this.renderQuick();
+          this.nextAudio();
         } else if (this.mode === "flash") {
           this.flashIndex = 0;
           this.revealed = false;
@@ -340,6 +347,7 @@
     }
 
     current() {
+      if (this.isQuick()) return this.quick?.rows[this.quick.index];
       if (this.mode !== "flash") return this.round && this.round.current;
       const pool = this.source ? this.flashRows : this.personalPool();
       if (!this.source && this.flashIndex >= pool.length) this.flashIndex = 0;
@@ -366,7 +374,7 @@
           return;
         }
       }
-      const flash = this.mode === "flash";
+      const flash = this.mode === "flash" || this.isQuick();
       root.innerHTML = `
         <div class="vocab-workspace">
           <div class="page-header">
@@ -406,7 +414,7 @@
                   </select></label>
                   <label class="vocab-inline">按键音量 <input class="input-control vocab-sound-volume"
                     id="vocab-sound-volume" type="number" min="0" max="100" step="1"> %</label>
-                  <label class="vocab-inline">每日拼写目标 <input class="input-control vocab-sound-volume"
+                  <label class="vocab-inline">每日词汇目标 <input class="input-control vocab-sound-volume"
                     id="vocab-daily-goal" type="number" min="5" max="200" step="1"> 词</label>
                 </div>
               </details>
@@ -510,7 +518,8 @@
         this.el("vocab-add").reset();
         this.refreshPersonal(true);
       };
-      if (flash) this.renderFlash();
+      if (this.isQuick()) this.renderQuick();
+      else if (flash) this.renderFlash();
       else {
         this.el("vocab-restart").onclick = () => this.restartRound();
         if (this.round) this.renderTyping();
@@ -719,7 +728,7 @@
       this.el("vocab-chapter-errors").onclick = () => {
         const errors = scores.book(this.study, this.id).wrong || {};
         const rows = this.chapterRows().filter((row) => contains(errors, core.wordKey(row.term)));
-        if (rows.length) this.setMode(this.mode === "flash" ? "spelling" : this.mode, rows);
+        if (rows.length) this.setMode(this.mode === "dictation" ? "dictation" : "spelling", rows);
       };
       this.el("vocab-personal").onclick = () => {
         this.restoreToken += 1;
@@ -773,8 +782,9 @@
       this.notification = "";
       this.flashRows = this.source ? this.chapterRows() : [];
       if (this.source && this.setting("shuffle")) shuffle(this.flashRows);
+      if (this.isQuick()) this.resetQuick();
       this.render(this.root);
-      if (this.mode === "flash") this.nextAudio();
+      if (this.mode === "flash" || this.isQuick()) this.nextAudio();
     }
 
     async openDirectory() {
@@ -927,7 +937,8 @@
 
     bindCardActions(card) {
       this.el("vocab-speak").onclick = () => this.speak();
-      this.el("ask-word-ai").onclick = () => this.api.ask(card, this.cardContexts(card)[0]);
+      const ask = this.el("ask-word-ai");
+      if (ask) ask.onclick = () => this.api.ask(card, this.cardContexts(card)[0]);
       const add = this.el("vocab-collect");
       if (add) add.onclick = () => this.collect([card], "已收入生词本");
       this.root.querySelectorAll("[data-vocab-paper]").forEach((button) => {
@@ -959,12 +970,104 @@
           this.renderLibraryRows();
           return;
         }
-        if (this.mode === "flash") {
+        if (this.isQuick()) {
+          if (changed) this.resetQuick();
+          this.renderQuick();
+          this.nextAudio();
+        } else if (this.mode === "flash") {
           this.renderFlash();
           this.nextAudio();
         } else if (!this.round || !this.round.cards.length) this.startTyping();
         else if (this.round.current) this.typingCard();
       }
+    }
+
+    isQuick(mode = this.mode) {
+      return mode === "meaning" || mode === "quick-flash";
+    }
+
+    resetQuick(rows) {
+      const source = rows || (this.source ? this.chapterRows() : this.personalPool().slice(0, core.CHAPTER_SIZE));
+      this.quick = {
+        rows: source.filter((row) => this.mode !== "meaning" || row.meaning?.trim()),
+        index: 0, revealed: false, choices: null, feedback: "",
+      };
+    }
+
+    renderQuick() {
+      if (!this.quick) this.resetQuick();
+      const round = this.quick;
+      const stage = this.el("vocab-exercise-page");
+      const card = this.current();
+      const choosing = this.mode === "meaning";
+      if (!card) {
+        stage.innerHTML = `<div class="vocab-card"><p>${round.rows.length ? "本轮速刷已完成" : "当前没有可用的词卡"}</p>
+          <p role="status">${this.escape(round.feedback)}</p><button id="quick-restart" class="btn-primary">再练一轮</button></div>`;
+        this.el("quick-restart").onclick = () => { this.resetQuick(); this.renderQuick(); this.nextAudio(); };
+        return;
+      }
+      const pool = this.source?.words || this.paperRows(this.practicePaper);
+      if (choosing && !round.choices) round.choices = core.meaningChoices(card, pool);
+      const hidden = choosing && this.listenOnly;
+      const front = hidden ? "听发音，选择词义" : this.escape(card.term);
+      const choices = choosing ? round.choices : ["认识", "模糊", "忘记"];
+      const canGrade = choosing || round.revealed;
+      const context = !choosing && round.revealed ? this.cardContexts(card)[0] : null;
+      stage.innerHTML = `<section class="vocab-card quick-vocab" aria-label="${choosing ? "选义速刷" : "闪卡速刷"}">
+        <div class="muted">${round.index + 1} / ${round.rows.length}</div>
+        ${choosing ? `<label><input id="quick-listen" type="checkbox" ${hidden ? "checked" : ""}> 纯听音选义</label>` : ""}
+        ${choosing ? `<div class="vocab-word">${front}</div>` :
+          `<button id="quick-flip" class="quick-flip" aria-pressed="${round.revealed}">
+            <span class="vocab-word">${front}</span><span>${round.revealed ? this.escape(card.meaning || "暂无释义") : "翻看释义"}</span></button>`}
+        ${hidden ? "" : `<p class="muted vocab-phones">${this.phonetics(card)}</p>`}
+        <button id="vocab-speak" class="btn-secondary">朗读</button>
+        <div id="vocab-audio-status" class="muted" role="status"></div>
+        ${context ? `<blockquote class="vocab-cloze">${this.escape(context.sentence)}</blockquote>` : ""}
+        ${canGrade ? `<div class="quick-choices">${choices.map((text, index) => `<button class="btn-secondary" data-quick-grade="${index}">
+          <kbd>${index + 1}</kbd> <span>${this.escape(text)}</span></button>`).join("")}</div>` : ""}
+        <p class="quick-feedback" role="status">${this.escape(round.feedback)}</p>
+      </section>`;
+      const audio = this.el("quick-listen");
+      if (audio) audio.onchange = () => { this.listenOnly = audio.checked; this.renderQuick(); this.nextAudio(); };
+      const flip = this.el("quick-flip");
+      if (flip) flip.onclick = () => this.flipQuick();
+      for (const button of stage.querySelectorAll("[data-quick-grade]")) {
+        button.onclick = () => this.gradeQuick(Number(button.dataset.quickGrade));
+      }
+      this.bindCardActions(card);
+    }
+
+    flipQuick() {
+      if (this.mode !== "quick-flash" || !this.current()) return;
+      this.quick.revealed = !this.quick.revealed;
+      this.renderQuick();
+      this.el("quick-flip")?.focus({ preventScroll: true });
+    }
+
+    gradeQuick(index) {
+      const round = this.quick;
+      const card = this.current();
+      const choosing = this.mode === "meaning";
+      if (!card || (choosing ? !round.choices?.[index] : !round.revealed || index > 2)) return;
+      const grade = choosing ? (round.choices[index] === card.meaning.trim() ? "known" : "forgot")
+        : ["known", "fuzzy", "forgot"][index];
+      this.api.mergeSavedProgress();
+      scores.record(this.study, this.device, this.id, card, grade === "known", "",
+        { reviews: Number(grade === "known") }, undefined, grade === "forgot");
+      const personal = this.snapshot.vocabulary.find((row) => core.wordKey(row.term) === core.wordKey(card.term));
+      if (personal) {
+        core.rateQuick(personal, grade, Date.now() / 1000);
+        Object.assign(personal, scores.projectWord(this.study, personal));
+      }
+      round.index += 1;
+      round.revealed = false;
+      round.choices = null;
+      round.feedback = grade === "forgot" ? "已记入错词 · " + (card.meaning || card.term) :
+        grade === "known" ? "已计入今日温故" : "稍后再温故";
+      this.save();
+      this.updateChapter();
+      this.renderQuick();
+      this.nextAudio();
     }
 
     renderFlash() {
@@ -1023,12 +1126,14 @@
 
     setMode(mode, rows, mastery = false) {
       if (this.mode === mode && !rows) return;
-      const keepRound = !rows && mode !== "flash" && this.mode !== "flash" && this.round && this.round.current;
+      const typing = (mode) => mode === "spelling" || mode === "dictation";
+      const keepRound = !rows && typing(mode) && typing(this.mode) && this.round && this.round.current;
       if (!keepRound) this.finishRound();
       this.mode = mode;
       this.revealed = false;
       this.notification = "";
-      if (mode === "flash") {
+      if (mode === "flash" || this.isQuick(mode)) {
+        if (this.isQuick(mode)) this.resetQuick(rows);
         this.render(this.root);
         this.nextAudio();
       } else {
@@ -1451,7 +1556,7 @@
           dialog.close();
           const batch = pending.slice(0, core.CHAPTER_SIZE);
           this.library = false;
-          this.setMode(this.mode === "flash" ? "spelling" : this.mode, batch, true);
+          this.setMode(this.mode === "dictation" ? "dictation" : "spelling", batch, true);
         };
       }
       dialog.onclick = (event) => {
@@ -1624,6 +1729,20 @@
     keydown(event) {
       if (!this.root || this.library) return;
       if (document.querySelector("dialog[open]")) return;
+      if (this.isQuick() && !event.isComposing && !event.altKey && !event.metaKey && !event.ctrlKey &&
+          !event.target.closest?.("input, textarea, select, [contenteditable]")) {
+        if (/^[1-4]$/.test(event.key)) {
+          event.preventDefault();
+          if (!event.repeat) this.gradeQuick(Number(event.key) - 1);
+          return;
+        }
+        if (event.key === " " && this.mode === "quick-flash" && (!event.target.closest?.("button") ||
+            event.target === this.el("quick-flip") || event.target.matches("[data-vocab-mode]"))) {
+          event.preventDefault();
+          if (!event.repeat) this.flipQuick();
+          return;
+        }
+      }
       const input = this.el("vocab-input");
       if (event.target === input && event.key === "Tab" && !event.shiftKey && this.peekAvailable()) {
         event.preventDefault();
@@ -1651,12 +1770,12 @@
       const card = this.current();
       const status = this.el("vocab-audio-status");
       if (status) status.textContent = "";
-      if (card) this.audio.speak(card.term, this.setting("accent"), this.setting("repeat_audio"));
+      if (card) this.audio.speak(card.term, this.setting("accent"), !this.isQuick() && this.setting("repeat_audio"));
     }
 
     nextAudio() {
       this.audio.stop();
-      if (this.root && !this.backgrounded && !this.library && this.setting("auto_read")) this.speak();
+      if (this.root && !this.backgrounded && !this.library && (this.setting("auto_read") || this.mode === "meaning" && this.listenOnly)) this.speak();
     }
   }
 

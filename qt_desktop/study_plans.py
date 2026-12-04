@@ -16,6 +16,11 @@ from cloud_sync import loaded_web_records, review_mastery
 TARGETS = {"cet4": "大学英语四级", "cet6": "大学英语六级", "kaoyan1": "考研英语一", "kaoyan2": "考研英语二"}
 
 
+def focus_summary(study):
+    today, fortnight, month = (daily_summary(study, days)["focus_minutes"] for days in (1, 14, 30))
+    return f"今日专注 {today} 分钟 · 近 14 天 {fortnight} 分钟 · 近 30 天 {month} 分钟"
+
+
 def exam_countdown(exam_date, today):
     return (date.fromisoformat(exam_date) - today).days if valid_exam_date(exam_date) else None
 
@@ -168,6 +173,8 @@ class TodayPage(QWidget):
         self.daily_goal_progress = progress_bar()
         goal_body.addWidget(self.daily_goal_text)
         goal_body.addWidget(self.daily_goal_progress)
+        self.focus_text = label("", "Muted")
+        goal_body.addWidget(self.focus_text)
         body.addWidget(goal)
 
         plan, plan_body = box("Card", 20, 13)
@@ -258,7 +265,10 @@ class TodayPage(QWidget):
         self.exam_date.setText(study.setting("exam_date"))
         self.update_countdown(self.exam_date.text())
         goal = study.setting("daily_goal")
-        words = daily_summary(study.data, 1, today)["words"]
+        daily = daily_summary(study.data, 1, today)
+        words = daily["words"] + daily["reviews"]
+        goal_caption = "今日已练" if daily["reviews"] else "今日已拼"
+        self.focus_text.setText(focus_summary(study.data))
         self.word_errors = sum(not row["cleared"] for row in error_words(study.data, list(self.window.book.items.values())))
         pending_count = sum(not resolved for resolved in wrong.values())
         sessions = self.window.api.request("history")["history"] if self.window.api.client else []
@@ -268,11 +278,11 @@ class TodayPage(QWidget):
         for (step, title), checked in zip(self.steps, done):
             step.setText(("✓ " if checked else "○ ") + title)
             step.setAccessibleName(title + (" · 已完成" if checked else " · 待完成"))
-        self.daily_goal_text.setText(f"今日已拼 {words} / {goal} 词 · 连续 {study_streak(study.data, today)} 天")
+        self.daily_goal_text.setText(f"{goal_caption} {words} / {goal} 词 · 连续 {study_streak(study.data, today)} 天")
         self.daily_goal_progress.setAccessibleName(self.daily_goal_text.text())
         self.daily_goal_progress.setMaximum(goal)
         self.daily_goal_progress.setValue(min(words, goal))
-        self.descriptions[0].setText(f"{due} 张到期 · 今日已拼 {words} / {goal} 词")
+        self.descriptions[0].setText(f"{due} 张到期 · {goal_caption} {words} / {goal} 词")
         self.descriptions[1].setText(f"{pending_count} 道待攻克错题 · {self.word_errors} 个待攻克错词")
         self.descriptions[2].setText("今天已完成练习" if practice else "完成一套真题或一篇写译")
         self.audio_button.setVisible(bool(self.pending_audio and self.window.content.audio_available(self.pending_audio["audio_path"])))
@@ -342,6 +352,11 @@ class StudyReport(QWidget):
         strip, self.prep_values = metric_strip(("词库掌握率", "错题清零率", "近 30 天正确率", "写译沉淀篇数"))
         prep_body.addLayout(strip)
         layout.addWidget(prep)
+        focus_card, focus_body = box("Card", 18, 8)
+        focus_body.addWidget(label("专注时长", "Heading"))
+        self.focus_text = label("", "Muted")
+        focus_body.addWidget(self.focus_text)
+        layout.addWidget(focus_card)
         calendar, calendar_body = box("Card", 18, 10)
         self.goal_period = SegmentedOptions((("近 14 天", 14), ("近 30 天", 30)))
         self.goal_period.setAccessibleName("目标统计时间范围")
@@ -507,6 +522,7 @@ class StudyReport(QWidget):
 
     def refresh(self):
         self.refresh_spelling()
+        self.focus_text.setText(focus_summary(self.window.book.study.data))
         report = self.window.api.request("stats/study", params={"exam": self.window.exam, "days": self.period.currentData()}) if self.window.api.client else {"rounds": 0, "sections": []}
         self.summary.setText(f"{report['rounds']} 次已交卷练习")
         def total(row):

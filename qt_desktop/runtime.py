@@ -356,7 +356,8 @@ class StudyAPI:
             sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
         from app import main
         from fastapi.testclient import TestClient
-        main.startup()
+        # The in-process client is used without a lifespan context, including seed refreshes.
+        main.initialize_database()
         if self.client is None:
             self.client = TestClient(main.app)
         self.public_ready = public_ready

@@ -1,7 +1,7 @@
 """Native inputs, dialogs and feedback for the vocabulary page."""
 from html import escape
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QThreadPool, Qt, Slot
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QThreadPool, Qt, Slot
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
                                QPushButton, QSpinBox, QVBoxLayout)
@@ -535,11 +535,11 @@ def open_settings(parent, study):
     volume.setValue(study.setting("key_sound_volume"))
     body.addLayout(toolbar(label("按键音色"), style, label("按键音量"), volume))
     goal = QSpinBox()
-    goal.setAccessibleName("每日拼写目标")
+    goal.setAccessibleName("每日词汇目标")
     goal.setRange(5, 200)
     goal.setValue(study.setting("daily_goal"))
     goal.setSuffix(" 词")
-    body.addLayout(toolbar(label("每日拼写目标"), goal, None))
+    body.addLayout(toolbar(label("每日词汇目标"), goal, None))
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
     buttons.button(QDialogButtonBox.StandardButton.Save).setText("保存")
     buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
@@ -554,3 +554,90 @@ def open_settings(parent, study):
             return True
     finally:
         dialog.deleteLater()
+
+
+class QuickReviewPanel(QObject):
+    """A button-based card with number-key grading and an optional audio-only front."""
+    def __init__(self, page):
+        from PySide6.QtGui import QKeySequence, QShortcut
+        super().__init__(page)
+        self.page = page
+        self.widget, layout = box("Flashcard", 22, 10)
+        self.listen_only = QCheckBox("纯听音选义")
+        self.listen_only.toggled.connect(lambda _: self.refresh_audio())
+        layout.addWidget(self.listen_only)
+        self.term = label("", "VocabularyWord")
+        layout.addWidget(self.term)
+        self.phones = label("", "Muted")
+        layout.addWidget(self.phones)
+        for control in (self.widget, self.term, self.phones):
+            control.installEventFilter(self)
+        self.flip = button("翻看释义", self.flip_card, "Primary")
+        self.speak = button("朗读", self.page.speak)
+        layout.addLayout(toolbar(self.flip, self.speak, None))
+        self.meaning = label("")
+        layout.addWidget(self.meaning)
+        self.context = label("", "ContextQuote")
+        layout.addWidget(self.context)
+        self.options = []
+        for index in range(4):
+            option = button("", lambda idx=index: page.grade_quick(idx))
+            option.setMinimumHeight(42)
+            layout.addWidget(option)
+            self.options.append(option)
+        self.feedback = label("", "Muted")
+        layout.addWidget(self.feedback)
+        for key, callback in [("Space", self.flip_card), *((str(i + 1), lambda idx=i: page.grade_quick(idx)) for i in range(4))]:
+            shortcut = QShortcut(QKeySequence(key), self.widget)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(callback)
+            if key == "Space":
+                self.flip_key = shortcut
+
+    def eventFilter(self, watched, event):
+        if (self.page.practice_mode == "quick-flash" and event.type() == QEvent.Type.MouseButtonRelease
+                and event.button() == Qt.MouseButton.LeftButton and self.page.active_card()):
+            self.flip_card()
+            return True
+        return super().eventFilter(watched, event)
+
+    def flip_card(self):
+        if self.page.practice_mode == "quick-flash" and self.page.active_card():
+            self.page.quick_revealed = not self.page.quick_revealed
+            self.refresh()
+
+    def refresh_audio(self):
+        self.refresh()
+        if self.listen_only.isChecked() and self.page.active_card():
+            self.page.speak()
+
+    def refresh(self, focus=False):
+        page = self.page
+        card = page.active_card()
+        choosing = page.practice_mode == "meaning"
+        hidden = choosing and self.listen_only.isChecked()
+        self.listen_only.setVisible(choosing)
+        self.flip_key.setEnabled(not choosing)
+        self.term.setText(("听发音，选择词义" if hidden else card["term"]) if card else
+                          "本轮速刷已完成" if page.quick_rows else "当前没有可用的词卡")
+        self.phones.setText(phonetics(card) if card and not hidden else "")
+        self.phones.setVisible(bool(card and not hidden))
+        self.flip.setVisible(bool(card and not choosing))
+        self.flip.setText("收起释义" if page.quick_revealed else "翻看释义")
+        self.speak.setVisible(bool(card))
+        show_back = bool(card and not choosing and page.quick_revealed)
+        self.meaning.setVisible(show_back)
+        self.meaning.setText((card.get("meaning") or "暂无释义") if show_back else "")
+        context = next(iter(page.card_contexts(card)), {}) if show_back else {}
+        self.context.setText(context.get("sentence", ""))
+        self.context.setVisible(bool(context.get("sentence")))
+        choices = page.quick_choices if choosing else ("认识", "模糊", "忘记") if show_back else ()
+        for index, control in enumerate(self.options):
+            shown = bool(card and index < len(choices))
+            control.setVisible(shown)
+            if shown:
+                control.setText(f"{index + 1}  {choices[index]}")
+        if focus and card:
+            target = self.options[0] if choosing and choices else self.flip
+            target.setFocus()

@@ -298,6 +298,16 @@
       attempts: list("attempts", (row) => id(row.uid) && typeof row.chosen === "string" &&
         stamp(row.submitted_at ?? 0) && [0, 1, false, true].includes(row.is_correct) &&
           (!("round_finished" in row) || typeof row.round_finished === "boolean")),
+      highlights: list("highlights", (row) => compositionId(row.id) && compositionId(row.paper_key) &&
+        ["passage", "transcript"].includes(row.target) && Number.isInteger(row.start) && Number.isInteger(row.end) &&
+        row.start >= 0 && row.end > row.start && row.end <= 3000000 &&
+        typeof row.text === "string" && row.text.length === row.end - row.start && row.text.length <= 8000 &&
+        ![row.id, row.paper_key, row.text].some((value) => /[\uD800-\uDFFF]/u.test(value)) &&
+        ["yellow", "green", "blue"].includes(row.color) &&
+        typeof row.note === "string" && Array.from(row.note).length <= 4000 && !/[\uD800-\uDFFF]/u.test(row.note) &&
+        typeof row.deleted === "boolean" && stamp(row.updated_at))
+        .map(({ id, paper_key, target, start, end, text, color, note, deleted, updated_at }) =>
+          ({ id, paper_key, target, start, end, text, color, note, deleted, updated_at })),
       compositions: list("compositions", (row) => compositionId(row.uid) && compositionId(row.paper_key) &&
         ["writing", "translation"].includes(row.type) && typeof row.draft === "string" &&
         typeof row.ai_feedback === "string" && stamp(row.updated_at) &&
@@ -337,6 +347,22 @@
       rows.set(key(row), completed < 0 ? winner : { ...winner, completed_at: completed });
     }
     return [...rows.values()].sort((a, b) => compare(a.paper_key, b.paper_key) || compare(a.uid, b.uid));
+  }
+
+  function mergeHighlights(left, right) {
+    const rows = new Map();
+    const compare = (a, b) => a === b ? 0 : a < b ? -1 : 1;
+    const rank = (row) => [row.updated_at, row.deleted, row.target, row.start, row.end, row.text, row.color, row.note];
+    for (const row of [...left, ...right]) {
+      const key = JSON.stringify([row.paper_key, row.id]);
+      const prior = rows.get(key);
+      if (!prior) { rows.set(key, row); continue; }
+      const previous = rank(prior);
+      const next = rank(row);
+      const i = next.findIndex((value, index) => value !== previous[index]);
+      if (i !== -1 && compare(next[i], previous[i]) > 0) rows.set(key, row);
+    }
+    return [...rows.values()].sort((a, b) => compare(a.paper_key, b.paper_key) || compare(a.id, b.id));
   }
 
   const NATIVE_TABLES = ["sessions", "wrong_book", "favorites", "notes", "text_marks", "manual_fixes"];
@@ -471,7 +497,11 @@
       rawRemoteSnap = { ...rawRemoteSnap, vocab_study: remotePayload.vocab_study };
     }
     const bSnap = normalizeSnapshot(rawRemoteSnap, fromCloud);
-    const bWeb = normalizeWebRecords(remotePayload.web_records);
+    const remoteRecords = remotePayload.web_records;
+    if (fromCloud && core.isObject(remoteRecords) && Object.hasOwn(remoteRecords, "highlights")) {
+      normalizeWebRecords({ highlights: remoteRecords.highlights }, true);
+    }
+    const bWeb = normalizeWebRecords(remoteRecords);
     const progress = skills.merge(aSnap.vocab_study, bSnap.vocab_study);
     const vocabulary = mergeVocabulary(aSnap.vocabulary, bSnap.vocabulary, progress);
     const study = mergeNativeStudy(aSnap.study, bSnap.study);
@@ -486,6 +516,7 @@
       ),
       mastery: mergeMastery(aWeb.mastery, bWeb.mastery),
       compositions: mergeCompositions(aWeb.compositions, bWeb.compositions),
+      highlights: mergeHighlights(aWeb.highlights, bWeb.highlights),
     };
     return {
       snapshot: { format: LAN_FORMAT, study, vocabulary,
@@ -501,7 +532,7 @@
       updated_at: Math.floor(Date.now() / 1000),
       client: "web",
       user: userLogin || "",
-      version: "3.0.0",
+      version: "3.1.0",
       snapshot: normalizeSnapshot(snapshot),
       web_records: normalizeWebRecords(webRecords),
     };
@@ -519,6 +550,7 @@
     normalizeWebRecords,
     mergeMastery,
     mergeCompositions,
+    mergeHighlights,
     parseBackup,
     mergeState,
     buildPayload,

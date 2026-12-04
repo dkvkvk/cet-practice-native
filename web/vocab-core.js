@@ -239,6 +239,31 @@
     card.updated_at = now;
   }
 
+  function meaningChoices(card, pool, random = Math.random) {
+    const normalize = (text) => (text || "").trim().replace(/\s+/g, " ").toLowerCase();
+    const correct = (card.meaning || "").trim();
+    if (!correct) return [];
+    const seen = new Set([normalize(correct)]);
+    const distractors = [];
+    for (const word of pool) {
+      const meaning = (word.meaning || "").trim();
+      const key = normalize(meaning);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      distractors.push(meaning);
+    }
+    const draw = (items) => items.splice(Math.floor(random() * items.length), 1)[0];
+    const combined = [correct];
+    while (combined.length < 4 && distractors.length) combined.push(draw(distractors));
+    return Array.from({ length: combined.length }, () => draw(combined));
+  }
+
+  function rateQuick(card, grade, now) {
+    if (grade !== "fuzzy") return rateSpelling(card, grade === "known", now);
+    card.due = now + 86400;
+    card.reviewed_at = card.updated_at = now;
+  }
+
   class SpellingRound {
     constructor(rows, ignoreCase = true, clock = () => performance.now(), loopTimes = 1, mastery = false) {
       this.cards = rows.map((row) => ({ row, answer: spellingAnswer(row.term) }))
@@ -398,7 +423,7 @@
   }
 
   root.VerbaVocabCore = {
-    CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
+    meaningChoices, rateQuick, CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
     isObject, validBookId, wordKey, textField, normalizeWord, dictionaryWords, parseWordList, wordListTsv,
     chapterCount, chapterWords, parseMirror, sourceUrls, canonicalBook, speechTerm, pronunciationUrl, spellingAnswer, maskedLetters,
     clozeParts, clozeSentence, emptyMetrics, score, rateSpelling, SpellingRound,

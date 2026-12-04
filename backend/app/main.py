@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 import hmac
 import os
@@ -41,7 +42,20 @@ def _audio_available(path):
         return False
 
 
-app = FastAPI(title="四六级研习室", docs_url=None, redoc_url=None)
+def initialize_database():
+    db.init_db()
+    if os.environ.get("CET6_SEED_DB"):
+        from .seed_upgrade import upgrade_from_seed
+        upgrade_from_seed(db.DB_PATH, Path(os.environ["CET6_SEED_DB"]), fresh=os.environ.get("CET6_FRESH_DATABASE") == "1")
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    initialize_database()
+    yield
+
+
+app = FastAPI(title="素笺研习 · Verba Folio", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -1889,15 +1903,6 @@ def pdf_file(path: str = Query(...)):
     if p.suffix.lower() != ".pdf" or not p.is_file():
         return HTMLResponse('<meta charset="utf-8"><h1>尚未安装这份原 PDF</h1><p>刷题和解析不受影响。四六级原 PDF 可从项目 Releases 下载 Optional-PDF；考研 PDF 请使用练习页的在线下载入口。</p>', status_code=404)
     return FileResponse(p, media_type="application/pdf", filename=p.name)
-
-
-# ================================================================ 启动
-@app.on_event("startup")
-def startup():
-    db.init_db()
-    if os.environ.get("CET6_SEED_DB"):
-        from .seed_upgrade import upgrade_from_seed
-        upgrade_from_seed(db.DB_PATH, Path(os.environ["CET6_SEED_DB"]), fresh=os.environ.get("CET6_FRESH_DATABASE") == "1")
 
 
 @app.get("/api/health")
