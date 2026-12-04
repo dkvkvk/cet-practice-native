@@ -77,9 +77,9 @@ TASKS = {
     "composition": (
         "作文与翻译",
         "针对所给题目要求与草稿（若尚未填写草稿，则先给破题思路与得分要点）：\n"
-        "1. **整体诊断**：从切题度、结构逻辑、语言准确性三个维度简明评价；\n"
-        "2. **逐句修改**：逐条列出关键需改写句的「原句 → 建议改写（原因）」；\n"
-        "3. **参考示例**：给出通顺得体的参考译文/短文。",
+        "依次使用 ### 切题度、### 结构衔接、### 词汇语法、### 扣分点与修改建议、### 润色版本 五个标题。\n"
+        "按当前考试和题型给出参考分或范围。列出关键原句、建议改写与原因；译文标明遗漏、增译或误译。"
+        "在「润色版本」下给出完整改写，保留草稿意图与题目事实。",
     ),
     "polish": (
         "高分润色",
@@ -208,17 +208,17 @@ def build_question_prompt(
         blocks.append(f"【选中文本】\n{selected_clean}")
         if sentence_clean:
             blocks.append(f"【所在原句】\n{sentence_clean}")
-    else:
+    if mode != "vocabulary" or not selected_clean:
         stem_clean = clean_material_excerpt(stem, limit=1500) if listening else (stem or "").strip()
         if stem_clean and qtype not in {"essay", "translation"}:
             blocks.append(f"【题干】\n{stem_clean}")
-        if options and (listening or mode in {"hint", "options", "general"}):
+        if options and (listening or mode in {"hint", "options", "sentence", "general"}):
             rendered = "\n".join(f"{caption}. {text}" for caption, text in options)
             if rendered:
                 blocks.append(f"【选项】\n{clean_material_excerpt(rendered, limit=5000) if listening else rendered}")
-        if user_answer and mode in {"hint", "options", "listening_review"}:
+        if user_answer and mode in {"hint", "options", "sentence", "listening_review"}:
             blocks.append(f"【我的作答】\n{user_answer}")
-        if reference_answer and reviewing and mode in {"options", "listening_review"}:
+        if reference_answer and reviewing and mode in {"options", "sentence", "listening_review"}:
             blocks.append(f"【参考答案】\n{reference_answer}")
         if mode in {"polish", "composition"} or qtype in {"essay", "translation"}:
             draft_clean = (draft_text or "").strip()
@@ -238,13 +238,15 @@ def build_question_prompt(
     return "\n\n".join(blocks)
 
 
-def build_word_prompt(term, *, meaning="", sentence="", source_title="", exam_name=""):
+def build_word_prompt(term, *, meaning="", phonetic="", sentence="", source_title="", exam_name=""):
     """Build a structured vocabulary coaching prompt from flashcard metadata."""
     clean_term = (term or "").strip()
     blocks = ["【提问目标】\n请结合语境讲解这个词的核心考点、高频搭配、易混词辨析与记忆例句。"]
     if exam_name:
         blocks.append(f"【考试范围】\n{exam_name}")
     blocks.append(f"【词汇】\n{clean_term}")
+    if phonetic:
+        blocks.append(f"【音标】\n{phonetic}")
     if meaning and meaning.strip():
         blocks.append(f"【本机释义】\n{meaning.strip()}")
     if source_title and source_title.strip():

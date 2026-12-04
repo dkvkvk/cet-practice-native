@@ -351,7 +351,7 @@ class _ChatViewMixin:
         if ModelSettings(self.config, self).exec():
             self.refresh()
 
-    def _run_send(self, user_text, *, snapshot=None, allow_write=False, on_complete=None):
+    def _run_send(self, user_text, *, snapshot=None, allow_write=False, on_complete=None, on_reply=None, exam_name=None):
         if self.job is not None:
             return
         if not 0 < len(user_text) <= 24000:
@@ -380,7 +380,8 @@ class _ChatViewMixin:
         entry = {"role": "user", "content": user_text}
         outbound = [*self.messages[-12:], entry] if self.context.isChecked() else [entry]
         task = self.task_key()
-        exam_name = self.exam_provider() if self.exam_provider else ""
+        if exam_name is None:
+            exam_name = self.exam_provider() if self.exam_provider else ""
         progress = ReplySignals()
         self.refresh()
         self.add_turn(f"我 · {TASKS[task][0]}", user_text, user=True)
@@ -496,6 +497,11 @@ class _ChatViewMixin:
             self.prompt.clear()
             if on_complete:
                 on_complete()
+            if on_reply:
+                try:
+                    on_reply(reply)
+                except (OSError, ValueError) as error:
+                    self.status.setText(f"已收到回复，习作精批保存失败。{error}")
             self.refresh()
             self._after_chat_update()
             self.set_busy(False)
@@ -997,6 +1003,8 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
         self._init_chat_core(store, snapshot_provider, on_words_added, exam_provider)
         self.on_updated = on_updated
         self._attached_draft = ""
+        self._reply_handler = None
+        self._request_exam = None
         self._pending_read_records = False
         self._pending_allow_write = False
         self._collapsed = False
@@ -1096,7 +1104,11 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
             return f"【补充提问】{typed}\n\n{self._attached_draft}" if typed else self._attached_draft
         return typed
 
-    def prepare(self, draft, task, *, read_records=False, allow_write=False, thread_id=None, thread_title=""):
+    def prepare(self, draft, task, *, read_records=False, allow_write=False, thread_id=None, thread_title="",
+                on_reply=None, exam_name=None):
+        if self.job is not None:
+            self.status.setText("上一条回复仍在生成中，请稍候。")
+            return False
         if self._collapsed:
             self.toggle_collapse()
         self._threads = self.store.load_threads()
@@ -1106,11 +1118,8 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
         short_title = thread_title.strip() or ("总对话" if tid == GENERAL_THREAD else tid)
         self.setWindowTitle(f"AI 伴学 · {short_title}")
 
-        if self.job is not None:
-            self.status.setText("上一条回复仍在生成中，请稍候。")
-            self.refresh()
-            return
-
+        self._reply_handler = on_reply
+        self._request_exam = exam_name
         self.set_active_task(task)
         self.context.setChecked(False)
         self._context_one_shot = True
@@ -1119,6 +1128,8 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
 
         if draft:
             if self._is_structured_draft(draft):
+                if on_reply:
+                    self.prompt.clear()
                 self._attached_draft = draft.strip()
                 self.attachment_label.setText(f"已附本题与原文（共 {len(self._attached_draft)} 字）")
                 self.attachment_bar.show()
@@ -1139,6 +1150,7 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
             self.sources.hide()
         self.refresh()
         self.set_busy(False)
+        return True
 
     def preview_attachment(self):
         if not self._attached_draft:
@@ -1154,6 +1166,8 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
         dlg.exec()
 
     def clear_attachment(self):
+        self._reply_handler = None
+        self._request_exam = None
         self._attached_draft = ""
         self.attachment_bar.hide()
         self.prompt.setPlaceholderText("输入问题，Ctrl+Enter 发送…")
@@ -1238,14 +1252,20 @@ class AssistantMiniPopup(_ChatViewMixin, QDialog):
                 snapshot = None
         allow_write = self._pending_allow_write
 
+        reply_handler = self._reply_handler if self.task_key() == "composition" else None
+        request_exam = self._request_exam
+
         def cleared():
+            self._reply_handler = None
+            self._request_exam = None
             self._attached_draft = ""
             self.attachment_bar.hide()
             self.prompt.setPlaceholderText("继续追问，Ctrl+Enter 发送…")
             self._pending_read_records = False
             self._pending_allow_write = False
 
-        self._run_send(user_text, snapshot=snapshot, allow_write=allow_write, on_complete=cleared)
+        self._run_send(user_text, snapshot=snapshot, allow_write=allow_write, on_complete=cleared,
+                       on_reply=reply_handler, exam_name=request_exam)
 
     def set_busy(self, busy):
         for control in (self.submit, self.settings_btn):

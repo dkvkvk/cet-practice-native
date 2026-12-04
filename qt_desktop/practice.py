@@ -14,13 +14,14 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
     QTextEdit, QVBoxLayout, QWidget)
 
 from prompts import build_question_prompt
-from runtime import ASSETS, EXAMS, exam_of, paper_title, read_json, section_title
+from runtime import ASSETS, EXAMS, exam_of, paper_title, read_json, section_title, write_json
 from dictation import DictationDialog, timestamp
 from mock_exam import MockClock, MockReport
 from ui import (ChoiceBox, Job, block_text, box, button, choose, join_pdf_lines, label, material_for, material_text,
                 progress_bar, question_options, reader, rounded_menu, set_reading_document, theme_colors, toolbar)
 from vocabulary import selected_sentence
-from cloud_sync import set_review_mastery
+from cloud_sync import loaded_web_records, merge_web_records, set_review_mastery, web_records_path
+from study_tools import composition_export, task_rubric, word_counts
 
 
 def clock(seconds):
@@ -379,24 +380,35 @@ class QuestionDetail(QDialog):
         self.note.setPlainText(item.get("note") or "")
         layout.addWidget(self.note, 1)
         self.favorite = button("", self.toggle_favorite)
-        self.help_button = button("请 AI 讲解", self.ask)
+        self.help_button = button("AI 析错", self.ask)
+        self.sentence_help = button("拆长难句", lambda: self.ask("sentence"))
         if assistant is None:
             self.help_button.hide()
+            self.sentence_help.hide()
+        elif item.get("section") == "listening":
+            self.sentence_help.setVisible(bool(self.listening_references()[0]))
         self.render()
-        layout.addLayout(toolbar(self.favorite, button("校正题干或答案", self.correct), self.help_button, None,
+        layout.addLayout(toolbar(self.favorite, button("校正题干或答案", self.correct), self.help_button, self.sentence_help, None,
                                  button("保存笔记", self.save_note, "Primary"), button("关闭", self.accept)))
 
     def listening_references(self):
         materials = {row.get("group_key") or "main": row for row in self.item.get("materials") or []}
         return question_listening_references(self.item, materials)
 
-    def ask(self):
+    def ask(self, mode="options"):
         if self.assistant:
             tid, ttitle = paper_thread_info(self.item)
-            mode, material, analysis = "options", self.content.toPlainText(), ""
+            selected, sentence = selected_sentence(self.content.textCursor())
+            materials = self.item.get("materials") or []
+            group = self.item.get("group_key") or "main"
+            material_row = next((row for row in materials if row.get("group_key") == group), materials[0] if materials else {})
+            material, analysis = material_text(material_row, self.item["section"]), ""
             if self.item.get("section") == "listening":
                 material, analysis = self.listening_references()
-                mode = "listening_review" if material or analysis else "listening_preview"
+                if mode != "sentence":
+                    mode = "listening_review" if material or analysis else "listening_preview"
+                if sentence not in material:
+                    selected = sentence = ""
             draft = build_question_prompt(
                 mode=mode,
                 exam_name=EXAMS.get(exam_of(self.item), ""),
@@ -407,6 +419,9 @@ class QuestionDetail(QDialog):
                 stem=str(self.item.get("stem") or self.item.get("preview") or ""),
                 options=question_options(self.item, {}),
                 reference_answer=str(self.item.get("answer") or self.item.get("answer_word") or ""),
+                user_answer=str(self.item.get("user_answer") or getattr(self.parent(), "answers", {}).get(self.item["uid"]) or ""),
+                selected=selected,
+                sentence=sentence,
                 material=material,
                 reference_analysis=analysis,
                 reviewing=True,
@@ -514,6 +529,7 @@ class Practice(QDialog):
             raise RuntimeError("这次练习没有题目。")
         self.answers = dict(self.session.get("answers") or {})
         self.cleared_answers = set()
+        self.pending_compositions = {}
         self.audio_paths = {self.paper["paper_key"]: self.paper.get("audio_path") or ""}
         self.selected = 0
         self.elapsed = int(self.session.get("elapsed_sec") or 0)
@@ -627,6 +643,7 @@ class Practice(QDialog):
         self.redo_mastery = button("标记为已掌握", self.mark_redone, "AccentSoft")
         self.custom_audio = button("打开试卷音频", self.open_custom_audio, "Quiet")
         self.ask = button("问 AI", self.ask_assistant, "AccentSoft")
+        self.ask_sentence = button("拆长难句", lambda: self.ask_assistant_mode("sentence"), "Quiet")
         self.ask_more = button("更多 AI ▾", style="MiniAction")
         self.ask_more.setAccessibleName("更多 AI 功能")
         self.ask_more.setToolTip("针对当前题目或选中文本选择专项 AI 功能")
@@ -655,11 +672,20 @@ class Practice(QDialog):
         self.draft.setMinimumHeight(260)
         self.draft.textChanged.connect(self.update_draft)
         choice_layout.addWidget(self.draft)
+        self.workshop, workshop_layout = box("Card", 12, 8)
+        self.word_count = label("", "Muted")
+        workshop_layout.addWidget(self.word_count)
+        self.rubric_layout = QVBoxLayout()
+        workshop_layout.addLayout(self.rubric_layout)
+        self.compare_draft = button("参考与精批", self.show_comparison, "Quiet")
+        self.export_draft = button("导出 Markdown", self.export_composition, "Quiet")
+        workshop_layout.addLayout(toolbar(self.compare_draft, self.export_draft, None))
+        choice_layout.addWidget(self.workshop)
         choice_layout.addStretch(1)
         self.choice_layout = choice_layout
         choice_scroll.setWidget(choice_content)
         answer_body.addWidget(choice_scroll, 1)
-        answer_body.addLayout(toolbar(self.detail_button, self.redo_mastery, self.custom_audio, self.ask, self.ask_more,
+        answer_body.addLayout(toolbar(self.detail_button, self.redo_mastery, self.custom_audio, self.ask, self.ask_sentence, self.ask_more,
                                       None, button("清除答案", self.clear_answer, "Quiet")))
         columns.addWidget(answer)
         columns.addWidget(nav)
@@ -803,12 +829,24 @@ class Practice(QDialog):
             if info:
                 self.verdict.setText(f"{verdict.get(info.get('verdict'), '参考')} · 你的作答 {info.get('choice') or '—'} · 参考答案 {info.get('answer') or '—'}")
         self.draft.blockSignals(True)
-        self.draft.setPlainText(self.answers.get(uid) or "")
+        text = self.answers.get(uid) or ""
+        if subjective:
+            task = self.composition_task()
+            if not self.reviewing and not testing:
+                saved = self.composition_record(task)
+                if saved["updated_at"] and saved["draft"] != text:
+                    text = saved["draft"]
+                    self.set_answer(uid, text)
+            self.render_composition(task, testing or locked)
+        self.draft.setPlainText(text)
         self.draft.setReadOnly(self.reviewing or locked)
         self.draft.blockSignals(False)
         self.draft.setVisible(subjective)
+        self.workshop.setVisible(subjective)
+        if subjective:
+            self.refresh_word_count(task)
         self.choice_layout.setStretch(3, 1 if subjective else 0)
-        self.choice_layout.setStretch(4, 0 if subjective else 1)
+        self.choice_layout.setStretch(5, 0 if subjective else 1)
         clear(self.options_body)
         if getattr(self, "group", None) is not None:
             self.group.deleteLater()
@@ -842,10 +880,12 @@ class Practice(QDialog):
             self.ask.setEnabled(not testing and (has_reference or bool(options)))
             self.ask_more.setVisible(bool(transcript))
         else:
-            self.ask.setText("问 AI")
+            self.ask.setText("提交 AI 精批" if subjective else "AI 析错" if self.reviewing or self.is_wrong_redo else "问 AI")
             self.ask.setToolTip("")
-            self.ask.setEnabled(not testing)
+            self.ask.setEnabled(not testing and (not subjective or bool(text.strip())))
             self.ask_more.show()
+        self.ask_sentence.setVisible(not subjective and (q["section"] != "listening" or bool(transcript)))
+        self.ask_sentence.setEnabled(not testing)
         self.ask_more.setEnabled(not testing)
         self.pdf_button.setEnabled(not testing)
         self.star.setEnabled(True)
@@ -901,7 +941,11 @@ class Practice(QDialog):
         choices = {opt_key: caption for caption, opt_key, _ in options}
         answer = self.answers.get(question["uid"])
         result = ((self.session.get("result") or {}).get("detail") or {}).get(question["uid"], {})
-        ref_key = (result.get("answer") or question.get("answer")) if self.reviewing else None
+        redo_review = self.is_wrong_redo and bool(answer)
+        if redo_review:
+            ref_key = self.redo_keys.get(question["uid"])
+        else:
+            ref_key = (result.get("answer") or question.get("answer")) if self.reviewing else None
         return build_question_prompt(
             mode=mode,
             exam_name=EXAMS.get(exam_of({**source, "paper_key": key}), ""),
@@ -918,7 +962,7 @@ class Practice(QDialog):
             sentence=sentence,
             material=material,
             reference_analysis=analysis,
-            reviewing=self.reviewing,
+            reviewing=self.reviewing or redo_review,
             allow_write=allow_write,
         )
 
@@ -934,6 +978,9 @@ class Practice(QDialog):
             transcript, analysis = self.listening_references()
             if not (transcript or (mode == "listening_review" and analysis)):
                 return
+        if mode == "composition" and self.current.get("qtype") in {"essay", "translation"}:
+            self.grade_composition()
+            return
         draft = self._question_context_draft(mode, allow_write=allow_write)
         tid, ttitle = self._paper_thread()
         self.app.show_assistant(
@@ -990,12 +1037,14 @@ class Practice(QDialog):
             mode = "listening_review" if any(self.listening_references()) else "listening_preview"
         else:
             selected, _ = selected_sentence(self.material.textCursor())
-            if selected:
-                mode = "vocabulary" if len(re.findall(r"[A-Za-z]+", selected)) <= 4 and len(selected) <= 90 else "sentence"
-            elif question.get("qtype") in {"essay", "translation"}:
+            if question.get("qtype") in {"essay", "translation"}:
                 mode = "composition"
+            elif self.reviewing or self.is_wrong_redo:
+                mode = "options"
+            elif selected:
+                mode = "vocabulary" if len(re.findall(r"[A-Za-z]+", selected)) <= 4 and len(selected) <= 90 else "sentence"
             else:
-                mode = "options" if self.reviewing else "hint"
+                mode = "hint"
         self.ask_assistant_mode(mode)
 
     def open_dictation(self):
@@ -1067,11 +1116,164 @@ class Practice(QDialog):
             self.app.study_action(lambda: open_url(url))
 
     def update_draft(self):
-        self.set_answer(self.current["uid"], self.draft.toPlainText())
+        if self.reviewing or self.is_locked(self.current):
+            return
+        text = self.draft.toPlainText()
+        self.set_answer(self.current["uid"], text)
+        task = self.composition_task()
+        self.refresh_word_count(task)
+        self.ask.setEnabled(bool(text.strip()) and not self.mock_clock)
+        self.remember_composition(task, draft=text, ai_feedback="")
+
+    def composition_task(self):
+        question = self.current
+        kind = "translation" if question["qtype"] == "translation" else "writing"
+        material = self.material_data
+        content = material.get("content") or {}
+        imported = content.get("workshop_task")
+        if imported:
+            return imported
+        source = self._composition_paper()
+        minimum, maximum = {"cet4": (120, 180), "cet6": (150, 200)}.get(source["exam"], (None, None))
+        if source["exam"] == "kaoyan" and kind == "writing":
+            # The paper parser separates Part A (application writing) and Part B.
+            minimum, maximum = (90, 110) if question["q_no"] in (46, 51) else (160, 200)
+        return {
+            "uid": question["uid"], "q_no": question["q_no"], "type": kind,
+            "prompt": material_text(material, question["section"]),
+            "min_words": minimum if kind == "writing" else None,
+            "max_words": maximum if kind == "writing" else None,
+            "reference": block_text(content.get("model_essay") or content.get("reference_translation")
+                                    or content.get("reference_sentences") or content.get("reference_paragraphs")),
+        }
+
+    def _composition_paper(self):
+        key = self.current.get("paper_key", self.paper["paper_key"])
+        paper = (self.model.get("papers_by_key") or {}).get(key, self.paper)
+        content = self.material_data.get("content") or {}
+        return {"paper_key": key, "title": paper_title(paper), "exam": content.get("workshop_level") or exam_of(paper)}
+
+    def composition_record(self, task, paper=None):
+        paper = paper or self._composition_paper()
+        key = (paper["paper_key"], task["uid"])
+        pending = self.pending_compositions.get(key)
+        if pending is not None:
+            return pending
+        records = loaded_web_records(self.app)["compositions"]
+        return next((row for row in records if (row["paper_key"], row["uid"]) == key), {
+            "paper_key": key[0], "uid": key[1], "type": task["type"],
+            "draft": self.answers.get(self.current["uid"]) or "", "rubric_checks": [], "ai_feedback": "", "updated_at": 0,
+        })
+
+    def remember_composition(self, task, paper=None, **changes):
+        paper = paper or self._composition_paper()
+        record = self.composition_record(task, paper)
+        record = {**record, **changes, "updated_at": max(time.time(), record["updated_at"] + 0.001)}
+        self.pending_compositions[(record["paper_key"], record["uid"])] = record
+
+    def save_compositions(self):
+        if self.pending_compositions:
+            records = merge_web_records(loaded_web_records(self.app), {"compositions": list(self.pending_compositions.values())})
+            write_json(web_records_path(self.app), records)
+            self.pending_compositions.clear()
+
+    def render_composition(self, task, testing):
+        clear(self.rubric_layout)
+        criteria = task_rubric(task)
+        saved = self.composition_record(task)
+        checks = [QCheckBox(text) for text in criteria]
+        def save_checks():
+            values = [i for i, item in enumerate(checks) if item.isChecked()]
+            record = self._display_composition(task)
+            self.remember_composition(task, rubric_checks=values, draft=record["draft"], ai_feedback=record["ai_feedback"])
+            self.action(self.save_compositions)
+
+        for index, check in enumerate(checks):
+            check.setChecked(index in saved["rubric_checks"])
+            check.setEnabled(not testing)
+            self.rubric_layout.addWidget(check)
+            check.toggled.connect(save_checks)
+        self.compare_draft.setEnabled(not testing)
+        self.export_draft.setEnabled(not testing)
+
+    def refresh_word_count(self, task):
+        count = word_counts(self.draft.toPlainText())
+        minimum, maximum = task.get("min_words"), task.get("max_words")
+        words = count["words"]
+        text = f"{words} 词"
+        if task["type"] == "translation":
+            text += f" · {count['characters']} 字符"
+        if minimum or maximum:
+            target = f"{minimum}–{maximum}" if minimum and maximum else f"至少 {minimum}" if minimum else f"至多 {maximum}"
+            verdict = "超出上限" if maximum and words > maximum else "未达下限" if minimum and words < minimum else "已达标"
+            text += f" · 推荐 {target} 词 · {verdict}"
+        self.word_count.setText(text)
+
+    def _display_composition(self, task):
+        record = self.composition_record(task)
+        draft = self.draft.toPlainText()
+        return {**record, "draft": draft, "ai_feedback": record["ai_feedback"] if draft == record["draft"] else ""}
+
+    def grade_composition(self):
+        text = self.draft.toPlainText()
+        if not text.strip():
+            return
+        task, paper = self.composition_task(), self._composition_paper()
+        draft = build_question_prompt(
+            mode="composition", exam_name=EXAMS.get(paper["exam"], ""), paper_name=paper["title"],
+            section_name=section_title(self.current), q_no=str(task["q_no"]), qtype=self.current["qtype"],
+            draft_text=text,
+            material=task["prompt"] + "\n\n【评分要点】\n" + "\n".join(task_rubric(task))
+            + ("\n\n【参考范文或译文】\n" + task["reference"] if task.get("reference") else ""),
+            reviewing=self.reviewing,
+        )
+        tid, title = self._paper_thread()
+        record = self._display_composition(task)
+        self.remember_composition(task, paper, draft=text, ai_feedback=record["ai_feedback"])
+        if not self.action(self.save_compositions):
+            return
+
+        def store_feedback(reply):
+            if self.composition_record(task, paper)["draft"] == text:
+                self.remember_composition(task, paper, ai_feedback=reply)
+                self.save_compositions()
+
+        self.app.show_assistant(draft, self, task="composition", thread_id=tid, thread_title=title,
+                                exam_name=EXAMS.get(paper["exam"], ""), on_reply=store_feedback, auto_send=True)
+
+    def show_comparison(self):
+        task = self.composition_task()
+        record = self._display_composition(task)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("写作与翻译 · 参考与精批")
+        dialog.resize(900, 580)
+        layout = QVBoxLayout(dialog)
+        columns = QHBoxLayout()
+        for title, value in (("我的作答", record["draft"]),
+                             ("参考与精批", "\n\n".join(filter(None, (task.get("reference"), record["ai_feedback"]))))):
+            column = QVBoxLayout()
+            column.addWidget(label(title, "Heading"))
+            view = reader()
+            view.setPlainText(value)
+            column.addWidget(view, 1)
+            columns.addLayout(column, 1)
+        layout.addLayout(columns, 1)
+        layout.addLayout(toolbar(None, button("关闭", dialog.accept)))
+        dialog.exec()
+
+    def export_composition(self):
+        task = self.composition_task()
+        text = composition_export(self._composition_paper(), task, self._display_composition(task))
+        path, _ = QFileDialog.getSaveFileName(self, "归档习作", "verba-composition.md", "Markdown (*.md)")
+        if path:
+            self.action(lambda: Path(path).write_text(text, encoding="utf-8"))
 
     def clear_answer(self):
         if not self.reviewing:
-            self.set_answer(self.current["uid"], "")
+            if self.current.get("qtype") in {"essay", "translation"}:
+                self.draft.clear()
+            else:
+                self.set_answer(self.current["uid"], "")
             self.render_question()
 
     def tick(self):
@@ -1108,6 +1310,7 @@ class Practice(QDialog):
         self.manual_save()
 
     def flush(self):
+        self.save_compositions()
         if self.reviewing:
             return
         paper, position = self.audio.snapshot()

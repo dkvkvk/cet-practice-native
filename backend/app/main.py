@@ -1034,6 +1034,10 @@ def question_detail(uid: str, session: int | None = None):
                  "analysis_text": m["analysis_text"]}
                 for m in mats
             ]
+        if session is not None:
+            attempt = conn.execute("SELECT answers_json FROM sessions WHERE id=?", (session,)).fetchone()
+            if attempt:
+                q["user_answer"] = json.loads(attempt["answers_json"] or "{}").get(uid) or ""
         note = conn.execute("SELECT text FROM notes WHERE uid=?", (uid,)).fetchone()
         fav = conn.execute("SELECT 1 FROM favorites WHERE uid=?", (uid,)).fetchone()
         q["note"] = note["text"] if note else ""
@@ -1142,7 +1146,7 @@ def wrong_book():
     conn = db.connect()
     try:
         rows = conn.execute(
-            "SELECT w.uid, w.wrong_count, w.first_wrong_at, w.last_wrong_at, w.updated_at, w.resolved, "
+            "SELECT w.uid, w.session_id, w.wrong_count, w.first_wrong_at, w.last_wrong_at, w.updated_at, w.resolved, "
             "q.section, q.q_no, q.stem, q.paper_key, q.options_json, q.answer, q.status, q.flags_json, q.paper_id, q.group_key "
             "FROM wrong_book w JOIN questions q ON q.uid=w.uid "
             "ORDER BY w.resolved ASC, w.last_wrong_at DESC",
@@ -1152,7 +1156,7 @@ def wrong_book():
         for r in rows:
             flags = json.loads(r["flags_json"] or "[]")
             out.append(_review_row(r, {
-                "uid": r["uid"], "wrong_count": r["wrong_count"],
+                "uid": r["uid"], "session_id": r["session_id"], "wrong_count": r["wrong_count"],
                 "last_wrong_at": r["last_wrong_at"], "updated_at": r["updated_at"], "resolved": bool(r["resolved"]),
                 "section": r["section"], "section_cn": SECTION_CN.get(r["section"], r["section"]),
                 "q_no": r["q_no"], "stem": (r["stem"] or "")[:120],

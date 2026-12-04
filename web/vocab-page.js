@@ -927,7 +927,7 @@
 
     bindCardActions(card) {
       this.el("vocab-speak").onclick = () => this.speak();
-      this.el("ask-word-ai").onclick = () => this.api.ask(card);
+      this.el("ask-word-ai").onclick = () => this.api.ask(card, this.cardContexts(card)[0]);
       const add = this.el("vocab-collect");
       if (add) add.onclick = () => this.collect([card], "已收入生词本");
       this.root.querySelectorAll("[data-vocab-paper]").forEach((button) => {
@@ -992,7 +992,7 @@
           ${this.source
             ? '<button class="btn-secondary rate-word" data-grade="1">还需复习</button><button class="btn-primary rate-word" data-grade="3">已掌握</button><button id="vocab-collect" class="btn-quiet">收入生词本</button>'
             : '<button class="btn-secondary rate-word" data-grade="1">生疏 · 明天</button><button class="btn-secondary rate-word" data-grade="2">模糊 · 3天</button><button class="btn-primary rate-word" data-grade="3">熟记 · 7天</button>'}
-          <button id="ask-word-ai" class="btn-quiet">问 AI 助记</button>
+          <button id="ask-word-ai" class="btn-quiet">AI 辨析</button>
         </div>
         <div id="vocab-audio-status" class="muted" role="status"></div>
         ${this.contexts(card)}
@@ -1117,7 +1117,7 @@
           <button id="vocab-wordlist-open" class="btn-quiet">本轮词表</button>
           ${this.source ? '<button id="vocab-collect" class="btn-quiet">收入生词本</button>' : ""}
           <button id="vocab-skip" class="btn-quiet">跳过</button>
-          <button id="ask-word-ai" class="btn-quiet">问 AI 助记</button>
+          <button id="ask-word-ai" class="btn-quiet">AI 辨析</button>
         </div>
         <div class="vocab-speed-bar mono muted" id="vocab-speed-bar"></div>
         <div id="vocab-audio-status" class="muted" role="status"></div>
@@ -1419,6 +1419,7 @@
             ${pairs ? `<div class="muted vocab-sheet-pairs">${pairs}</div>` : ""}
           </div>
           <div class="row vocab-sheet-actions">
+            <button type="button" class="btn-quiet" data-eb-ai="${index}">AI 辨析</button>
             <button type="button" class="btn-quiet" data-eb-speak="${index}">朗读</button>
             <button type="button" class="btn-quiet" data-eb-toggle="${index}"
               aria-label="${row.cleared ? "恢复" : "移出"} ${e(row.term)}">${row.cleared ? "恢复" : "移出"}</button>
@@ -1438,6 +1439,13 @@
         <ul class="vocab-sheet-list">${rows}</ul>`;
       const startBtn = dialog.querySelector("#vocab-errorbook-start");
       this.bindExport(dialog.querySelector("#vocab-errorbook-export"), () => list);
+      dialog.querySelectorAll("[data-eb-ai]").forEach((button) => {
+        button.onclick = () => {
+          const row = list[Number(button.dataset.ebAi)];
+          dialog.close();
+          this.api.ask(row, this.cardContexts(row)[0]);
+        };
+      });
       if (startBtn) {
         startBtn.onclick = () => {
           dialog.close();

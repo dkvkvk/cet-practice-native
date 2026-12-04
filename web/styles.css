@@ -1516,3 +1516,33 @@ html[data-theme="dark"] .qwerty-key[data-level="3"] { border-color: var(--bad); 
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.ai-layout { grid-template-columns: minmax(0, 220px) minmax(0, 1fr); }
+.assistant-settings, .workshop-task { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.assistant-settings .select-control, .assistant-settings .input-control, #workshop-task { min-width: 0; max-width: 100%; }
+.assistant-settings details > div { padding-top: 10px; }
+.assistant-conversation { min-width: 0; }
+.assistant-controls { margin-top: 10px; }
+.chat-log { border-radius: 16px; overflow-anchor: none; }
+.chat-msg { min-width: 0; border-radius: 12px; overflow-wrap: anywhere; }
+.chat-msg.user, .workshop-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown :is(h3, h4, h5, h6, p, pre, blockquote, ul, ol, .markdown-table) { margin: 0 0 0.65em; }
+.markdown blockquote { padding: 0.35em 0.7em; border-inline-start: 3px solid var(--accent); background: var(--surface); }
+.markdown a { color: var(--accent); }
+.markdown code, .markdown pre { background: var(--surface); color: var(--text); font-family: var(--font-mono); }
+.markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border: 1px solid var(--border); border-radius: 11px; }
+.markdown .markdown-table { max-width: 100%; overflow-x: auto; border-radius: 11px; }
+.markdown table { width: 100%; border-collapse: collapse; }
+.markdown :is(th, td) { border: 1px solid var(--border); padding: 0.35em 0.6em; text-align: start; overflow-wrap: anywhere; }
+.markdown th { background: var(--accent-soft); }
+#workshop { overflow-wrap: anywhere; }
+.workshop-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.workshop-task .textarea-control { width: 100%; min-width: 0; resize: vertical; }
+.workshop-task progress { width: 100%; accent-color: var(--accent); }
+.workshop-rubric { display: grid; gap: 5px; border: 1px solid var(--border); border-radius: 11px; min-width: 0; }
+.workshop-task #workshop-feedback { min-width: 0; }
+@media (max-width: 900px) {
+  .ai-layout, .workshop-grid { grid-template-columns: minmax(0, 1fr); }
+}

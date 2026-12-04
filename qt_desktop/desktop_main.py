@@ -530,7 +530,8 @@ class Review(QWidget):
         if self.tabs.currentIndex() == 3:
             self.window.practice(row["id"])
         else:
-            item = self.window.api.request(f"questions/{row['uid']}")
+            params = {"session": row["session_id"]} if row.get("session_id") else None
+            item = {**row, **self.window.api.request(f"questions/{row['uid']}", params=params)}
             QuestionDetail(self, self.window.api, item, assistant=self.window.show_assistant).exec()
             self.reload()
 
@@ -1078,6 +1079,9 @@ class Window(QMainWindow):
         allow_write=False,
         thread_id=None,
         thread_title="",
+        exam_name=None,
+        on_reply=None,
+        auto_send=False,
     ):
         if isinstance(parent, QDialog):
             popup = getattr(parent, "_ai_popup", None)
@@ -1091,15 +1095,19 @@ class Window(QMainWindow):
                     on_updated=self._sync_assistant_panel,
                 )
                 parent._ai_popup = popup
-            popup.prepare(
+            prepared = popup.prepare(
                 draft,
                 task,
                 read_records=read_records,
                 allow_write=allow_write,
                 thread_id=thread_id,
                 thread_title=thread_title,
+                exam_name=exam_name,
+                on_reply=on_reply,
             )
             popup.show_near_parent()
+            if auto_send and prepared:
+                popup.send()
             return popup
         panel = self.assistant_panel()
         self.go("assistant")

@@ -20,14 +20,15 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from cloud_sync import (apply_remote_payload, build_sync_payload, export_local_backup, import_local_backup,
-                        loaded_web_records, merge_web_records, pull_remote, push_remote, review_mastery, set_review_mastery)
+                        loaded_web_records, merge_web_records, normalize_web_records, pull_remote, push_remote, review_mastery, set_review_mastery)
 from desktop_main import Window
 from lan import FORMAT, current_snapshot, merge_snapshot, pack, unpack
 from esq import JsonPaperPackage
 from practice import Audio, Practice
-from runtime import write_json
+from prompts import VISIBLE_TASKS, build_system_prompt
+from runtime import read_json, write_json
 from study_plans import StudyReport
-from study_tools import mistake_export, normalize_paper, word_export
+from study_tools import composition_export, mistake_export, normalize_paper, word_counts, word_export
 from tools_dialogs import CloudSyncDialog
 from vocab_audio import AudioCache, KeySoundPlayer, Pronunciation
 from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words,
@@ -111,6 +112,147 @@ process.stdout.write(JSON.stringify([VerbaStudyTools.wordExport([row],"tsv","p")
         with self.assertRaisesRegex(ValueError, r"questions\[0\]\.answer"):
             normalize_paper(dict(paper, questions=[dict(paper["questions"][0], answer="X")]))
 
+    def test_composition_schema_counts_and_export_match_web(self):
+        paper = {"id": "workshop", "title": "工坊", "level": "cet4", "tasks": [
+            {"q_no": 1, "type": "writing", "prompt": "Write about libraries.", "min_words": 120, "max_words": 180,
+             "time_limit_minutes": 30},
+            {"uid": "translate.library", "q_no": 2, "type": "translation", "prompt": "图书馆", "reference": "Library",
+             "rubric": ["切题", "通顺"]},
+        ]}
+        native = normalize_paper(paper)
+        self.assertEqual(native["questions"], [])
+        self.assertEqual(normalize_paper(native), native)
+        self.assertEqual(native["tasks"][0]["uid"], "custom-workshop:1")
+        for changes, field in (
+            ({"type": "essay"}, "type"), ({"prompt": ""}, "prompt"), ({"min_words": 190}, "max_words"),
+            ({"q_no": 2}, "q_no"), ({"uid": "translate.library"}, "uid"), ({"max_words": True}, "max_words"),
+            ({"time_limit_minutes": 181}, "time_limit_minutes"), ({"reference": None}, "reference"),
+            ({"rubric": [""]}, "rubric"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, field):
+                normalize_paper(dict(paper, tasks=[{**paper["tasks"][0], **changes}, paper["tasks"][1]]))
+        draft = "It's well-known. 中文 😀\n<script>"
+        record = {"draft": draft, "rubric_checks": [1], "ai_feedback": "注意衔接"}
+        archive = composition_export(native, native["tasks"][1], record)
+        self.assertEqual(word_counts("It's well-known. 中文 😀"), {"words": 2, "characters": 18})
+        self.assertIn("- [x] 通顺", archive)
+        self.assertIn("&lt;script&gt;", archive)
+        script = r"""
+require("./web/vocab-core.js"); require("./web/study-tools.js");
+const [raw, record] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const paper = VerbaStudyTools.normalizePaper(raw);
+process.stdout.write(JSON.stringify([paper, VerbaStudyTools.wordCounts(record.draft),
+  VerbaStudyTools.compositionExport(paper, paper.tasks[1], record)]));
+"""
+        result = subprocess.run(["node", "-e", script], cwd=ROOT, input=json.dumps([paper, record]), text=True,
+                                encoding="utf-8", check=True, capture_output=True)
+        self.assertEqual(json.loads(result.stdout), [native, word_counts(draft), archive])
+
+    def test_assistant_tasks_and_exam_guidance_match_web(self):
+        script = r"""
+require("./web/assistant.js");
+const modes = Object.keys(VerbaAssistant.MODES);
+process.stdout.write(JSON.stringify(modes.flatMap((mode) =>
+  ["cet4", "cet6", "kaoyan"].map((exam) => VerbaAssistant.systemPrompt(mode, exam)))));
+"""
+        result = subprocess.run(["node", "-e", script], cwd=ROOT, text=True,
+                                encoding="utf-8", check=True, capture_output=True)
+        expected = [build_system_prompt(task, exam_name=exam) for task in VISIBLE_TASKS
+                    for exam in ("大学英语四级", "大学英语六级", "考研英语")]
+        self.assertEqual(json.loads(result.stdout), expected)
+
+    def test_compositions_backup_web_desktop_lww_and_legacy_roundtrip(self):
+        window = SimpleNamespace(book=WordBook(self.profile), api=SimpleNamespace(client=None))
+        original = {"uid": "t", "paper_key": "custom-p", "type": "writing", "draft": "初稿",
+                    "rubric_checks": [0], "ai_feedback": "", "updated_at": 40.5}
+        newest = {**original, "draft": "Final draft 😀", "rubric_checks": [0, 2], "ai_feedback": "结构清楚", "updated_at": 41}
+        same_time = {**newest, "ai_feedback": "📝 修改"}
+        other_paper = {**original, "paper_key": "custom-q", "type": "translation"}
+        snapshot = {"format": FORMAT, "study": None, "vocabulary": [{"term": "echo"}]}
+        payload = {"format": build_sync_payload(window)["format"], "snapshot": snapshot,
+                   "web_records": {"compositions": [original, other_paper]}}
+        legacy_path = self.profile / "legacy.json"
+        write_json(legacy_path, snapshot)
+        import_local_backup(window, legacy_path)
+        self.assertEqual(loaded_web_records(window)["compositions"], [])
+        apply_remote_payload(window, payload)
+        source = self.profile / "qt.json"
+        export_local_backup(window, source)
+        script = r"""
+const fs = require("node:fs");
+global.window = globalThis;
+for (const name of ["vocab-core", "vocab-study", "sync"]) require("./web/" + name + ".js");
+const [local, newest, tie] = JSON.parse(fs.readFileSync(0, "utf8"));
+const sync = VerbaSync;
+const old = sync.parseBackup(JSON.stringify(local));
+const incoming = sync.buildPayload(old.snapshot, { compositions: [newest, tie] }, "");
+const merged = sync.mergeState(old.snapshot, old.web_records, incoming);
+process.stdout.write(JSON.stringify(sync.buildPayload(merged.snapshot, merged.web_records, "")));
+"""
+        response = subprocess.run(["node", "-e", script], cwd=ROOT,
+                                  input=json.dumps([read_json(source, {}), newest, same_time]),
+                                  text=True, encoding="utf-8", check=True, capture_output=True)
+        from_web = self.profile / "web.json"
+        from_web.write_text(response.stdout, encoding="utf-8")
+        browser = json.loads(response.stdout)
+        expected = merge_web_records(payload["web_records"], {"compositions": [newest, same_time]})
+        self.assertEqual(browser["web_records"], expected)
+        for _ in range(2):
+            import_local_backup(window, from_web)
+            import_local_backup(window, legacy_path)
+            self.assertEqual(loaded_web_records(window)["compositions"], [same_time, other_paper])
+            self.assertIn("echo", {row["term"] for row in build_sync_payload(window)["snapshot"]["vocabulary"]})
+        for invalid in ({"type": "essay"}, {"rubric_checks": [True]}, {"ai_feedback": None}, {"updated_at": -1}):
+            invalid_record = {**newest, **invalid}
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "web_records.compositions"):
+                normalize_web_records({"compositions": [invalid_record]}, strict=True)
+
+    def test_qt_subjective_workshop_draft_feedback_archive_and_reload(self):
+        from threading import Event
+        from PySide6.QtWidgets import QCheckBox
+        window = Window(self.profile)
+        self.addCleanup(window.close)
+        paper_file = self.profile / "workshop.json"
+        write_json(paper_file, {"id": "qt-workshop", "title": "工坊", "level": "cet4", "tasks": [
+            {"uid": "shared-essay", "q_no": 1, "type": "writing", "prompt": "Write an essay.",
+             "min_words": 5, "max_words": 12, "reference": "Sample essay", "rubric": ["主题明确"]},
+            {"uid": "shared-translation", "q_no": 2, "type": "translation", "prompt": "城市公共图书馆。"},
+        ]})
+        self.assertEqual(window.api.import_esq(JsonPaperPackage.read(paper_file), Event()), (1, 0))
+        sid = window.api.request("sessions", "POST", params={"paper_key": "custom-qt-workshop"})["session_id"]
+        dialog = Practice(window, sid)
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.current["qtype"], "essay")
+        dialog.draft.setPlainText("Libraries are welcoming.")
+        self.assertIn("3 词 · 推荐 5–12 词 · 未达下限", dialog.word_count.text())
+        dialog.workshop.findChildren(QCheckBox)[0].setChecked(True)
+        with patch.object(window, "show_assistant") as assistant:
+            dialog.grade_composition()
+            args, kwargs = assistant.call_args
+            self.assertIn("Libraries are welcoming.", args[0])
+            self.assertIn("主题明确", args[0])
+            self.assertEqual(kwargs["task"], "composition")
+            self.assertTrue(kwargs["auto_send"])
+            kwargs["on_reply"]("润色版本")
+        export = self.profile / "workshop.md"
+        with patch("practice.QFileDialog.getSaveFileName", return_value=(str(export), "")):
+            dialog.export_composition()
+        self.assertIn("Sample essay", export.read_text(encoding="utf-8"))
+        self.assertIn("润色版本", export.read_text(encoding="utf-8"))
+        dialog.flush()
+        self.assertEqual(loaded_web_records(window)["compositions"][0]["uid"], "shared-essay")
+        dialog.goto(next(i for i, question in enumerate(dialog.questions) if question["qtype"] == "translation"))
+        dialog.draft.setPlainText("Public library. 公共")
+        self.assertIn("2 词 · 16 字符", dialog.word_count.text())
+        dialog.flush()
+        dialog.close()
+        reopened = Practice(window, sid)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.draft.toPlainText(), "Public library. 公共")
+        reopened.goto(next(i for i, question in enumerate(reopened.questions) if question["qtype"] == "essay"))
+        self.assertEqual(reopened.draft.toPlainText(), "Libraries are welcoming.")
+        self.assertTrue(reopened.rubric_layout.itemAt(0).widget().isChecked())
+
     def test_theme_goal_calendar_and_mastery_restore(self):
         progress = normalize_study({"settings": {"theme_mode": {"value": "dark", "at": 1}, "daily_goal": {"value": 5, "at": 1}},
                                     "daily_stats": {"2025-12-31": {"dev": {"words": 5}}, "2026-01-01": {"dev": {"words": 7}},
@@ -156,6 +298,8 @@ process.stdout.write(JSON.stringify([VerbaStudyTools.wordExport([row],"tsv","p")
         self.assertTrue(review_mastery(window, wrong)[uid])
         window.review.reload()
         self.assertEqual(window.review.rows, [])
+        dialog.flush()
+        self.assertEqual(window.api.request(f"questions/{uid}", params={"session": sid})["user_answer"], "A")
         dialog.submit_now()
         self.assertIn("本轮攻克率 100.0%", dialog.result.text())
         set_review_mastery(window, uid, False)

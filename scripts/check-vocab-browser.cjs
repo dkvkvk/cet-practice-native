@@ -17,9 +17,49 @@ const sourceRows = [
   ...Array.from({ length: 20 }, (_, i) => ({ name: "word" + (i + 1), trans: ["模拟词条"] })),
 ];
 
+async function assistantFixture(request, response) {
+  let buffer = "";
+  for await (const chunk of request) buffer += chunk;
+  const body = JSON.parse(buffer);
+  const system = body.messages[0].content;
+  const prompt = body.messages.at(-1).content;
+  assert.equal(body.stream, true);
+  response.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" });
+  const frame = (content) => "data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + "\r\n\r\n";
+  if (prompt.includes("参考答案】")) {
+    assert.match(system, /干扰项逐项排雷/);
+    response.write(frame("### 词汇语法\n\n第一段解释"));
+    const wait = setTimeout(() => response.end(frame("不应显示的后续片段") + "data: [DONE]\n\n"), 8000);
+    response.on("close", () => clearTimeout(wait));
+    return;
+  }
+  if (prompt.includes("评分要点】")) {
+    assert.match(system, /四级 15 分制/);
+    assert.match(prompt, /Students shouldn't waste food/);
+    response.write(frame("### 切题度\n\n符合要求。\n\n"));
+    response.end(frame("### 润色版本\n\nStudents can reduce food waste.") + "data: [DONE]\n\n");
+    return;
+  }
+  assert.match(system, /语境核心义/);
+  assert.match(prompt, /An echo filled the library/);
+  const markdown = "词 | 义\n--- | ---\necho | 回声\n\n```text\n<script>not HTML</script>\n```";
+  const encoded = Buffer.from(frame(markdown));
+  const split = encoded.indexOf(Buffer.from("回")) + 1;
+  response.write(encoded.subarray(0, split));
+  response.end(Buffer.concat([encoded.subarray(split), Buffer.from("data: [DONE]\n\n")]));
+}
+
 function server() {
   const site = createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://127.0.0.1").pathname;
+    if (pathname === "/mock-model/v1/chat/completions" && request.method === "POST") {
+      await assistantFixture(request, response).catch((error) => {
+        console.error(error);
+        if (!response.headersSent) response.writeHead(500);
+        response.end();
+      });
+      return;
+    }
     if (pathname !== "/" && !/^\/[a-z0-9.-]+\.(html|js|css|json|tsv|svg|png|webmanifest)$/i.test(pathname)) {
       response.writeHead(404).end();
       return;
@@ -731,6 +771,136 @@ async function checkVersion29(browser, base, viewport, useMobile) {
   }
 }
 
+async function checkReadingContrast(page, selectors) {
+  const ratios = await page.evaluate((selectors) => {
+    const luminance = (color) => color.match(/[\d.]+/g).slice(0, 3).map((channel) => {
+      const value = Number(channel) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+    return selectors.map((selector) => {
+      const node = document.querySelector(selector);
+      const text = luminance(getComputedStyle(node).color);
+      let surface = node;
+      while (getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)") surface = surface.parentElement;
+      const background = luminance(getComputedStyle(surface).backgroundColor);
+      return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+    });
+  }, selectors);
+  assert.ok(ratios.every((ratio) => ratio >= 4.5), JSON.stringify(selectors.map((selector, i) => [selector, ratios[i]])));
+}
+
+async function checkVersion30Part1(browser, base, viewport, useMobile) {
+  const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile, acceptDownloads: true });
+  try {
+    const page = await context.newPage();
+    const failures = [];
+    page.on("pageerror", (error) => failures.push(error.message));
+    await page.addInitScript(({ base }) => {
+      const key = "verba_folio_web_state_v1";
+      if (localStorage.getItem(key)) return;
+      localStorage.setItem(key, JSON.stringify({
+        starterVocabLoaded: true, starterPhonesVersion: 1, onboardingVersion: 999,
+        ai: { baseUrl: base + "mock-model/v1", apiKey: "browser-fixture", model: "fixture",
+          activeThread: "global", threads: { global: [{ role: "user", content: "旧会话" }] } },
+        snapshot: { vocabulary: [{ term: "echo", meaning: "回声", usphone: "ˈekoʊ", contexts: [
+          { paper_key: "cet6-2025-12-sample", uid: "cet6-2025-12-sample::reading::46", sentence: "An echo filled the library." },
+        ] }] },
+      }));
+    }, { base });
+    await page.goto(base + "?page=workbench");
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const click = (id) => page.locator(id).click();
+    const aiPrompt = () => page.locator("#ai-prompt-input").inputValue();
+    const download = async (name) => {
+      const [file] = await Promise.all([page.waitForEvent("download"), button(name).click()]);
+      return readFile(await file.path(), "utf8");
+    };
+    if (useMobile) await page.locator(".mobile-bar [data-theme-toggle]").click();
+    else await page.locator(".sidebar [data-theme-toggle]").click();
+    if (await page.locator("html").getAttribute("data-theme") !== "dark") {
+      if (useMobile) await page.locator(".mobile-bar [data-theme-toggle]").click();
+      else await page.locator(".sidebar [data-theme-toggle]").click();
+    }
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    const firstQuestion = page.locator(".question-box").first();
+    await firstQuestion.locator('[data-letter="A"]').click();
+    await firstQuestion.getByRole("button", { name: "AI 析错" }).click();
+    assert.equal(await page.locator("#ai-mode-select").inputValue(), "options");
+    assert.match(await aiPrompt(), /参考答案】\nB/);
+    assert.match(await aiPrompt(), /我的选择】\nA/);
+    assert.match(await aiPrompt(), /Public libraries/);
+    await click("#send-ai-btn");
+    await page.locator("#ai-live-reply").getByText("词汇语法").waitFor();
+    await click("#stop-ai-btn");
+    await page.locator("#chat-log").getByText("〔已停止生成〕").waitFor();
+    await checkLayout(page, ["#ai-thread", "#ai-mode-select", "#chat-log", "#ai-prompt-input"]);
+    assert.match(await download("导出对话"), /参考答案/);
+    await page.locator("#ai-thread").selectOption("general");
+    await page.locator("#chat-log").getByText("旧会话").waitFor();
+    assert.equal(await page.locator("#chat-log").getByText("已停止生成", { exact: false }).count(), 0);
+    page.once("dialog", (dialog) => dialog.accept());
+    await button("清空当前会话").click();
+    assert.equal(await page.locator("#chat-log .chat-msg").count(), 0);
+
+    await navigate(page, "错题拾遗", useMobile);
+    await button("拆长难句").first().click();
+    assert.equal(await page.locator("#ai-mode-select").inputValue(), "sentence");
+    assert.match(await aiPrompt(), /参考答案】\nB/);
+
+    await navigate(page, "拾词温故", useMobile);
+    await button("AI 辨析").click();
+    assert.equal(await page.locator("#ai-mode-select").inputValue(), "vocabulary");
+    assert.match(await aiPrompt(), /音标】\n美 ˈekoʊ/);
+    assert.match(await aiPrompt(), /真题例句】\nAn echo filled the library/);
+    await click("#send-ai-btn");
+    await page.locator("#chat-log table").waitFor();
+    assert.equal(await page.locator("#chat-log pre code").textContent(), "<script>not HTML</script>");
+    assert.equal(await page.locator("#chat-log script").count(), 0);
+    await checkLayout(page, ["#chat-log", ".markdown-table", ".chat-msg pre", "#ai-prompt-input"]);
+    await checkReadingContrast(page, [".chat-msg.user", ".chat-msg.assistant", ".markdown th", ".markdown pre code"]);
+
+    await navigate(page, "研习案台", useMobile);
+    await page.locator("#paper-picker").selectOption("cet4-2025-12-sample");
+    await click("#workshop-toggle");
+    await click("#workshop-clock");
+    await page.locator("#workshop-clock").getByText("暂停", { exact: true }).waitFor();
+    await click("#workshop-clock");
+    assert.equal(await page.locator("#workshop-clock").textContent(), "继续");
+    const editor = page.locator("#workshop-draft");
+    await editor.fill("Students shouldn't waste food.");
+    assert.match(await page.locator("#workshop-count").textContent(), /^4 词 · 推荐 120–180/);
+    await page.locator(".workshop-rubric input").first().check();
+    await click("#workshop-grade");
+    await page.locator("#chat-log").getByText("润色版本", { exact: true }).waitFor();
+    await page.locator("#send-ai-btn:enabled").waitFor();
+    await click("#ai-workshop-back");
+    await page.locator("#workshop-feedback").getByText("Students can reduce food waste.").waitFor();
+    assert.ok((await page.locator(".workshop-task details").textContent()).includes("Food waste"));
+    await checkLayout(page, [".workshop-grid", "#workshop-draft", "#workshop-feedback", "#workshop-grade", "#workshop-export"]);
+    await checkReadingContrast(page, ["#workshop-draft", "#workshop-feedback p", ".workshop-task details"]);
+    const archive = await download("导出 Markdown");
+    assert.match(archive, /\[x\] 切题并完成题目要求/);
+    assert.match(archive, /Students shouldn't waste food\./);
+    assert.match(archive, /参考范文 \/ 译文[\s\S]*AI 精批/);
+    await page.reload();
+    if (!(await editor.isVisible())) await click("#workshop-toggle");
+    assert.equal(await editor.inputValue(), "Students shouldn't waste food.");
+    assert.ok(await page.locator(".workshop-rubric input").first().isChecked());
+    assert.match(await page.locator("#workshop-feedback").textContent(), /Students can reduce food waste/);
+
+    await page.locator("#paper-picker").selectOption("cet6-2025-12-sample");
+    await click("#workshop-toggle");
+    await editor.fill("Public libraries. 公共图书馆");
+    assert.match(await page.locator("#workshop-count").textContent(), /2 词 · 21 字符/);
+    assert.ok(await page.getByText("译文自然流畅", { exact: true }).isVisible());
+    await checkLayout(page, ["#workshop-task", ".workshop-grid", "#workshop-count", "#workshop-feedback"]);
+    assert.deepEqual(failures, []);
+    console.log(viewport.width + "×" + viewport.height + ": Assistant context, mock SSE, stop, dark Markdown, workshop drafts, rubric, feedback and export passed");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -749,6 +919,8 @@ async function main() {
     await checkShellUpdate(browser, base, site);
     await checkVersion29(browser, base, { width: 1366, height: 850 }, false);
     await checkVersion29(browser, base, { width: 360, height: 780 }, true);
+    await checkVersion30Part1(browser, base, { width: 1366, height: 850 }, false);
+    await checkVersion30Part1(browser, base, { width: 360, height: 780 }, true);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

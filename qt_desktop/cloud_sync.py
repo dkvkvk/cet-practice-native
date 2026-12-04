@@ -346,6 +346,11 @@ def normalize_web_records(raw=None, *, strict=False):
         "notes": lambda row: target(row) and isinstance(row.get("note"), str) and stamp(row.get("updated_at", 0)),
         "attempts": lambda row: identifier(row.get("uid")) and isinstance(row.get("chosen"), str)
         and stamp(row.get("submitted_at", 0)) and type(row.get("is_correct")) in (bool, int) and row["is_correct"] in (0, 1),
+        "compositions": lambda row: identifier(row.get("uid")) and identifier(row.get("paper_key"))
+        and row.get("type") in ("writing", "translation") and isinstance(row.get("draft"), str)
+        and isinstance(row.get("ai_feedback"), str) and stamp(row.get("updated_at"))
+        and isinstance(row.get("rubric_checks"), list)
+        and all(type(i) in (int, float) and 0 <= i < 20 and int(i) == i for i in row["rubric_checks"]),
         "mastery": lambda row: identifier(row.get("uid")) and type(row.get("resolved")) is bool and stamp(row.get("updated_at")),
     }
     result = {}
@@ -356,7 +361,27 @@ def normalize_web_records(raw=None, *, strict=False):
             raise ValueError(f"web_records.{field} 含无效记录。")
         result[field] = selected
     result["mastery"] = [{key: row[key] for key in ("uid", "resolved", "updated_at")} for row in result["mastery"]]
+    result["compositions"] = [
+        {**{key: row[key] for key in ("uid", "paper_key", "type", "draft", "ai_feedback", "updated_at")},
+         "rubric_checks": sorted({int(index) for index in row["rubric_checks"]})}
+        for row in result["compositions"]
+    ]
     return result
+
+
+def merge_compositions(left, right):
+    # JavaScript compares strings by UTF-16 code units.
+    def wire(text):
+        return text.encode("utf-16-be", errors="surrogatepass")
+    def rank(row):
+        return (row["updated_at"], wire(row["type"]), wire(row["draft"]), wire(row["ai_feedback"]),
+                ",".join(map(str, row["rubric_checks"])))
+    records = {}
+    for row in left + right:
+        key = (wire(row["paper_key"]), wire(row["uid"]))
+        if key not in records or rank(row) > rank(records[key]):
+            records[key] = row
+    return [records[key] for key in sorted(records)]
 
 
 def merge_web_records(left, right):
@@ -366,6 +391,9 @@ def merge_web_records(left, right):
         return (uid, row.get("submitted_at", 0), row["chosen"]) if field == "attempts" else uid
     result = {}
     for field in left:
+        if field == "compositions":
+            result[field] = merge_compositions(left[field], right[field])
+            continue
         rows = {}
         for row in left[field] + right[field]:
             key = index(field, row)

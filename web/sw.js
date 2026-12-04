@@ -6,7 +6,7 @@ const cacheName = cachePrefix + SHELL_REVISION;
 const shellFiles = [
   "index.html", "styles.css", "favicon.svg", "manifest.webmanifest", "pwa-icon-192.png", "pwa-icon-512.png",
   "sample-papers.js", "paper.schema.json", "vocab-core.js", "study-tools.js", "vocab-study.js", "dicts-store.js", "dicts-catalog.json",
-  "vocab-audio.js", "sync.js", "vocab-page.js", "guide.js", "app.js",
+  "vocab-audio.js", "assistant.js", "sync.js", "vocab-page.js", "guide.js", "app.js",
 ];
 const urlFor = (path) => new URL(path, scope).href;
 const shellUrls = new Set([...shellFiles, "words.tsv"].map(urlFor));

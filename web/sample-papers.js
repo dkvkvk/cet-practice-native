@@ -4,6 +4,11 @@ window.VERBA_SAMPLE_PAPERS = [
     paper_key: "cet6-2025-12-sample",
     exam: "cet6",
     title: "2025年12月 · 六级精读样卷（第1套）",
+    tasks: [{
+      uid: "cet6-2025-12-sample::translation::1", q_no: 1, type: "translation", time_limit_minutes: 30,
+      prompt: "请将以下段落译成英文：近年来，一些城市的公共图书馆把闲置阅览室改造成共享学习空间。为了让不熟悉数字设备的读者也能使用在线资源，图书馆开设了由志愿者带领的小班课程。这些举措不仅提高了空间利用率，也让图书馆成为邻里互助的场所。然而，管理者仍需在协作需求与安静阅读之间取得平衡。",
+      reference: "In recent years, public libraries in some cities have converted underused reading rooms into shared learning spaces. To make online resources accessible to readers who are unfamiliar with digital devices, libraries offer small classes led by volunteers. These initiatives have made better use of space and turned libraries into places where neighbors help one another. Library managers, however, still need to balance the demand for collaboration with the need for quiet reading.",
+    }],
     listening_file: "2025-12/第1套/听力/听力音频.m4a",
     section: "reading",
     passage:
@@ -48,6 +53,11 @@ window.VERBA_SAMPLE_PAPERS = [
     paper_key: "cet4-2025-12-sample",
     exam: "cet4",
     title: "2025年12月 · 四级仔细阅读样卷（第1套）",
+    tasks: [{
+      uid: "cet4-2025-12-sample::writing::1", q_no: 1, type: "writing", min_words: 120, max_words: 180, time_limit_minutes: 30,
+      prompt: "Your university is inviting suggestions on how to reduce food waste in its dining halls. Write an essay of 120–180 words. Explain one reason why food is wasted, propose one practical change to the way meals are served, and describe how students could help.",
+      reference: "Food waste in university dining halls often starts with the portions we are served. Students have different appetites, yet ordering a smaller lunch is not always an option. On a busy day I sometimes leave half a bowl of rice simply because the standard serving is too large.\n\nOur dining halls could offer a small portion as well as the regular one. Staff could clearly mark the two sizes and allow students to add more rice if they are still hungry. This would give students a choice without making the lunch queue much longer.\n\nStudents can help by choosing the smaller portion first and telling the dining hall which dishes are often left unfinished. A short trial in one dining hall would show whether the change reduces waste before the university introduces it across campus.",
+    }],
     listening_file: "cet4/2025-12/第1套/听力/听力音频.m4a",
     section: "reading",
     passage:
@@ -90,6 +100,11 @@ window.VERBA_SAMPLE_PAPERS = [
     paper_key: "kaoyan-2025-sample",
     exam: "kaoyan",
     title: "考研英语 · 学术短篇精读样卷",
+    tasks: [{
+      uid: "kaoyan-2025-sample::writing::1", q_no: 1, type: "writing", min_words: 90, max_words: 110, time_limit_minutes: 20,
+      prompt: "Suppose your department is holding an exhibition about how research ideas change over time. Write an email of about 100 words to invite a visiting student, Alex, to the exhibition. Give the time and location, describe one exhibit, and explain why you think Alex would find it interesting. Sign your name as Li Ming.",
+      reference: "Dear Alex,\n\nWould you like to join me at our department’s research exhibition this Friday at 3 p.m. in the library’s second-floor gallery?\n\nOne display puts a team’s lab notes beside its published paper. You can see where the researchers abandoned their original prediction and how they designed a new test after an unexpected result. I thought of you because you mentioned how frustrating it can be when your first experiment fails. The notes show how much a team can learn from a result it did not expect.\n\nLet me know if you can come, and we can meet at the library entrance.\n\nBest,\nLi Ming",
+    }],
     section: "reading",
     passage:
       "When scientific breakthroughs are retold in textbooks, the narrative often acquires an illusion of inevitability: one decisive experiment neatly displaces an obsolete theory. " +

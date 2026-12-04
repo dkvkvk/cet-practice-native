@@ -5,7 +5,7 @@ const path = require("node:path");
 const { createHash, webcrypto } = require("node:crypto");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "study-tools", "vocab-study", "vocab-audio", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
+for (const file of ["vocab-core", "study-tools", "assistant", "vocab-study", "vocab-audio", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
 const core = VerbaVocabCore;
 const study = VerbaVocabStudy;
 const sync = VerbaSync;
@@ -687,4 +687,119 @@ test("spelling loop_times, jump, errorWords, and allMissedLetters work and sync 
   assert.equal(errs[0].wrong_count, 2);
   assert.equal(errs[1].term, "hi");
   assert.equal(errs[1].wrong_count, 1);
+});
+
+test("Assistant Markdown escapes raw HTML, rejects unsafe links, and renders supported blocks", () => {
+  const raw = [
+    "### 词汇语法", "**bold** *italic* `inline <x>` <script>alert(1)</script>",
+    "[unsafe](javascript:alert) [encoded](&#x6a;avascript:alert) [safe](https://example.net/a?q=1&b=2)",
+    "", "> quote", "", "1. first", "2. next", "", "- bullet", "",
+    "```js", '</code><img src=x onerror="alert(1)">', "```",
+    "词 | 义", "--- | ---", "word | <b>meaning</b>",
+  ].join("\n");
+  const html = VerbaAssistant.renderMarkdown(raw);
+  for (const expected of ["<strong>bold</strong>", "<em>italic</em>", "<code>inline &lt;x&gt;</code>",
+    "&lt;script&gt;", '<a href="https://example.net/a?q=1&amp;b=2"', "<blockquote>quote</blockquote>",
+    "<ol><li>first</li><li>next</li></ol>", "<ul><li>bullet</li></ul>", "<pre><code>", "<table>",
+    "&lt;b&gt;meaning&lt;/b&gt;"]) assert.ok(html.includes(expected), expected);
+  assert.doesNotMatch(html, /<script|<img|<a href="(?:javascript:|&(?:amp;)?#)/i);
+  assert.match(VerbaAssistant.threadExport("<script>", [{ role: "assistant", content: "a\nb" }]), /> &lt;script&gt;[\s\S]*> a\n> b/);
+});
+
+test("Assistant SSE decodes split UTF-8, CRLF frames, multiline data and the DONE boundary", async () => {
+  const bytes = new TextEncoder().encode(
+    ': welcome\r\ndata: {"choices": [{"delta": {"content": "研"}}]}\r\n\r\n' +
+    'data: {"choices":\ndata: [{"delta":{"content":"习"}}]}\n\n' +
+    'data: [DONE]\r\n\r\ndata: {"choices":[{"delta":{"content":"ignored"}}]}\n\n');
+  const fragments = [];
+  const stream = new ReadableStream({ start(controller) {
+    for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+    controller.close();
+  } });
+  assert.equal(await VerbaAssistant.readStream(stream, (text) => fragments.push(text)), "研习");
+  assert.deepEqual(fragments, ["研", "习"]);
+});
+
+test("Assistant accepts JSON-only servers and retries a rejected streaming capability once", async (t) => {
+  const messages = [{ role: "user", content: "Explain this" }];
+  const config = { baseUrl: "https://example.net/v1/", model: "test", apiKey: "local" };
+  const modes = [];
+  const request = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url.href, "https://example.net/v1/chat/completions");
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body.messages, messages);
+    modes.push(body.stream);
+    if (modes.length === 1) return new Response("stream is not supported", { status: 400 });
+    return Response.json({ choices: [{ message: { content: "JSON reply" } }] });
+  });
+  const fragments = [];
+  assert.equal(await VerbaAssistant.complete(config, messages, new AbortController().signal,
+    (text) => fragments.push(text)), "JSON reply");
+  assert.deepEqual(modes, [true, false]);
+  assert.deepEqual(fragments, ["JSON reply"]);
+  modes.length = 0;
+  request.mock.mockImplementation(async (_url, options) => {
+    modes.push(JSON.parse(options.body).stream);
+    return Response.json({ choices: [{ message: { content: "Implicit JSON" } }] });
+  });
+  assert.equal(await VerbaAssistant.complete(config, messages, new AbortController().signal, () => {}), "Implicit JSON");
+  assert.deepEqual(modes, [true]);
+});
+
+test("Paper tasks validate optional metadata, require valid identities and coexist with existing MCQs", () => {
+  const schema = JSON.parse(fs.readFileSync(path.join(__dirname, "../web/paper.schema.json"), "utf8"));
+  assert.deepEqual(schema.$defs.task.properties.type.enum, ["writing", "translation"]);
+  assert.equal(schema.properties.tasks.items.$ref, "#/$defs/task");
+  const input = { id: "workshop", level: "cet4", title: "工坊", questions: [
+    { q_no: 4, stem: "Question?", options: ["Yes", "No"], answer: "A" },
+  ], tasks: [
+    { q_no: 1, type: "writing", prompt: " Write a letter. ", min_words: 120, max_words: 180, time_limit_minutes: 30 },
+    { uid: "translation.2", q_no: 2, type: "translation", prompt: "中国", reference: "China", rubric: ["准确"] },
+  ] };
+  const paper = tools.normalizePaper(input);
+  assert.equal(paper.questions[0].uid, "custom-workshop:4");
+  assert.equal(paper.tasks[0].uid, "custom-workshop:1");
+  assert.equal(paper.tasks[1].uid, "translation.2");
+  assert.equal(paper.tasks[0].prompt, "Write a letter.");
+  assert.deepEqual(tools.normalizePaper(paper), paper);
+  assert.deepEqual(tools.normalizePaper({ ...input, questions: undefined }).questions, []);
+  assert.ok(!("tasks" in tools.normalizePaper({ ...input, tasks: undefined })));
+  const first = input.tasks[0];
+  for (const [bad, field] of [
+    [{ type: "mcq" }, "type"], [{ prompt: "" }, "prompt"], [{ min_words: 201 }, "max_words"],
+    [{ max_words: null }, "max_words"], [{ q_no: 4 }, "q_no"], [{ time_limit_minutes: 181 }, "time_limit_minutes"],
+    [{ uid: "custom-workshop:4" }, "uid"], [{ rubric: [""] }, "rubric"], [{ reference: 17 }, "reference"],
+  ]) assert.throws(() => tools.normalizePaper({ ...input, tasks: [{ ...first, ...bad }] }), new RegExp(field));
+});
+
+test("Compositions survive old and new backups, strict validation and deterministic LWW replay", () => {
+  const snapshot = { format: sync.LAN_FORMAT, study: null, vocabulary: [] };
+  const previous = { uid: "essay", paper_key: "p", type: "writing", draft: "old", rubric_checks: [3, 1, 1],
+    ai_feedback: "old review", updated_at: 1 };
+  const latest = { ...previous, draft: "最新", ai_feedback: "new review", rubric_checks: [1, 3], updated_at: 2 };
+  const other = { ...previous, paper_key: "q" };
+  const legacy = sync.parseBackup(JSON.stringify(snapshot));
+  assert.deepEqual(sync.normalizeWebRecords(legacy.web_records).compositions, []);
+  const local = { compositions: [previous, other] };
+  const backup = sync.buildPayload(snapshot, { compositions: [latest] }, "");
+  const parsed = sync.parseBackup(JSON.stringify(backup));
+  const merged = sync.mergeState(snapshot, local, parsed);
+  assert.deepEqual(merged.web_records.compositions, [latest, { ...other, rubric_checks: [1, 3] }]);
+  assert.deepEqual(sync.mergeState(merged.snapshot, merged.web_records, parsed), merged);
+  assert.deepEqual(sync.mergeState(merged.snapshot, merged.web_records, legacy), merged);
+  const tie = { ...latest, ai_feedback: "📝 review" };
+  assert.deepEqual(sync.mergeCompositions([latest], [tie]), sync.mergeCompositions([tie], [latest]));
+  for (const invalid of [{ rubric_checks: [true] }, { updated_at: -1 }, { ai_feedback: null }, { type: "essay" }]) {
+    const payload = { ...backup, web_records: { compositions: [{ ...latest, ...invalid }] } };
+    assert.throws(() => sync.parseBackup(JSON.stringify(payload)), /web_records.compositions/);
+  }
+});
+
+test("Writing and translation count words and characters and export Markdown with checked rubric and references", () => {
+  assert.deepEqual(tools.wordCounts("It's well-known. 中文 😀"), { words: 2, characters: 18 });
+  const task = { uid: "t", q_no: 3, type: "translation", prompt: "请翻译", reference: "Example", rubric: ["准确", "通顺"] };
+  const text = tools.compositionExport({ title: "练习" }, task,
+    { draft: "One line.\n<script>", ai_feedback: "Clean", rubric_checks: [1] });
+  assert.equal(text, "# 素笺研习 · 翻译习作\n\n练习 · 第 3 题\n\n## 题目\n\n> 请翻译\n\n## 我的作答\n\n" +
+    "> One line.\n> &lt;script&gt;\n\n## 自查\n\n- [ ] 准确\n- [x] 通顺\n\n## 参考范文 / 译文\n\n> Example\n\n## AI 精批\n\n> Clean\n");
 });

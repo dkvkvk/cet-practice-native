@@ -327,7 +327,7 @@ class VocabularyPage(QWidget):
         drill_body.addWidget(self.context)
         self.source = button("查看真题来源", self.visit_context, "Quiet")
         self.next_context = button("换一条例句", self.cycle_context, "Quiet")
-        self.ask = button("让 AI 讲解", self.ask_word, "AccentSoft")
+        self.ask = button("AI 辨析", self.ask_word, "AccentSoft")
         drill_body.addLayout(toolbar(self.source, self.next_context, None, self.ask))
         review_body.addLayout(center, 1)
         self.tabs.addWidget(review)
@@ -571,14 +571,19 @@ class VocabularyPage(QWidget):
         card = self.active_card()
         if not card or not self.assistant:
             return
-        source = self.refresh_context()
+        self.ask_card(card, self.refresh_context())
+
+    def ask_card(self, card, source=None, parent=None):
+        if not self.assistant:
+            return
+        source = source or next(iter(self.card_contexts(card)), {})
+        phones = " · ".join(f"{label} {card[key]}" for label, key in (("美", "usphone"), ("英", "ukphone")) if card.get(key))
         draft = build_word_prompt(
-            card["term"],
-            meaning=card.get("meaning") or "",
-            sentence=(source or {}).get("sentence") or "",
-            source_title=(source or {}).get("title") or "",
+            card["term"], meaning=card.get("meaning") or "", phonetic=phones,
+            sentence=source.get("sentence") or "", source_title=source.get("title") or source.get("paper_key") or "",
         )
-        self.assistant(draft, task="vocabulary")
+        self.assistant(draft, parent=parent, task="vocabulary", thread_id=source.get("paper_key"),
+                       thread_title=source.get("title") or "")
 
     def show_meaning(self):
         card = self.active_card()
@@ -902,6 +907,7 @@ class VocabularyPage(QWidget):
             set_cleared=lambda term, value: self.attempt(lambda: self.study.set_cleared(term, value)),
             speak=lambda term: self.audio.speak(term, self.study.setting("accent"), False),
             export=self.export_study_words,
+            ask=(lambda row, parent: self.ask_card(row, parent=parent)) if self.assistant else None,
             parent=self,
         )
         try:

@@ -272,11 +272,12 @@ class WordListDialog(QDialog):
 
 
 class ErrorBookDialog(QDialog):
-    def __init__(self, rows, *, set_cleared, speak=None, export=None, parent=None):
+    def __init__(self, rows, *, set_cleared, speak=None, export=None, ask=None, parent=None):
         super().__init__(parent)
         self.rows = rows
         self.speak = speak
         self.set_cleared = set_cleared
+        self.ask = ask
         self.practice_rows = []
         self.setWindowTitle("错词集中营")
         self.resize(680, 520)
@@ -290,11 +291,12 @@ class ErrorBookDialog(QDialog):
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         body.addWidget(self.list, 1)
         self.speak_btn = button("朗读选中", self.speak_selected, "AccentSoft")
+        self.ask_btn = button("AI 辨析", self.ask_selected, "Quiet") if ask else None
         self.clear_btn = button("移出", self.toggle_selected, "Quiet")
         self.practice_btn = button("开始专练错词", self.begin_practice, "Primary")
         export_control = menu_button("导出词汇", (("Anki TSV", lambda: export("tsv", self.rows)),
             ("Markdown 速记单", lambda: export("md", self.rows)))) if export else None
-        body.addLayout(toolbar(self.speak_btn, self.clear_btn, *([export_control] if export_control else []),
+        body.addLayout(toolbar(self.speak_btn, self.clear_btn, *(item for item in (self.ask_btn, export_control) if item is not None),
                                None, button("关闭", self.reject, "Quiet"), self.practice_btn))
         self.list.currentCellChanged.connect(lambda *_: self.update_selection())
         self.render_rows()
@@ -327,6 +329,8 @@ class ErrorBookDialog(QDialog):
         index = self.list.currentRow()
         row = self.rows[index] if 0 <= index < len(self.rows) else None
         self.speak_btn.setEnabled(row is not None)
+        if self.ask_btn:
+            self.ask_btn.setEnabled(row is not None)
         self.clear_btn.setEnabled(row is not None)
         self.clear_btn.setText("恢复" if row and row["cleared"] else "移出")
 
@@ -343,6 +347,11 @@ class ErrorBookDialog(QDialog):
         row = self.list.currentRow()
         if self.speak and 0 <= row < len(self.rows):
             self.speak(self.rows[row]["term"])
+
+    def ask_selected(self):
+        row = self.list.currentRow()
+        if self.ask and 0 <= row < len(self.rows):
+            self.ask(self.rows[row], self)
 
     def begin_practice(self):
         self.practice_rows = [row for row in self.rows if not row["cleared"]]

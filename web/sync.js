@@ -290,12 +290,20 @@
       return Array.isArray(rec[field]) ? rec[field].filter((row) => core.isObject(row) && valid(row)) : [];
     };
     const id = (value) => typeof value === "string" && value.length > 0 && value.length <= 300;
+    const compositionId = (value) => typeof value === "string" && value.length > 0 && Array.from(value).length <= 300;
     const stamp = (value) => Number.isFinite(value) && value >= 0 && value <= 4102444800;
     return {
       bookmarks: list("bookmarks", (row) => (id(row.uid) || id(row.paper_key)) && stamp(row.updated_at ?? 0)),
       notes: list("notes", (row) => (id(row.uid) || id(row.paper_key)) && typeof row.note === "string" && stamp(row.updated_at ?? 0)),
       attempts: list("attempts", (row) => id(row.uid) && typeof row.chosen === "string" &&
         stamp(row.submitted_at ?? 0) && [0, 1, false, true].includes(row.is_correct)),
+      compositions: list("compositions", (row) => compositionId(row.uid) && compositionId(row.paper_key) &&
+        ["writing", "translation"].includes(row.type) && typeof row.draft === "string" &&
+        typeof row.ai_feedback === "string" && stamp(row.updated_at) && Array.isArray(row.rubric_checks) &&
+        row.rubric_checks.every((i) => Number.isInteger(i) && i >= 0 && i < 20))
+        .map(({ uid, paper_key, type, draft, rubric_checks, ai_feedback, updated_at }) => ({
+          uid, paper_key, type, draft, rubric_checks: [...new Set(rubric_checks)].sort((a, b) => a - b), ai_feedback, updated_at,
+        })),
       mastery: list("mastery", (row) => id(row.uid) && typeof row.resolved === "boolean" && stamp(row.updated_at))
         .map(({ uid, resolved, updated_at }) => ({ uid, resolved, updated_at })),
     };
@@ -309,6 +317,21 @@
           (row.updated_at === previous.updated_at && row.resolved && !previous.resolved)) rows.set(row.uid, row);
     }
     return Array.from(rows.values()).sort((a, b) => a.uid < b.uid ? -1 : Number(a.uid > b.uid));
+  }
+
+  function mergeCompositions(left, right) {
+    const key = (row) => JSON.stringify([row.paper_key, row.uid]);
+    const compare = (a, b) => a === b ? 0 : a > b ? 1 : -1;
+    const rank = (row) => [row.updated_at, row.type, row.draft, row.ai_feedback, row.rubric_checks.join(",")];
+    const rows = new Map();
+    for (const row of [...left, ...right]) {
+      const prior = rows.get(key(row));
+      const a = rank(row);
+      const b = prior && rank(prior);
+      const index = b ? a.findIndex((value, i) => value !== b[i]) : -1;
+      if (!prior || (index >= 0 && compare(a[index], b[index]) > 0)) rows.set(key(row), row);
+    }
+    return [...rows.values()].sort((a, b) => compare(a.paper_key, b.paper_key) || compare(a.uid, b.uid));
   }
 
   const NATIVE_TABLES = ["sessions", "wrong_book", "favorites", "notes", "text_marks", "manual_fixes"];
@@ -457,6 +480,7 @@
         (x) => `${x.uid || ""}::${x.submitted_at || ""}::${x.chosen || ""}`
       ),
       mastery: mergeMastery(aWeb.mastery, bWeb.mastery),
+      compositions: mergeCompositions(aWeb.compositions, bWeb.compositions),
     };
     return {
       snapshot: { format: LAN_FORMAT, study, vocabulary,
@@ -489,6 +513,7 @@
     normalizeSnapshot,
     normalizeWebRecords,
     mergeMastery,
+    mergeCompositions,
     parseBackup,
     mergeState,
     buildPayload,

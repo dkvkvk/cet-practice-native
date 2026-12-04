@@ -77,11 +77,32 @@
     return matches.join("").trim() || text.slice(start, end).trim();
   }
 
+  const RUBRICS = {
+    writing: ["切题并完成题目要求", "结构清晰，段落有衔接", "表达准确，用词自然", "已检查拼写与语法"],
+    translation: ["关键信息齐全", "句间逻辑和语气准确", "译文自然流畅", "已检查遗漏和歧义"],
+  };
+  const taskTitle = (type) => type === "translation" ? "翻译" : "写作";
+  const taskRubric = (task) => task.rubric?.length ? task.rubric : RUBRICS[task.type];
+  const wordCounts = (value) => ({
+    words: Array.from(value.matchAll(/[A-Za-z0-9]+(?:['’‐-][A-Za-z0-9]+)*/g)).length,
+    characters: Array.from(value.replace(/[\s\u0085]+/gu, "")).length,
+  });
+
+  function compositionExport(paper, task, record) {
+    const literal = (value) => String(value || "").trim().split(/\r?\n/).map((line) => "> " + markdown(line)).join("\n");
+    const checks = taskRubric(task).map((item, index) =>
+      "- [" + (record.rubric_checks.includes(index) ? "x" : " ") + "] " + markdown(item)).join("\n");
+    return ["# 素笺研习 · " + taskTitle(task.type) + "习作", markdown(paper.title) + " · 第 " + task.q_no + " 题",
+      "## 题目\n\n" + literal(task.prompt), "## 我的作答\n\n" + literal(record.draft),
+      "## 自查\n\n" + checks, task.reference && ("## 参考范文 / 译文\n\n" + literal(task.reference)),
+      record.ai_feedback && ("## AI 精批\n\n" + literal(record.ai_feedback))].filter(Boolean).join("\n\n") + "\n";
+  }
+
   function normalizePaper(raw) {
     const fail = (field, rule) => { throw new Error(field + "：" + rule); };
     const string = (value, field, limit, optional = false) => {
       if (optional && (value === undefined || value === "")) return "";
-      if (typeof value !== "string" || !value.trim() || value.trim().length > limit) fail(field, "请输入不超过 " + limit + " 字符的文本。");
+      if (typeof value !== "string" || !value.trim() || Array.from(value.trim()).length > limit) fail(field, "请输入不超过 " + limit + " 字符的文本。");
       return value.trim();
     };
     if (!core.isObject(raw)) fail("试卷", "应为 JSON 对象。");
@@ -104,10 +125,14 @@
       } catch { fail("audio_url", "请输入不含账号密码的 HTTPS 链接。"); }
     }
     const transcript = string(raw.transcript, "transcript", 40000, true);
-    if (!Array.isArray(raw.questions) || !raw.questions.length || raw.questions.length > 200) fail("questions", "请输入 1–200 道单选题。");
+    const rows = raw.questions === undefined ? [] : raw.questions;
+    const taskRows = raw.tasks === undefined ? [] : raw.tasks;
+    if (!Array.isArray(rows) || rows.length > 200) fail("questions", "请输入最多 200 道单选题。");
+    if (!Array.isArray(taskRows) || taskRows.length > 50) fail("tasks", "请输入最多 50 道主观题。");
+    if (!rows.length && !taskRows.length) fail("questions", "请至少提供一道题目。");
     const paperKey = "custom-" + id;
     const numbers = new Set();
-    const questions = raw.questions.map((row, index) => {
+    const questions = rows.map((row, index) => {
       const field = "questions[" + index + "]";
       if (!core.isObject(row)) fail(field, "应为题目对象。");
       const number = row.q_no ?? index + 1;
@@ -124,10 +149,40 @@
       return { uid: paperKey + ":" + number, q_no: number, stem: string(row.stem, field + ".stem", 8000),
         options, answer, explanation: string(row.explanation, field + ".explanation", 8000, true) };
     });
+    const uids = new Set(questions.map((row) => row.uid));
+    const tasks = taskRows.map((row, index) => {
+      const field = "tasks[" + index + "]";
+      if (!core.isObject(row)) fail(field, "应为题目对象。");
+      const { q_no, type } = row;
+      if (!Number.isInteger(q_no) || q_no < 1 || q_no > 9999 || numbers.has(q_no)) {
+        fail(field + ".q_no", "请输入不重复的 1–9999 整数。");
+      }
+      numbers.add(q_no);
+      if (type !== "writing" && type !== "translation") fail(field + ".type", "请选择 writing 或 translation。");
+      const uid = row.uid === undefined ? paperKey + ":" + q_no : row.uid;
+      if (typeof uid !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/.test(uid) || uids.has(uid)) {
+        fail(field + ".uid", "请输入不重复的题目标识。");
+      }
+      uids.add(uid);
+      const task = { uid, q_no, type, prompt: string(row.prompt, field + ".prompt", 8000) };
+      for (const [key, upper] of [["min_words", 5000], ["max_words", 5000], ["time_limit_minutes", 180]]) {
+        if (!(key in row)) continue;
+        const value = row[key];
+        if (!Number.isInteger(value) || value < 1 || value > upper) fail(field + "." + key, "请输入 1–" + upper + " 整数。");
+        task[key] = value;
+      }
+      if (task.min_words > task.max_words) fail(field + ".max_words", "不得小于最少词数。");
+      if ("reference" in row) task.reference = string(row.reference, field + ".reference", 16000, true);
+      if ("rubric" in row) {
+        if (!Array.isArray(row.rubric) || row.rubric.length > 20) fail(field + ".rubric", "请输入最多 20 项评分要点。");
+        task.rubric = row.rubric.map((item, i) => string(item, field + ".rubric[" + i + "]", 300));
+      }
+      return task;
+    });
     return { id, paper_key: paperKey, exam, level: exam, title, section: "reading",
       passages, passage: passages.map((part) => [part.title, part.text].filter(Boolean).join("\n")).join("\n\n"),
-      questions, audio_url: audioUrl, transcript, custom: true };
+      questions, ...(tasks.length ? { tasks } : {}), audio_url: audioUrl, transcript, custom: true };
   }
 
-  root.VerbaStudyTools = { wordExport, mistakeExport, download, mistakeRows, gradeRound, selectionSentence, normalizePaper };
+  root.VerbaStudyTools = { wordExport, mistakeExport, download, mistakeRows, gradeRound, selectionSentence, normalizePaper, taskTitle, taskRubric, wordCounts, compositionExport };
 })(typeof window === "undefined" ? globalThis : window);

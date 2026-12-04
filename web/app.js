@@ -2,6 +2,7 @@
 (function () {
   const STORAGE_KEY = "verba_folio_web_state_v1";
   const tools = window.VerbaStudyTools;
+  const assistant = window.VerbaAssistant;
   const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
   const themeNames = { system: "跟随系统", light: "浅色", dark: "墨砚暗色" };
 
@@ -27,14 +28,6 @@
     },
   };
 
-  const AI_MODES = {
-    general: ["自由问答", "先给直接结论，再列核心考点与 2 个精简例句。"],
-    hint: ["解题提示", "严禁直接透露正确答案！只给 2~3 条定位线索与排错提问。"],
-    passage: ["题目与真题精讲", "定位原文依据、拆解长难句并排雷主要干扰项。"],
-    grade: ["译写批改", "按四六级/考研 15 分制点评切题度、表达亮点与升级修改版。"],
-    vocab: ["词汇速记", "给出词根词缀联想、熟词僻义、典型搭配与记忆口诀。"],
-  };
-
   function defaultState() {
     return {
       exam: "cet6",
@@ -57,14 +50,15 @@
         notes: [],
         attempts: [],
         mastery: [],
+        compositions: [],
       },
       ai: {
         baseUrl: "https://api.openai.com/v1",
         apiKey: "",
         model: "gpt-4o-mini",
         mode: "general",
-        activeThread: "global",
-        threads: { global: [] },
+        activeThread: "general",
+        threads: { general: [] },
       },
       cloud: {
         mode: "gist",
@@ -87,7 +81,12 @@
   let mockTimer = null;
   let redo = null;
   const mistakeFilters = { kind: "all", paper: "", query: "", pending: true };
-  let aiBusy = false;
+  let assistantRequest = null;
+  let pendingAssistant = null;
+  let workshopOpen = false;
+  let workshopTask = "";
+  let workshopTimer = null;
+  const workshopClocks = new Map();
   let listeningPanel = null;
   const vocabularyPage = new window.VerbaVocabPage.VocabularyPage({
     snapshot: () => state.snapshot,
@@ -102,14 +101,8 @@
       const question = Array.from(document.querySelectorAll(".question-box")).find((card) => card.dataset.uid === uid);
       if (question) question.scrollIntoView({ block: "start" });
     },
-    ask: (card) => {
-      const context = window.VerbaSync.wordContexts(card.contexts)[0];
-      state.ai.mode = "vocab";
-      state.ai.activeThread = "global";
-      state.ai.pendingPrompt = `请帮我速记词汇「${card.term}」（释义：${card.meaning || "请补充"}），附上词根联想与四六级高频搭配。${
-        context ? "\n真题例句：" + context.sentence : ""}`;
-      navigate("assistant");
-    },
+    ask: (card, source = window.VerbaSync.wordContexts(card.contexts)[0]) =>
+      openAssistant("vocabulary", source?.paper_key, assistant.wordPrompt(card, source), { title: source?.title }),
   });
 
   function loadState() {
@@ -129,6 +122,11 @@
         ai: { ...base.ai, ...(parsed.ai || {}), threads: { ...base.ai.threads, ...((parsed.ai && parsed.ai.threads) || {}) } },
         cloud: { ...base.cloud, ...(parsed.cloud || {}) },
       };
+      const { global: legacy, ...threads } = saved.ai.threads;
+      saved.ai.threads = { ...threads, general: threads.general?.length ? threads.general : legacy || [] };
+      if (saved.ai.activeThread === "global") saved.ai.activeThread = "general";
+      saved.ai.mode = { hint: "options", passage: "sentence", grade: "composition", vocab: "vocabulary" }[saved.ai.mode]
+        || (Object.hasOwn(assistant.MODES, saved.ai.mode) ? saved.ai.mode : "general");
       saved.customPapers = (Array.isArray(parsed.customPapers) ? parsed.customPapers : []).flatMap((paper) => {
         try { return [tools.normalizePaper(paper)]; } catch { return []; }
       });
@@ -146,14 +144,13 @@
     let stored;
     try { stored = localStorage.getItem(STORAGE_KEY); } catch { return; }
     if (stored && stored !== lastSavedState) {
-      let progress;
       try {
         const outside = JSON.parse(stored);
-        progress = outside.snapshot && outside.snapshot.vocab_study;
-      } catch {}
-      if (progress) {
-        state.snapshot.vocab_study = window.VerbaVocabStudy.merge(state.snapshot.vocab_study, progress);
-      }
+        const progress = outside.snapshot?.vocab_study;
+        if (progress) state.snapshot.vocab_study = window.VerbaVocabStudy.merge(state.snapshot.vocab_study, progress);
+        const records = window.VerbaSync.normalizeWebRecords(outside.webRecords);
+        state.webRecords.compositions = window.VerbaSync.mergeCompositions(state.webRecords.compositions, records.compositions);
+      } catch { /* The current state remains available if external storage is unreadable. */ }
     }
   }
 
@@ -181,30 +178,6 @@
       .replace(/"/g, "&quot;");
   }
 
-  function renderSimpleMarkdown(md) {
-    const lines = String(md || "").split(/\r?\n/);
-    const out = [];
-    let listOpen = false;
-    for (const line of lines) {
-      const escaped = escapeHtml(line)
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/`([^`]+)`/g, '<code class="mono">$1</code>');
-      if (/^###\s+(.+)/.test(escaped)) {
-        if (listOpen) { out.push("</ul>"); listOpen = false; }
-        out.push(`<h4>${escaped.replace(/^###\s+/, "")}</h4>`);
-      } else if (/^\s*[-*]\s+(.+)/.test(escaped) || /^\s*\d+\.\s+(.+)/.test(escaped)) {
-        if (!listOpen) { out.push("<ul>"); listOpen = true; }
-        out.push(`<li>${escaped.replace(/^\s*(?:[-*]|\d+\.)\s+/, "")}</li>`);
-      } else if (!escaped.trim()) {
-        if (listOpen) { out.push("</ul>"); listOpen = false; }
-      } else {
-        if (listOpen) { out.push("</ul>"); listOpen = false; }
-        out.push(`<p>${escaped}</p>`);
-      }
-    }
-    if (listOpen) out.push("</ul>");
-    return out.join("");
-  }
 
   function applyAppearance() {
     const root = document.documentElement;
@@ -374,6 +347,7 @@
   }
 
   function renderPage() {
+    clearInterval(workshopTimer);
     const root = document.getElementById("page-root");
     root.onpointerup = root.ondblclick = root.onkeydown = root.scanSelection = null;
     if (state.page !== "workbench" && listeningPanel) listeningPanel.pause();
@@ -795,11 +769,14 @@
           <button id="import-paper-btn" class="btn-secondary">导入试卷 JSON</button>
           <input id="import-paper-input" type="file" accept=".json,application/json" hidden />
           ${paper.custom ? '<button id="delete-paper-btn" class="btn-quiet">删除本卷</button>' : ""}
+          ${paper.tasks?.length ? `<button id="workshop-toggle" class="btn-secondary" aria-pressed="${workshopOpen || !paper.questions.length}">写作 / 翻译</button>` : ""}
           <button id="grab-selection-btn" class="btn-secondary">划词入本</button>
           <button id="ask-paper-ai" class="btn-primary">按本卷问 AI</button>
         </div>
       </div>
 
+      <div id="workshop" ${paper.tasks?.length && (workshopOpen || !paper.questions.length) ? "" : "hidden"}></div>
+      <div id="objective-workbench" ${paper.tasks?.length && (workshopOpen || !paper.questions.length) ? "hidden" : ""}>
       <div class="row workbench-mode" role="group" aria-label="研习模式">
         <button id="free-study" class="btn-secondary" aria-pressed="${!mock}">自由研习</button>
         <button id="timed-study" class="btn-secondary" aria-pressed="${Boolean(mock)}">模拟计时</button>
@@ -852,7 +829,7 @@
                   <div class="row space-between" style="margin-top:8px;">
                     <div class="row">
                       <button class="btn-quiet bookmark-btn" data-uid="${escapeHtml(q.uid)}">${bookmarked ? "★ 已收藏" : "☆ 收藏本题"}</button>
-                      <button class="btn-quiet ask-q-ai" data-uid="${escapeHtml(q.uid)}">问 AI 本题</button>
+                      ${mock && !mock.report ? "" : questionAiButtons(escapeHtml(q.uid))}
                     </div>
                     ${latest ? `<span class="mono muted">已作答：${escapeHtml(chosen || "未答")} / 答案 ${escapeHtml(q.answer)}</span>` : ""}
                   </div>
@@ -862,8 +839,20 @@
             .join("")}
         </div>
       </div>
+      </div>
     `;
 
+    const workshop = root.querySelector("#workshop");
+    const toggleWorkshop = root.querySelector("#workshop-toggle");
+    if (toggleWorkshop) {
+      toggleWorkshop.disabled = !paper.questions.length || Boolean(mock && !mock.report && mock.begun);
+      toggleWorkshop.onclick = () => {
+        workshopOpen = !workshopOpen;
+        if (workshopOpen) listeningPanel?.pause();
+        renderPage();
+      };
+      if (!workshop.hidden) renderWorkshop(workshop, paper);
+    }
     if (listeningPanel?.key !== paper.paper_key) {
       listeningPanel?.dispose();
       listeningPanel = paper.listening_file || paper.audio_url ? createListeningPanel(paper) : null;
@@ -876,6 +865,7 @@
 
     document.getElementById("paper-picker").onchange = (e) => {
       state.activePaperKey = e.target.value;
+      workshopOpen = false;
       saveState();
       renderPage();
     };
@@ -903,7 +893,7 @@
           throw error;
         }
         if (state.page === "workbench") renderPage();
-        showToast("已导入试卷 · " + imported.questions.length + " 道题");
+        showToast("已导入试卷 · " + (imported.questions.length + (imported.tasks?.length || 0)) + " 道题");
       } catch (error) { showToast("导入失败 · " + error.message); }
     };
     const deletePaper = document.getElementById("delete-paper-btn");
@@ -942,10 +932,7 @@
     };
 
     document.getElementById("ask-paper-ai").onclick = () => {
-      state.ai.activeThread = paper.paper_key;
-      state.ai.mode = "passage";
-      state.ai.pendingPrompt = `请针对试卷《${paper.title}》精讲原文主旨与长难句脉络：\n\n${paper.passage}`;
-      navigate("assistant");
+      openAssistant("sentence", paper.paper_key, `请针对试卷《${paper.title}》精讲原文主旨与长难句脉络：\n\n${paper.passage}`);
     };
 
     root.querySelectorAll(".option-btn").forEach((btn) => {
@@ -988,15 +975,7 @@
       };
     });
 
-    root.querySelectorAll(".ask-q-ai").forEach((btn) => {
-      btn.onclick = () => {
-        const q = paper.questions.find((item) => item.uid === btn.dataset.uid);
-        state.ai.activeThread = paper.paper_key;
-        state.ai.mode = "hint";
-        state.ai.pendingPrompt = `请围绕【${paper.title} · 第 ${q.q_no} 题】给解题思路：\n题干：${q.stem}\n选项：\n${q.options.join("\n")}\n\n原文：\n${paper.passage}`;
-        navigate("assistant");
-      };
-    });
+    bindQuestionAI(root, paper.questions, paper);
   }
 
   function currentMistakes() {
@@ -1043,6 +1022,7 @@
           <div class="row">
             ${correct ? '<button id="redo-mastered" class="btn-primary">标记为已掌握</button>' : ""}
             ${chosen ? '<button id="redo-next" class="btn-secondary">下一题</button>' : ""}
+            ${chosen ? questionAiButtons(escapeHtml(current.uid)) : ""}
             <button id="redo-exit" class="btn-quiet">返回错题拾遗</button>
           </div>
         </section>`;
@@ -1054,6 +1034,7 @@
           renderPage();
         };
       });
+      bindQuestionAI(root, [current], undefined, chosen);
       const next = () => { redo.index += 1; renderPage(); };
       const mastered = root.querySelector("#redo-mastered");
       if (mastered) mastered.onclick = () => { setMastery(current.uid, true); saveState(); next(); };
@@ -1092,8 +1073,10 @@
             <span class="muted">${row.wrong ? (row.resolved ? "已掌握" : "待攻克") : "收藏"}</span></div>
           <p>${escapeHtml(row.stem)}</p>
           ${row.explanation ? `<div class="explain-box">${escapeHtml(row.explanation)}</div>` : ""}
+          ${row.options?.length ? questionAiButtons(escapeHtml(row.uid)) : ""}
           ${row.wrong ? `<button class="btn-quiet" data-mistake-index="${index}">${row.resolved ? "恢复" : "标记为已掌握"}</button>` : ""}
         </article>`).join("") : '<p class="card muted">暂无符合筛选的记录。</p>';
+      bindQuestionAI(result, rows);
       result.querySelectorAll("[data-mistake-index]").forEach((button) => {
         button.onclick = () => {
           const row = rows[Number(button.dataset.mistakeIndex)];
@@ -1214,159 +1197,329 @@
     });
   }
 
-  function renderAssistant(root) {
-    const threadKeys = ["global", ...Array.from(new Set(allPapers().map((p) => p.paper_key)))];
-    const activeKey = state.ai.activeThread || "global";
-    const messages = state.ai.threads[activeKey] || [];
-    const draft = state.ai.pendingPrompt || "";
-    state.ai.pendingPrompt = "";
+  function questionAiButtons(uid) {
+    return `<button class="btn-quiet" data-ai-question="${uid}" data-ai-mode="options">AI 析错</button>
+      <button class="btn-quiet" data-ai-question="${uid}" data-ai-mode="sentence">拆长难句</button>`;
+  }
 
-    root.innerHTML = `
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">AI 研习助教</h1>
-          <p class="page-sub">按试卷号独立管理对话，附带「总对话」随时提问；支持任意 OpenAI 兼容接口（密钥仅存本地浏览器）。</p>
-        </div>
-        <div class="row">
-          <select id="ai-mode-select" class="select-control">
-            ${Object.entries(AI_MODES)
-              .map(([k, [title]]) => `<option value="${k}" ${state.ai.mode === k ? "selected" : ""}>${title}</option>`)
-              .join("")}
-          </select>
-          <button id="clear-thread-btn" class="btn-quiet">清空当前对话</button>
-        </div>
-      </div>
-
-      <div class="ai-layout">
-        <div class="card" style="padding:12px;">
-          <div class="nav-group-label" style="margin-bottom:8px;">对话目录</div>
-          <div class="thread-list">
-            ${threadKeys
-              .map((key) => {
-                const labelText = key === "global" ? "总对话 · 随时询问" : paperByKey(key).title;
-                return `<button class="thread-item ${key === activeKey ? "active" : ""}" data-thread="${escapeHtml(key)}">${escapeHtml(labelText)}</button>`;
-              })
-              .join("")}
-          </div>
-          <hr class="divider" />
-          <label class="nav-group-label">模型接口（OpenAI 兼容）</label>
-          <input id="ai-base-url" class="input-control" style="margin-top:6px;" value="${escapeHtml(state.ai.baseUrl)}" placeholder="https://api.openai.com/v1" />
-          <input id="ai-model" class="input-control" style="margin-top:6px;" value="${escapeHtml(state.ai.model)}" placeholder="模型名，如 gpt-4o-mini / deepseek-chat" />
-          <input id="ai-api-key" type="password" class="input-control" style="margin-top:6px;" value="${escapeHtml(state.ai.apiKey)}" placeholder="API Key (sk-...)" />
-          <button id="save-ai-cfg" class="btn-secondary" style="margin-top:8px; width:100%;">保存模型配置</button>
-        </div>
-
-        <div>
-          <div id="chat-log" class="chat-log">
-            ${
-              messages.length
-                ? messages
-                    .map(
-                      (m) =>
-                        `<div class="chat-msg ${m.role === "user" ? "user" : "assistant"}">${
-                          m.role === "user" ? escapeHtml(m.content).replace(/\n/g, "<br/>") : renderSimpleMarkdown(m.content)
-                        }</div>`
-                    )
-                    .join("")
-                : `<div class="muted">当前对话为空。当前辅导模式：<strong>${(AI_MODES[state.ai.mode] || AI_MODES.general)[0]}</strong> — ${(AI_MODES[state.ai.mode] || AI_MODES.general)[1]}</div>`
-            }
-          </div>
-          <div class="card">
-            <textarea id="ai-prompt-input" class="textarea-control" placeholder="输入问题、长难句或作文片段…">${escapeHtml(draft)}</textarea>
-            <div class="row space-between" style="margin-top:10px;">
-              <span class="muted">${aiBusy ? "AI 正在思考…" : "由你配置的大模型接口直接响应"}</span>
-              <button id="send-ai-btn" class="btn-primary" ${aiBusy ? "disabled" : ""}>发送提问</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    root.querySelectorAll(".thread-item").forEach((btn) => {
-      btn.onclick = () => {
-        state.ai.activeThread = btn.dataset.thread;
-        saveState();
-        renderPage();
+  function bindQuestionAI(root, questions, source, chosen) {
+    const byUid = new Map(questions.map((question) => [question.uid, question]));
+    let selected = "";
+    root.querySelectorAll("[data-ai-question]").forEach((button) => {
+      button.onpointerdown = () => {
+        const selection = window.getSelection();
+        selected = root.contains(selection?.anchorNode) && root.contains(selection?.focusNode)
+          ? selection.toString().trim().slice(0, 1500) : "";
+      };
+      button.onclick = (event) => {
+        const question = byUid.get(button.dataset.aiQuestion);
+        const paper = source || allPapers().find((entry) => entry.paper_key === question.paper_key);
+        if (!paper) return;
+        const previous = state.webRecords.attempts.reduce((latest, row) =>
+          row.uid === question.uid && (!latest || row.submitted_at >= latest.submitted_at) ? row : latest, null);
+        const passage = paper.passage || paper.transcript || "";
+        const index = selected ? passage.indexOf(selected) : -1;
+        const sentence = event.detail && index >= 0 ? tools.selectionSentence(passage, index, index + selected.length)
+          : event.detail && selected ? selected : "";
+        const mode = button.dataset.aiMode;
+        openAssistant(mode, paper.paper_key, assistant.questionPrompt(mode, paper, question, chosen ?? previous?.chosen, sentence));
       };
     });
-    document.getElementById("ai-mode-select").onchange = (e) => {
-      state.ai.mode = e.target.value;
+  }
+
+  function openAssistant(mode, key, prompt, options = {}) {
+    if (assistantRequest) { showToast("请先停止或完成当前生成。"); return; }
+    state.ai.mode = mode;
+    state.ai.activeThread = key || "general";
+    if (options.title && key) {
+      state.ai.threadTitles ||= {};
+      state.ai.threadTitles[key] = options.title;
+    }
+    pendingAssistant = { prompt, ...options };
+    navigate("assistant");
+    if (options.auto && state.ai.apiKey) document.getElementById("send-ai-btn").click();
+    else document.getElementById("ai-prompt-input").focus({ preventScroll: true });
+  }
+
+  function renderAssistant(root) {
+    const config = state.ai;
+    const key = config.activeThread;
+    const paper = allPapers().find((entry) => entry.paper_key === key);
+    const titles = new Map([["general", "通用对话"], ...allPapers().map((entry) => [entry.paper_key, entry.title])]);
+    for (const id of [key, ...Object.keys(config.threads)]) {
+      if (!titles.has(id)) titles.set(id, Object.hasOwn(config.threadTitles || {}, id) ? config.threadTitles[id] : id);
+    }
+    const messages = Object.hasOwn(config.threads, key) ? config.threads[key] : [];
+    const running = assistantRequest;
+    const pending = pendingAssistant;
+    const markup = (message) => message.role === "user" ? escapeHtml(message.content) : assistant.renderMarkdown(message.content);
+    root.innerHTML = `
+      <div class="page-header">
+        <h1 class="page-title">AI 研习助教</h1>
+        <div class="row">
+          <button id="ai-workshop-back" class="btn-quiet" ${pending?.backToWorkshop ? "" : "hidden"}>返回写作 / 翻译</button>
+          <button id="export-thread-btn" class="btn-secondary" ${messages.length ? "" : "disabled"}>导出对话</button>
+          <button id="clear-thread-btn" class="btn-quiet" ${running || !messages.length ? "disabled" : ""}>清空当前会话</button>
+        </div>
+      </div>
+      <div class="ai-layout">
+        <section class="card assistant-settings">
+          <label for="ai-thread">会话</label>
+          <select id="ai-thread" class="select-control" ${running ? "disabled" : ""}>
+            ${[...titles].map(([id, title]) => `<option value="${escapeHtml(id)}"${id === key ? " selected" : ""}>${escapeHtml(title)}</option>`).join("")}
+          </select>
+          <label for="ai-mode-select">专项任务</label>
+          <select id="ai-mode-select" class="select-control" ${running ? "disabled" : ""}>
+            ${Object.entries(assistant.MODES).map(([id, [title]]) =>
+              `<option value="${id}"${id === config.mode ? " selected" : ""}>${title}</option>`).join("")}
+          </select>
+          <details ${config.apiKey ? "" : "open"}>
+            <summary>模型接口</summary>
+            <div class="assistant-settings">
+              <label for="ai-base-url">接口地址</label>
+              <input id="ai-base-url" class="input-control" value="${escapeHtml(config.baseUrl)}" />
+              <label for="ai-model">模型名</label>
+              <input id="ai-model" class="input-control" value="${escapeHtml(config.model)}" />
+              <label for="ai-api-key">API Key</label>
+              <input id="ai-api-key" aria-label="API Key" type="password" class="input-control" autocomplete="off" />
+              <button id="save-ai-cfg" class="btn-secondary" type="button">保存模型配置</button>
+            </div>
+          </details>
+        </section>
+        <section class="assistant-conversation">
+          <div id="chat-log" class="chat-log" aria-label="当前对话" tabindex="0">
+            ${messages.map((message) => `<div class="chat-msg ${message.role === "user" ? "user" : "assistant markdown"}">${markup(message)}</div>`).join("")}
+            ${running?.key === key ? `<div id="ai-live-reply" class="chat-msg assistant markdown">${assistant.renderMarkdown(running.text)}</div>` : ""}
+          </div>
+          <form class="card" id="ai-form">
+            <textarea id="ai-prompt-input" aria-label="提问内容" class="textarea-control" placeholder="输入问题、长难句或作文片段…">${escapeHtml(pending?.prompt || "")}</textarea>
+            <div class="row space-between assistant-controls">
+              <span id="ai-status" role="status">${running ? "正在生成…" : ""}</span>
+              <button id="stop-ai-btn" class="btn-secondary" type="button" ${running ? "" : "hidden"}>停止生成</button>
+              <button id="send-ai-btn" class="btn-primary" ${running ? "disabled" : ""}>发送提问</button>
+            </div>
+          </form>
+        </section>
+      </div>`;
+    const find = (id) => root.querySelector("#" + id);
+    const input = find("ai-prompt-input");
+    find("ai-api-key").value = config.apiKey;
+    const log = find("chat-log");
+    input.readOnly = Boolean(running);
+    log.scrollTop = log.scrollHeight;
+    find("ai-workshop-back").onclick = () => navigate("workbench");
+    find("ai-thread").onchange = (event) => {
+      pendingAssistant = null;
+      config.activeThread = event.target.value;
+      saveState();
+      renderPage();
+    };
+    find("ai-mode-select").onchange = (event) => {
+      config.mode = event.target.value;
       saveState();
     };
-    document.getElementById("save-ai-cfg").onclick = () => {
-      state.ai.baseUrl = document.getElementById("ai-base-url").value.trim() || "https://api.openai.com/v1";
-      state.ai.model = document.getElementById("ai-model").value.trim() || "gpt-4o-mini";
-      state.ai.apiKey = document.getElementById("ai-api-key").value.trim();
+    const updateConfig = () => {
+      config.baseUrl = find("ai-base-url").value.trim() || config.baseUrl;
+      config.model = find("ai-model").value.trim() || config.model;
+      config.apiKey = find("ai-api-key").value.trim();
+    };
+    find("save-ai-cfg").onclick = () => {
+      updateConfig();
       saveState();
       showToast("AI 模型配置已保存");
     };
-    document.getElementById("clear-thread-btn").onclick = () => {
-      state.ai.threads[activeKey] = [];
+    find("clear-thread-btn").onclick = () => {
+      if (assistantRequest || !window.confirm("清空当前会话的本机记录？")) return;
+      config.threads = { ...config.threads, [key]: [] };
       saveState();
       renderPage();
     };
-    const sendAiPrompt = async () => {
-      const prompt = document.getElementById("ai-prompt-input").value.trim();
-      if (!prompt || aiBusy) return;
-      state.ai.baseUrl = document.getElementById("ai-base-url").value.trim() || state.ai.baseUrl;
-      state.ai.model = document.getElementById("ai-model").value.trim() || state.ai.model;
-      state.ai.apiKey = document.getElementById("ai-api-key").value.trim();
-      if (!state.ai.apiKey) {
-        showToast("请先在左侧填写兼容 OpenAI 的 API Key。");
+    find("export-thread-btn").onclick = () => tools.download(assistant.threadExport(titles.get(key), messages), "verba-assistant.md");
+    find("stop-ai-btn").onclick = () => assistantRequest?.controller.abort();
+    find("ai-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const prompt = input.value.trim();
+      if (!prompt || assistantRequest) return;
+      updateConfig();
+      if (!config.apiKey) {
+        showToast("请先填写模型接口的 API Key。");
+        find("ai-api-key").focus();
         return;
       }
-      const list = (state.ai.threads[activeKey] = state.ai.threads[activeKey] || []);
-      list.push({ role: "user", content: prompt });
-      aiBusy = true;
+      const mode = config.mode;
+      const context = pendingAssistant;
+      pendingAssistant = context?.backToWorkshop ? { backToWorkshop: true } : null;
+      const user = { role: "user", content: prompt };
+      const history = [...messages, user];
+      const saveThread = (entries) => { config.threads = { ...config.threads, [key]: entries.slice(-100) }; };
+      saveThread(history);
+      const run = { key, text: "", controller: new AbortController() };
+      assistantRequest = run;
       saveState();
       renderPage();
-
+      let frame = 0;
+      const draw = () => {
+        const bubble = document.getElementById("ai-live-reply");
+        const chat = document.getElementById("chat-log");
+        if (!bubble || !chat) return;
+        const follows = chat.scrollHeight - chat.clientHeight - chat.scrollTop < 42;
+        bubble.innerHTML = assistant.renderMarkdown(run.text);
+        if (follows) chat.scrollTop = chat.scrollHeight;
+      };
       try {
-        const [modeName, modeRule] = AI_MODES[state.ai.mode] || AI_MODES.general;
-        const sysMsg =
-          `你是「素笺研习（Verba Folio）」资深英语备考教师，语言精炼直接，使用 ### 小标题与递增序号列表作答。` +
-          `当前任务模式【${modeName}】：${modeRule}`;
-        const endpoint = `${state.ai.baseUrl.replace(/\/+$/, "")}/chat/completions`;
-        const recent = list.slice(-12);
-        const contextMsgs =
-          list.length > 12 && list[0] && list[0].role === "user" && String(list[0].content || "").length <= 16000
-            ? [list[0], ...recent]
-            : recent;
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${state.ai.apiKey}`,
-          },
-          body: JSON.stringify({
-            model: state.ai.model,
-            messages: [{ role: "system", content: sysMsg }, ...contextMsgs],
-            temperature: 0.4,
-          }),
+        const currentExam = paper?.exam || state.exam;
+        await assistant.complete(config, [{ role: "system", content: assistant.systemPrompt(mode, currentExam) },
+          ...(context?.feedback && mode === "composition" ? [user] : history.slice(-12))], run.controller.signal, (delta) => {
+          run.text += delta;
+          if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error((data.error && data.error.message) || `HTTP ${res.status}`);
-        const reply = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "未返回有效内容。";
-        list.push({ role: "assistant", content: reply });
-      } catch (err) {
-        list.push({ role: "assistant", content: `**请求失败**：${err.message}` });
+        if (context?.feedback && mode === "composition") context.feedback(run.text);
+        saveThread([...history, { role: "assistant", content: run.text }]);
+      } catch (error) {
+        const status = run.controller.signal.aborted ? "已停止生成" : "请求失败：" + error.message;
+        if (run.text) saveThread([...history, { role: "assistant", content: run.text + "\n\n〔" + status + "〕" }]);
+        else saveThread(messages);
+        if (config.activeThread === key) pendingAssistant = { ...context, prompt };
+        showToast(status);
       } finally {
-        aiBusy = false;
+        cancelAnimationFrame(frame);
+        assistantRequest = null;
         saveState();
-        renderPage();
         if (state.page === "assistant") {
-          const chatBox = document.getElementById("chat-log");
-          if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
+          const chat = document.getElementById("chat-log");
+          const keep = chat && chat.scrollHeight - chat.clientHeight - chat.scrollTop >= 42 ? chat.scrollTop : null;
+          renderPage();
+          if (keep !== null) document.getElementById("chat-log").scrollTop = keep;
+
         }
       }
     };
-    document.getElementById("send-ai-btn").onclick = sendAiPrompt;
-    document.getElementById("ai-prompt-input").onkeydown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        e.preventDefault();
-        sendAiPrompt();
+    input.onkeydown = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        find("ai-form").requestSubmit();
       }
     };
+  }
+
+  function workshopRecord(paper, task) {
+    return state.webRecords.compositions.find((row) => row.paper_key === paper.paper_key && row.uid === task.uid)
+      || { paper_key: paper.paper_key, uid: task.uid, type: task.type, draft: "", rubric_checks: [], ai_feedback: "", updated_at: 0 };
+  }
+
+  function updateWorkshop(paper, task, patch, expectedDraft) {
+    mergeSavedProgress();
+    const previous = workshopRecord(paper, task);
+    if (expectedDraft !== undefined && previous.draft !== expectedDraft) return;
+    const updated_at = Math.max(Date.now() / 1000, previous.updated_at + 0.001);
+    const record = { ...previous, ...patch, updated_at };
+    state.webRecords.compositions = window.VerbaSync.mergeCompositions(state.webRecords.compositions, [record]);
+    try { saveState(); } catch (error) { showToast("习作自动保存失败：" + error.message); }
+    return record;
+  }
+
+  function renderWorkshop(root, paper) {
+    const task = paper.tasks.find((entry) => entry.uid === workshopTask) || paper.tasks[0];
+    const record = workshopRecord(paper, task);
+    const rubric = tools.taskRubric(task);
+    const clockKey = JSON.stringify([paper.paper_key, task.uid]);
+    const timer = workshopClocks.get(clockKey) || { remaining: (task.time_limit_minutes || 30) * 60000, endsAt: null };
+    workshopClocks.set(clockKey, timer);
+    root.innerHTML = `
+      <div class="card workshop-task">
+        <div class="row space-between">
+          <h2 class="card-title">写作与翻译工坊</h2>
+          <select id="workshop-task" class="select-control" aria-label="选择主观题">
+            ${paper.tasks.map((row) => `<option value="${escapeHtml(row.uid)}"${row.uid === task.uid ? " selected" : ""}>
+              第 ${row.q_no} 题 · ${tools.taskTitle(row.type)}</option>`).join("")}
+          </select>
+        </div>
+        <p class="workshop-pre">${escapeHtml(task.prompt)}</p>
+        <div class="row"><span id="workshop-countdown" class="mono"></span>
+          <button id="workshop-clock" class="btn-secondary" type="button"></button></div>
+      </div>
+      <div class="workshop-grid">
+        <div class="card workshop-task">
+          <label for="workshop-draft" class="card-title">我的作答</label>
+          <textarea id="workshop-draft" class="textarea-control" rows="10" placeholder="在此作答…">${escapeHtml(record.draft)}</textarea>
+          <div id="workshop-count"></div>
+          ${task.min_words || task.max_words ? '<progress id="workshop-progress" aria-label="推荐词数进度"></progress>' : ""}
+          <fieldset class="workshop-rubric">
+            <legend>评分要点自查</legend>
+            ${rubric.map((item, index) => `<label><input type="checkbox" value="${index}"${record.rubric_checks.includes(index) ? " checked" : ""}> ${escapeHtml(item)}</label>`).join("")}
+          </fieldset>
+          <div class="row">
+            <button id="workshop-grade" class="btn-primary" type="button">提交 AI 精批</button>
+            <button id="workshop-export" class="btn-secondary" type="button">导出 Markdown</button>
+          </div>
+        </div>
+        <div class="card workshop-task">
+          <h3 class="card-title">参考与精批</h3>
+          ${task.reference ? `<details open><summary>参考范文 / 译文</summary><p class="workshop-pre">${escapeHtml(task.reference)}</p></details>` : ""}
+          <div id="workshop-feedback" data-uid="${escapeHtml(task.uid)}" class="markdown">${assistant.renderMarkdown(record.ai_feedback)}</div>
+        </div>
+      </div>`;
+    const find = (id) => root.querySelector("#" + id);
+    const draft = find("workshop-draft");
+    const count = find("workshop-count");
+    const progress = find("workshop-progress");
+    const grade = find("workshop-grade");
+    const clock = find("workshop-clock");
+    const label = find("workshop-countdown");
+    const boxes = [...root.querySelectorAll(".workshop-rubric input")];
+    function showCounts() {
+      const { words, characters } = tools.wordCounts(draft.value);
+      const { min_words: min, max_words: max } = task;
+      const target = min && max ? min + "–" + max : min ? "至少 " + min : max ? "至多 " + max : "";
+      const metric = `${words} 词${task.type === "translation" || /\p{Script=Han}/u.test(draft.value) ? " · " + characters + " 字符" : ""}`;
+      const verdict = max && words > max ? "超出上限" : min && words < min ? "未达下限" : "已达标";
+      count.textContent = metric + (target ? " · 推荐 " + target + " 词 · " + verdict : "");
+      if (progress) {
+        progress.max = min || max;
+        progress.value = Math.min(words, progress.max);
+      }
+      grade.disabled = !draft.value.trim();
+    }
+    function showClock() {
+      const remaining = timer.endsAt === null ? timer.remaining : Math.max(0, timer.endsAt - Date.now());
+      if (!remaining) { timer.remaining = 0; timer.endsAt = null; }
+      label.textContent = remaining ? "剩余 " + elapsedLabel(remaining) : "已到时";
+      clock.textContent = timer.endsAt !== null ? "暂停" : remaining ? (remaining === (task.time_limit_minutes || 30) * 60000 ? "开始" : "继续") : "重新计时";
+    }
+    find("workshop-task").onchange = (event) => { workshopTask = event.target.value; renderPage(); };
+    draft.oninput = () => {
+      showCounts();
+      const previous = workshopRecord(paper, task);
+      if (draft.value === previous.draft) return;
+      updateWorkshop(paper, task, { draft: draft.value, ai_feedback: "" });
+      find("workshop-feedback").replaceChildren();
+    };
+    for (const box of boxes) box.onchange = () => updateWorkshop(paper, task,
+      { rubric_checks: boxes.filter((item) => item.checked).map((item) => Number(item.value)) });
+    clock.onclick = () => {
+      if (timer.endsAt === null) timer.endsAt = Date.now() + (timer.remaining || (task.time_limit_minutes || 30) * 60000);
+      else {
+        timer.remaining = Math.max(0, timer.endsAt - Date.now());
+        timer.endsAt = null;
+      }
+      showClock();
+    };
+    grade.onclick = () => {
+      const text = draft.value;
+      openAssistant("composition", paper.paper_key, assistant.compositionPrompt(paper, task, text, rubric), {
+        auto: true, backToWorkshop: true, feedback: (reply) => {
+          const saved = updateWorkshop(paper, task, { ai_feedback: reply }, text);
+          const target = document.getElementById("workshop-feedback");
+          if (saved && target?.dataset.uid === task.uid && state.activePaperKey === paper.paper_key) {
+            target.innerHTML = assistant.renderMarkdown(saved.ai_feedback);
+          }
+        },
+      });
+    };
+    find("workshop-export").onclick = () => tools.download(tools.compositionExport(paper, task, workshopRecord(paper, task)), "verba-composition.md");
+    showCounts();
+    showClock();
+    workshopTimer = setInterval(showClock, 250);
   }
 
   function renderSync(root) {

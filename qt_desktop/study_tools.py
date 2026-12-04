@@ -65,6 +65,37 @@ def read_json_document(path, max_bytes):
         raise ValueError("文件不是有效的 UTF-8 JSON。") from error
 
 
+RUBRICS = {
+    "writing": ("切题并完成题目要求", "结构清晰，段落有衔接", "表达准确，用词自然", "已检查拼写与语法"),
+    "translation": ("关键信息齐全", "句间逻辑和语气准确", "译文自然流畅", "已检查遗漏和歧义"),
+}
+
+
+def task_rubric(task):
+    return task.get("rubric") or RUBRICS[task["type"]]
+
+
+def word_counts(value):
+    words = re.findall(r"[A-Za-z0-9]+(?:['’‐-][A-Za-z0-9]+)*", value)
+    return {"words": len(words), "characters": len(re.sub(
+        r"[\x09-\x0d \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]", "", value))}
+
+
+def composition_export(paper, task, record):
+    def literal(value):
+        return "\n".join("> " + markdown(line) for line in re.split(r"\r?\n", (value or "").strip()))
+    title = "翻译" if task["type"] == "translation" else "写作"
+    checks = "\n".join(f"- [{'x' if index in record['rubric_checks'] else ' '}] {markdown(item)}"
+                       for index, item in enumerate(task_rubric(task)))
+    return "\n\n".join(filter(None, (
+        f"# 素笺研习 · {title}习作", f"{markdown(paper['title'])} · 第 {task['q_no']} 题",
+        "## 题目\n\n" + literal(task["prompt"]), "## 我的作答\n\n" + literal(record["draft"]),
+        "## 自查\n\n" + checks,
+        "## 参考范文 / 译文\n\n" + literal(task["reference"]) if task.get("reference") else "",
+        "## AI 精批\n\n" + literal(record["ai_feedback"]) if record.get("ai_feedback") else "",
+    ))) + "\n"
+
+
 def normalize_paper(raw):
     def fail(field, rule):
         raise ValueError(f"{field}：{rule}")
@@ -110,9 +141,13 @@ def normalize_paper(raw):
             fail("audio_url", "请输入不含账号密码的 HTTPS 链接。")
     transcript = string(raw.get("transcript"), "transcript", 40000, True)
     key = "custom-" + paper_id
-    rows = raw.get("questions")
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
-        fail("questions", "请输入 1–200 道单选题。")
+    rows, task_rows = raw.get("questions", []), raw.get("tasks", [])
+    if not isinstance(rows, list) or len(rows) > 200:
+        fail("questions", "请输入最多 200 道单选题。")
+    if not isinstance(task_rows, list) or len(task_rows) > 50:
+        fail("tasks", "请输入最多 50 道主观题。")
+    if not rows and not task_rows:
+        fail("questions", "请至少提供一道题目。")
     numbers, questions = set(), []
     for index, row in enumerate(rows):
         field = f"questions[{index}]"
@@ -135,6 +170,43 @@ def normalize_paper(raw):
             fail(field + ".answer", "请输入对应的大写选项字母。")
         questions.append({"uid": f"{key}:{number}", "q_no": number, "stem": string(row.get("stem"), field + ".stem", 8000),
                           "options": choices, "answer": answer, "explanation": string(row.get("explanation"), field + ".explanation", 8000, True)})
+    def bounded_integer(value, upper):
+        return type(value) in (int, float) and 1 <= value <= upper and int(value) == value
+
+    tasks = []
+    uids = {row["uid"] for row in questions}
+    for index, row in enumerate(task_rows):
+        field = f"tasks[{index}]"
+        if not isinstance(row, dict):
+            fail(field, "应为题目对象。")
+        number, kind = row.get("q_no"), row.get("type")
+        if not bounded_integer(number, 9999) or number in numbers:
+            fail(field + ".q_no", "请输入不重复的 1–9999 整数。")
+        number = int(number)
+        numbers.add(number)
+        if kind not in ("writing", "translation"):
+            fail(field + ".type", "请选择 writing 或 translation。")
+        uid = row.get("uid", f"{key}:{number}")
+        if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}", uid) or uid in uids:
+            fail(field + ".uid", "请输入不重复的题目标识。")
+        uids.add(uid)
+        task = {"uid": uid, "q_no": number, "type": kind, "prompt": string(row.get("prompt"), field + ".prompt", 8000)}
+        for name, upper in (("min_words", 5000), ("max_words", 5000), ("time_limit_minutes", 180)):
+            if name not in row:
+                continue
+            value = row[name]
+            if not bounded_integer(value, upper):
+                fail(field + "." + name, f"请输入 1–{upper} 整数。")
+            task[name] = int(value)
+        if task.get("min_words", 0) > task.get("max_words", 5000):
+            fail(field + ".max_words", "不得小于最少词数。")
+        if "reference" in row:
+            task["reference"] = string(row["reference"], field + ".reference", 16000, row["reference"] is not None)
+        if "rubric" in row:
+            if not isinstance(row["rubric"], list) or len(row["rubric"]) > 20:
+                fail(field + ".rubric", "请输入最多 20 项评分要点。")
+            task["rubric"] = [string(item, f"{field}.rubric[{i}]", 300) for i, item in enumerate(row["rubric"])]
+        tasks.append(task)
     return {"id": paper_id, "paper_key": key, "exam": level, "level": level, "title": title, "section": "reading",
             "passages": passages, "passage": "\n\n".join("\n".join(filter(None, (part["title"], part["text"]))) for part in passages),
-            "questions": questions, "audio_url": audio_url, "transcript": transcript, "custom": True}
+            "questions": questions, **({"tasks": tasks} if tasks else {}), "audio_url": audio_url, "transcript": transcript, "custom": True}

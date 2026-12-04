@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QGridLayout, QHBoxLayout, QMes
 
 from runtime import paper_title, read_json, section_title, write_json
 from study_plans import duration
+from study_tools import RUBRICS
 from ui import box, button, label, metric_strip, progress_bar, scroll_body, set_rows, table, toolbar
 
 
@@ -35,12 +36,6 @@ class MockClock:
 
     def remaining(self, section):
         return math.ceil(self.limits[section] - self.elapsed(section, time.monotonic()))
-
-
-RUBRICS = {
-    "writing": ("切题并完成题目要求", "结构清晰，段落有衔接", "表达准确，用词自然", "已检查拼写与语法"),
-    "translation": ("关键信息齐全", "句间逻辑和语气准确", "译文自然流畅", "已检查遗漏和歧义"),
-}
 
 
 class MockReport(QDialog):

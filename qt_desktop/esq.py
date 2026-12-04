@@ -331,8 +331,17 @@ class JsonPaperPackage(ESQPackage):
             choices = [{"key": text[0], "text": text[3:]} for text in question["options"]]
             rows.append((question["uid"], "reading1", question["q_no"], index, "mcq", "main", question["stem"],
                          json.dumps(choices, ensure_ascii=False), question["answer"], question["explanation"]))
+        units = [("reading1", "main", "", material)] if rows or passage or data["audio_url"] else []
+        for task in data.get("tasks", []):
+            kind = task["type"]
+            qtype = "essay" if kind == "writing" else "translation"
+            group = f"task-{task['q_no']}"
+            uid = f"{data['paper_key']}:{task['q_no']}"
+            content = {"prompt": task["prompt"], "audio_tracks": [], "workshop_task": task, "workshop_level": data["level"]}
+            units.append((kind, group, "", content))
+            rows.append((uid, kind, task["q_no"], len(rows), qtype, group, task["prompt"], "[]", None, ""))
         paper = {"key": data["paper_key"], "year": 0, "month": 0, "number": 1, "title": data["title"],
-                 "units": [("reading1", "main", "", material)], "questions": rows}
+                 "units": units, "questions": rows}
         return cls(path, "自定义试卷 · " + data["level"].upper(), "JSON", {}, [paper], ())
 
     def install(self, db, media_root, stop):
