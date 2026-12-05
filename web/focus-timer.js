@@ -122,14 +122,15 @@
       for (const button of document.querySelectorAll("[data-focus]")) {
         button.classList.toggle("ambient-active", running);
         button.title = running ? phaseName() + " " + label : "番茄专注钟";
+        if (button.closest("#zen-toolbar")) button.textContent = running ? button.title : "番茄钟";
       }
     }
     const update = () => { timer.tick(); paint(); };
-    const open = () => {
+    const open = (event) => {
       if (dialog.open) return;
       settings();
       update();
-      dialog.showModal();
+      platform.VerbaExperience.openDialog(dialog, "#focus-start", event?.currentTarget || document.activeElement);
     };
     for (const button of document.querySelectorAll("[data-focus]")) button.onclick = open;
     find("start").onclick = () => {

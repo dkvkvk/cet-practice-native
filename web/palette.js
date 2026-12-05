@@ -27,6 +27,7 @@
       if (!results[index]) return;
       restore = false;
       dialog.close();
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
       results[index].run();
     };
     const open = (from = document.activeElement) => {

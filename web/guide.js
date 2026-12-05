@@ -31,37 +31,33 @@
     return root;
   }
 
-  function closeModal(onClose) {
-    const root = document.getElementById("guide-modal-root");
-    if (root) root.innerHTML = "";
-    if (typeof onClose === "function") onClose();
-  }
-
   function mountModal(html, onClose) {
     const root = ensureModalRoot();
-    root.innerHTML = `
-      <div class="modal-backdrop" id="guide-backdrop" role="dialog" aria-modal="true">
-        <div class="modal-dialog">${html}</div>
-      </div>
-    `;
-    const backdrop = document.getElementById("guide-backdrop");
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        document.removeEventListener("keydown", onKey);
-        closeModal(onClose);
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) {
-        document.removeEventListener("keydown", onKey);
-        closeModal(onClose);
-      }
-    });
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      closeModal(onClose);
-    };
+    let dialog = root.querySelector("dialog[open]");
+    if (!dialog) {
+      dialog = document.createElement("dialog");
+      dialog.className = "modal-dialog";
+      root.replaceChildren(dialog);
+      const trigger = document.activeElement;
+      dialog.addEventListener("close", () => {
+        dialog.remove();
+        if (typeof onClose === "function") onClose();
+        if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+      }, { once: true });
+      dialog.onclick = (event) => {
+        if (event.target !== dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+      };
+    }
+    dialog.innerHTML = html;
+    const title = dialog.querySelector(".guide-title");
+    title.id = "verba-guide-title";
+    dialog.setAttribute("aria-labelledby", title.id);
+    if (!dialog.open) dialog.showModal();
+    (dialog.querySelector(".help-tab.active, #guide-next") || dialog.querySelector("button"))?.focus({ preventScroll: true });
+    return () => dialog.close();
   }
 
   function actionLinkHtml(action) {
@@ -162,7 +158,8 @@
             ${tipCard("错题拾遗", "自动汇总做错或收藏的题目，附带解析方便集中回看。", { label: "前往 →", page: "mistakes" })}
             ${tipCard("学情析微", "查看备考准备度、每日目标达成日历与 14/30 天专注累计。", { label: "前往 →", page: "analytics" })}
             ${tipCard("AI 研习助教", "配置 OpenAI 兼容接口后，选用六类学习任务。可从题卡、错题或词卡带上下文提问，按卷切换会话或停止生成。", { label: "前往 →", page: "assistant" })}
-            ${tipCard("云端互通", "用 GitHub Token（私密 Gist / 仓库）同步双端进度，或离线导出导入 JSON。", { label: "前往 →", page: "sync" })}
+            ${tipCard("沉浸书斋", "在研习案台或拾词温故开启，保留番茄钟和专注音。案台可调三级阅读字号，按 Ctrl+P 可打印带解析与标注的试卷。", { label: "前往案台 →", page: "workbench" })}
+            ${tipCard("云端互通", "用 GitHub、WebDAV、Gitee 或自定义 HTTP 同步双端进度，也可离线互传 JSON。", { label: "前往 →", page: "sync" })}
             ${tipCard("书斋设置", "切换牛津 / 晨曦 / 青黛配色方案、深色护眼模式与 4 类字体搭配。", { label: "前往 →", page: "settings" })}
           </div>
         `,
@@ -252,6 +249,7 @@
         syncHelpBtn.onclick = () => {
           if (ctx && typeof ctx.markSeen === "function") ctx.markSeen();
           dismiss();
+          document.getElementById("open-guide-btn")?.focus({ preventScroll: true });
           openSyncHelp(ctx, "overview");
         };
       }
@@ -268,7 +266,7 @@
     let topic = initialTopic || "overview";
     const tabs = [
       ["overview", "怎么选"],
-      ["cloud", "GitHub 云端同步"],
+      ["cloud", "云端同步"],
       ["file", "离线 JSON 互传"],
       ["faq", "安全与常见问题"],
     ];
@@ -279,8 +277,8 @@
           <p class="muted" style="margin-top:0;">把单词本、练习记录、网页作答与札记带到桌面版或另一台设备。所有合并都会保留较新内容，不会清空已有记录。</p>
           <div class="guide-grid">
             <div class="guide-card">
-              <strong>方式一 · GitHub 云端同步（推荐）</strong>
-              <p class="muted">桌面版 ↔ 网页版 ↔ 另一台电脑双向实时接力。用免费私密 Gist（零配置）或私有仓库，只需一个 GitHub Token。</p>
+              <strong>方式一 · 云端双向同步</strong>
+              <p class="muted">桌面版与网页版可通过 GitHub、WebDAV、Gitee 或自建 HTTP 端点合并记录。</p>
               <div class="row" style="margin-top:8px;">
                 <button type="button" class="guide-inline-link jump-tab" data-topic="cloud">查看 5 步配置 →</button>
                 <button type="button" class="guide-inline-link jump-sync" data-go="sync">前往云端互通 →</button>
@@ -299,10 +297,15 @@
             "单词本（拾词温故词卡）：网页版与桌面版完全双向合并，新词和较新的复习进度都会保留。",
             "桌面端真题练习记录：经云端或备份带到网页版后，会安全保留并在「学情析微」展示，回到桌面版不会丢失。",
             "网页样卷作答、收藏与札记：可在多个浏览器之间同步；桌面端双向同步时会自动保留，不会覆盖。",
-            "不会同步：完整题库与听力录音（在桌面版按需下载）、AI API Key 与界面配色。",
+            "不会同步：完整题库与听力录音（在桌面版按需下载）、AI API Key 与云端凭据。主题与阅读字号可同步。",
           ])}
         `,
         cloud: `
+          ${tipsBox("其他存储通道", [
+            "WebDAV 填 HTTPS 目录或 JSON 文件、用户名和应用密码。Gitee 填私人令牌、owner/repo、分支和路径，默认 master。",
+            "自定义 HTTP 填支持 GET / PUT JSON 的 HTTPS 地址，可用 Bearer Token。网页登录失败时，请检查 CORS 或使用桌面版直连。",
+            "「有未同步变更」出现时，点侧栏或移动端顶栏的同步入口即可双向合并。",
+          ])}
           <p class="muted" style="margin-top:0;">记录保存在你自己的 GitHub 账号下（默认自动创建私密 Gist 文件 <code class="mono">verba-folio-sync.json</code>），只有持有 Token 的设备能访问。</p>
           <div class="step-list">
             ${stepCard(
@@ -336,7 +339,7 @@
             ${stepCard(
               5,
               "在桌面版或另一台设备登录",
-              "Windows 桌面版打开「书斋设置 → 备份与同步 → GitHub 云端同步」，填入同一个 Token 后点「双向同步」。以后每次换设备前后各点一次「双向同步」即可。",
+              "Windows 桌面版打开「书斋设置 → 备份与同步 → 云端同步」，填入同一个 Token 后点「双向同步」。以后每次换设备前后各点一次「双向同步」即可。",
               `<div class="row" style="margin-top:8px;">
                 <a class="guide-inline-link" href="${RELEASES_URL}" target="_blank" rel="noopener">下载 Windows 桌面版 ↗</a>
               </div>`

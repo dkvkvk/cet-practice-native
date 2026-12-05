@@ -2,13 +2,17 @@
 (function (root) {
   "use strict";
 
-  function render(root, { state, escapeHtml, openSyncHelp, saveState, showToast, applyAppearance, exportBackup }) {
+  const modes = { gist: "GitHub 私密 Gist", repo: "GitHub 私有仓库", webdav: "WebDAV",
+    gitee_repo: "Gitee 私有仓库", custom_http: "自定义 HTTP" };
+  let busy = false;
+
+  function render(root, { state, openSyncHelp, saveState, showToast, applyAppearance, exportBackup }) {
     const c = state.cloud;
     root.innerHTML = `
       <div class="page-header">
         <div>
           <h1 class="page-title">云端互通</h1>
-          <p class="page-sub">使用 GitHub Personal Access Token 登录，借用免费私密 Gist 或私有仓库与桌面端双向互通学习数据。</p>
+          <p class="page-sub">选择云端存储通道，在网页和桌面端合并学习记录。</p>
         </div>
         <div class="row">
           <button id="open-sync-help-page-btn" class="btn-secondary" type="button">数据互传教程</button>
@@ -27,45 +31,34 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title">1. GitHub 账号与存储仓库设置</h2>
+        <h2 class="card-title">云端存储设置</h2>
         <div class="form-grid">
           <label for="cloud-mode">存储后端</label>
           <select id="cloud-mode" class="select-control">
-            <option value="gist" ${c.mode === "gist" ? "selected" : ""}>GitHub 私密 Gist（零配置，自动读写 verba-folio-sync.json）</option>
-            <option value="repo" ${c.mode === "repo" ? "selected" : ""}>GitHub 私有仓库（owner/repo，与桌面端共用）</option>
+            ${Object.entries(modes).map(([mode, name]) => `<option value="${mode}" ${c.mode === mode ? "selected" : ""}>${name}</option>`).join("")}
           </select>
-
-          <label for="cloud-token">GitHub Token</label>
-          <div>
-            <input id="cloud-token" type="password" class="input-control" value="${escapeHtml(c.token)}" placeholder="ghp_... 或 github_pat_...（需勾选 gist 或 repo 权限）" />
-            <div class="row space-between" style="margin-top:6px;">
-              <span class="muted">只需在 GitHub 生成一次令牌，自动预设好权限。</span>
-              <div class="row" style="gap:12px;">
-                <a id="token-help-link" class="repo-link" href="https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync" target="_blank" rel="noopener">一键创建 Gist Token (gist) ↗</a>
-                <a class="repo-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener">管理已有 Token ↗</a>
-              </div>
-            </div>
+          <label data-cloud-modes="webdav custom_http" for="cloud-url">同步 URL</label>
+          <input data-cloud-modes="webdav custom_http" id="cloud-url" type="url" class="input-control" placeholder="https://" />
+          <label data-cloud-modes="webdav" for="cloud-username">用户名</label>
+          <input data-cloud-modes="webdav" id="cloud-username" class="input-control" autocomplete="off" />
+          <label for="cloud-token" id="cloud-token-label">GitHub Token</label>
+          <input id="cloud-token" type="password" autocomplete="off" class="input-control" />
+          <div data-cloud-modes="gist repo"></div>
+          <div class="row" data-cloud-modes="gist repo">
+            <a id="token-help-link" class="repo-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener">创建 GitHub Token ↗</a>
+            <a class="repo-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener">管理已有 Token ↗</a>
           </div>
-
-          <label id="gist-row-label" for="cloud-gist-id">Gist ID</label>
-          <input id="cloud-gist-id" class="input-control" value="${escapeHtml(c.gistId)}" placeholder="可留空，首次同步自动定位/创建私密 Gist" />
-
-          <label id="repo-row-label" for="cloud-repo">私有仓库</label>
-          <div id="repo-input-wrap">
-            <input id="cloud-repo" class="input-control" value="${escapeHtml(c.repo)}" placeholder="owner/repo（例如 alice/verba-folio-data）" />
-            <div class="row space-between" style="margin-top:6px;">
-              <span class="muted">需先在 GitHub 建好 Private 仓库。</span>
-              <a class="repo-link" href="https://github.com/new" target="_blank" rel="noopener">前往新建私有仓库 ↗</a>
-            </div>
-          </div>
-
-          <label id="branch-row-label" for="cloud-branch">分支</label>
-          <input id="cloud-branch" class="input-control" value="${escapeHtml(c.branch || "main")}" placeholder="main" />
+          <label data-cloud-modes="gist" for="cloud-gist-id">Gist ID</label>
+          <input data-cloud-modes="gist" id="cloud-gist-id" class="input-control" placeholder="首次同步可留空" />
+          <label data-cloud-modes="repo gitee_repo" for="cloud-repo">私有仓库</label>
+          <input data-cloud-modes="repo gitee_repo" id="cloud-repo" class="input-control" placeholder="owner/repo" />
+          <label data-cloud-modes="repo gitee_repo" for="cloud-branch">分支</label>
+          <input data-cloud-modes="repo gitee_repo" id="cloud-branch" class="input-control" />
+          <label data-cloud-modes="webdav gitee_repo" for="cloud-path">同步文件</label>
+          <input data-cloud-modes="webdav gitee_repo" id="cloud-path" class="input-control" placeholder="verba-folio-sync.json" />
         </div>
 
-        <p id="cloud-status-line" class="muted" style="margin-top:12px;">
-          ${c.user ? `当前已绑定 GitHub 账号：@${escapeHtml(c.user)}` : "Token 仅保存在当前浏览器 localStorage 中，不经过任何第三方服务器。"}
-        </p>
+        <p id="cloud-status-line" class="muted" role="status"></p>
 
         <div class="row" style="margin-top:12px;">
           <button id="cloud-verify-btn" class="btn-secondary">登录验证</button>
@@ -96,129 +89,127 @@
     document.getElementById("sync-strip-file-btn").onclick = () => openSyncHelp("file");
     document.getElementById("sync-file-help-btn").onclick = () => openSyncHelp("file");
 
-    const toggleRows = () => {
-      const mode = document.getElementById("cloud-mode").value;
-      const isRepo = mode === "repo";
-      document.getElementById("gist-row-label").classList.toggle("hidden", isRepo);
-      document.getElementById("cloud-gist-id").classList.toggle("hidden", isRepo);
-      document.getElementById("repo-row-label").classList.toggle("hidden", !isRepo);
-      document.getElementById("repo-input-wrap").classList.toggle("hidden", !isRepo);
-      document.getElementById("branch-row-label").classList.toggle("hidden", !isRepo);
-      document.getElementById("cloud-branch").classList.toggle("hidden", !isRepo);
-      const tokenLink = document.getElementById("token-help-link");
-      if (tokenLink && window.VerbaGuide) {
-        tokenLink.href = window.VerbaGuide.tokenCreateUrl(mode);
-        tokenLink.textContent = isRepo ? "一键创建仓库 Token (repo) ↗" : "一键创建 Gist Token (gist) ↗";
-      }
+    const find = (id) => root.querySelector(`#${id}`);
+    const modeField = find("cloud-mode");
+    const fields = {
+      token: "cloud-token", gistId: "cloud-gist-id", repo: "cloud-repo", branch: "cloud-branch",
+      url: "cloud-url", username: "cloud-username", path: "cloud-path",
     };
-    const saveCloudInputs = () => {
-      state.cloud.mode = document.getElementById("cloud-mode").value;
-      state.cloud.token = document.getElementById("cloud-token").value.trim();
-      state.cloud.gistId = document.getElementById("cloud-gist-id").value.trim();
-      state.cloud.repo = document.getElementById("cloud-repo").value.trim();
-      state.cloud.branch = document.getElementById("cloud-branch").value.trim() || "main";
+    const statusLine = find("cloud-status-line");
+    const sync = window.VerbaSync;
+    const github = (mode) => mode === "gist" || mode === "repo";
+    const drafts = new Map();
+    const readInputs = () => {
+      const cfg = sync.cloudConfig(c);
+      for (const [key, id] of Object.entries(fields)) {
+        const input = find(id);
+        if (!input.hidden) cfg[key] = input.value.trim();
+      }
+      return cfg;
+    };
+    const persist = (cfg) => {
+      if (github(cfg.mode)) {
+        for (const key of ["token", "gistId", "repo", "branch", "user"]) c[key] = cfg[key] || "";
+      } else {
+        c.profiles = { ...c.profiles, [cfg.mode]: cfg };
+      }
+      drafts.delete(cfg.mode);
       saveState();
     };
-    document.getElementById("cloud-mode").onchange = () => { saveCloudInputs(); toggleRows(); };
-    toggleRows();
+    const loadInputs = () => {
+      const cfg = { ...sync.cloudConfig(c), ...drafts.get(c.mode) };
+      root.querySelectorAll("[data-cloud-modes]").forEach((el) => {
+        el.hidden = !el.dataset.cloudModes.split(" ").includes(c.mode);
+      });
+      for (const [key, id] of Object.entries(fields)) find(id).value = cfg[key] || "";
+      if (github(c.mode) && window.VerbaGuide) find("token-help-link").href = window.VerbaGuide.tokenCreateUrl(c.mode);
+      find("cloud-branch").placeholder = c.mode === "gitee_repo" ? "master" : "main";
+      find("cloud-token-label").textContent = ({
+        webdav: "应用密码", gitee_repo: "Gitee 私人令牌", custom_http: "Bearer Token（可选）",
+      })[c.mode] || "GitHub Token";
+      statusLine.textContent = cfg.user ? `已验证账号 @${cfg.user}`
+        : (c.mode === "webdav" || c.mode === "custom_http")
+          ? "网页版需要服务端开放 CORS。凭据仅保存在当前浏览器。"
+          : "凭据仅保存在当前浏览器。";
+    };
+    modeField.onchange = () => {
+      drafts.set(c.mode, readInputs());
+      c.mode = modeField.value;
+      loadInputs();
+      saveState();
+    };
+    loadInputs();
 
-    const statusLine = document.getElementById("cloud-status-line");
-    const gistField = document.getElementById("cloud-gist-id");
     const setStatus = (msg) => {
       statusLine.textContent = msg;
       if (statusLine.isConnected) showToast(msg);
     };
-
-    document.getElementById("cloud-verify-btn").onclick = async () => {
-      try {
-        saveCloudInputs();
-        const user = await window.VerbaSync.verifyToken(state.cloud.token);
-        state.cloud.user = user.login;
-        saveState();
-        setStatus(`验证成功：@${user.login}`);
-      } catch (e) {
-        setStatus(e.message);
+    const applyRemote = (remote) => {
+      const merged = sync.mergeState(state.snapshot, state.webRecords, remote.payload);
+      state.snapshot = merged.snapshot;
+      state.webRecords = merged.web_records;
+      saveState();
+      applyAppearance();
+    };
+    const updateGist = (cfg, result) => {
+      if (result.gist_id) {
+        cfg.gistId = result.gist_id;
+        find("cloud-gist-id").value = result.gist_id;
       }
     };
-
-    document.getElementById("cloud-pull-btn").onclick = async () => {
+    const controls = ["verify", "pull", "push", "sync"].map((id) => find(`cloud-${id}-btn`));
+    const run = (work) => async () => {
+      if (busy) { setStatus("正在同步，请稍候。"); return; }
+      busy = true;
+      [modeField, ...controls, ...Object.values(fields).map(find)].forEach((el) => { el.disabled = true; });
       try {
-        saveCloudInputs();
-        const res = state.cloud.mode === "repo"
-          ? await window.VerbaSync.pullRepo(state.cloud.token, state.cloud.repo, state.cloud.branch)
-          : await window.VerbaSync.pullGist(state.cloud.token, state.cloud.gistId);
-        if (res.gist_id) {
-          state.cloud.gistId = res.gist_id;
-          gistField.value = res.gist_id;
-        }
-        if (!res.payload) {
-          setStatus("云端尚无同步文件，可点击「双向同步」首次创建。");
-          return;
-        }
-        const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, res.payload);
-        state.snapshot = merged.snapshot;
-        state.webRecords = merged.web_records;
-        applyAppearance();
-        state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
-        saveState();
-        setStatus(`已拉取并合并：词卡 ${state.snapshot.vocabulary.length} 条 · 桌面练习 ${(state.snapshot.study && state.snapshot.study.sessions ? state.snapshot.study.sessions.length : 0)} 次。`);
+        const cfg = readInputs();
+        sync.validateCloudConfig(cfg);
+        persist(cfg);
+        await work(cfg);
       } catch (e) {
         setStatus(e.message);
+      } finally {
+        busy = false;
+        [modeField, ...controls, ...Object.values(fields).map(find)].forEach((el) => { el.disabled = false; });
       }
     };
-
-    document.getElementById("cloud-push-btn").onclick = async () => {
-      try {
-        saveCloudInputs();
-        const payload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, state.cloud.user);
-        const res = state.cloud.mode === "repo"
-          ? await window.VerbaSync.pushRepo(state.cloud.token, state.cloud.repo, payload, state.cloud.branch)
-          : await window.VerbaSync.pushGist(state.cloud.token, payload, state.cloud.gistId);
-        if (res.gist_id) {
-          state.cloud.gistId = res.gist_id;
-          gistField.value = res.gist_id;
-        }
-        state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
-        saveState();
-        setStatus("已将网页端最新进度上传至 GitHub。");
-      } catch (e) {
-        setStatus(e.message);
+    find("cloud-verify-btn").onclick = run(async (cfg) => {
+      const user = await sync.verifyRemote(cfg);
+      cfg.user = user.login;
+      persist(cfg);
+      setStatus(user.login ? `连接验证成功 · @${user.login}` : "连接验证成功。");
+    });
+    find("cloud-pull-btn").onclick = run(async (cfg) => {
+      const res = await sync.pullRemote(cfg);
+      updateGist(cfg, res);
+      persist(cfg);
+      if (!res.payload) {
+        setStatus("云端尚无同步文件，可通过「双向同步」首次创建。");
+        return;
       }
-    };
-
-    document.getElementById("cloud-sync-btn").onclick = async () => {
-      try {
-        saveCloudInputs();
-        if (!state.cloud.user) {
-          const user = await window.VerbaSync.verifyToken(state.cloud.token);
-          state.cloud.user = user.login;
-        }
-        const remote = state.cloud.mode === "repo"
-          ? await window.VerbaSync.pullRepo(state.cloud.token, state.cloud.repo, state.cloud.branch)
-          : await window.VerbaSync.pullGist(state.cloud.token, state.cloud.gistId);
-        if (remote.gist_id) {
-          state.cloud.gistId = remote.gist_id;
-          gistField.value = remote.gist_id;
-        }
-        const merged = window.VerbaSync.mergeState(state.snapshot, state.webRecords, remote.payload);
-        state.snapshot = merged.snapshot;
-        state.webRecords = merged.web_records;
-        applyAppearance();
-        const mergedPayload = window.VerbaSync.buildPayload(state.snapshot, state.webRecords, state.cloud.user);
-        const saved = state.cloud.mode === "repo"
-          ? await window.VerbaSync.pushRepo(state.cloud.token, state.cloud.repo, mergedPayload, state.cloud.branch, undefined, remote.sha)
-          : await window.VerbaSync.pushGist(state.cloud.token, mergedPayload, state.cloud.gistId);
-        if (saved.gist_id) {
-          state.cloud.gistId = saved.gist_id;
-          gistField.value = saved.gist_id;
-        }
-        state.cloud.lastSyncAt = Math.floor(Date.now() / 1000);
-        saveState();
-        setStatus(`双向互通完成：共 ${state.snapshot.vocabulary.length} 条词卡 · 桌面练习 ${(state.snapshot.study && state.snapshot.study.sessions ? state.snapshot.study.sessions.length : 0)} 次 · 网页作答 ${state.webRecords.attempts.length} 次。`);
-      } catch (e) {
-        setStatus(e.message);
-      }
-    };
+      applyRemote(res);
+      setStatus(`已拉取并合并 · 词卡 ${state.snapshot.vocabulary.length} 条。`);
+    });
+    find("cloud-push-btn").onclick = run(async (cfg) => {
+      const payload = sync.buildPayload(state.snapshot, state.webRecords, cfg.user);
+      updateGist(cfg, await sync.pushRemote(cfg, payload));
+      persist(cfg);
+      setStatus(`已上传学习进度至${modes[cfg.mode]}。`);
+    });
+    find("cloud-sync-btn").onclick = run(async (cfg) => {
+      if (github(cfg.mode) && !cfg.user) cfg.user = (await sync.verifyRemote(cfg)).login;
+      const remote = await sync.pullRemote(cfg);
+      updateGist(cfg, remote);
+      applyRemote(remote);
+      const revision = c.revision || 0;
+      const payload = sync.buildPayload(state.snapshot, state.webRecords, cfg.user);
+      updateGist(cfg, await sync.pushRemote(cfg, payload, remote));
+      c.lastSyncAt = Math.floor(Date.now() / 1000);
+      sync.markSynced(c, sync.cloudTarget(cfg), revision, c.lastSyncAt);
+      persist(cfg);
+      setStatus(`双向互通完成 · 共 ${state.snapshot.vocabulary.length} 条词卡 · 网页作答 ${state.webRecords.attempts.length} 次。`);
+    });
 
     document.getElementById("export-json-btn").onclick = exportBackup;
 

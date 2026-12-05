@@ -28,7 +28,7 @@ SETTINGS = {
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
     "dictation_show_phonetics": False, "loop_times": 1,
     "key_sound_style": "mechanical", "key_sound_volume": 70,
-    "dictation_cloze": True, "daily_goal": 20, "theme_mode": "system",
+    "dictation_cloze": True, "daily_goal": 20, "theme_mode": "system", "reading_scale": "normal",
     "exam_target": "cet6", "exam_date": "", "ambient_sound": "off", "ambient_volume": 35,
     "focus_minutes": 25, "break_minutes": 5, "focus_auto_stop_ambient": True,
 }
@@ -106,6 +106,8 @@ def _valid_setting(key, value):
         return value in ("off", "rain", "brown", "wind", "cafe")
     if key == "ambient_volume":
         return type(value) in (int, float) and 0 <= value <= 100 and int(value) == value
+    if key == "reading_scale":
+        return value in ("compact", "normal", "large")
     if key == "theme_mode":
         return isinstance(value, str) and value in {"system", "light", "dark"}
     return type(value) is bool

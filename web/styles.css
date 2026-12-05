@@ -1266,20 +1266,11 @@ html[data-theme="dark"] .qwerty-key[data-level="3"] { border-color: var(--bad); 
   text-decoration: underline;
 }
 
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 95;
-  background: rgba(15, 20, 26, 0.48);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 18px;
-}
+.modal-dialog::backdrop { background: rgba(15, 20, 26, 0.48); }
 
 .modal-dialog {
-  width: 100%;
-  max-width: 780px;
+  width: min(calc(100% - 32px), 780px);
+  padding: 0;
   max-height: min(90vh, 720px);
   display: flex;
   flex-direction: column;
@@ -1610,3 +1601,81 @@ mark[data-highlight-color] { cursor: pointer; }
 .highlight-entry { max-width: 100%; text-align: start; }
 .highlight-editor-form { display: grid; min-width: 0; gap: 8px; }
 .highlight-editor-form blockquote { max-height: 20dvh; overflow: auto; margin: 0; padding: 8px; background: var(--surface-alt); border-radius: 11px; }
+
+/* Reading and focus affect the workspace without resizing navigation controls. */
+:root { --reading-size: 16px; --reading-line: 1.85; }
+:root[data-reading-scale="compact"] { --reading-size: 14px; --reading-line: 1.58; }
+:root[data-reading-scale="large"] { --reading-size: 19px; --reading-line: 1.98; }
+.passage-body, .workshop-pre, .workshop-task .textarea-control {
+  font-size: var(--reading-size);
+  line-height: var(--reading-line);
+}
+.question-stem { font-size: calc(var(--reading-size) - 1px); line-height: var(--reading-line); }
+[data-zen] :is(#sidebar, .mobile-bar, .mobile-sync-state, .page-sub, .highlight-summary) { display: none; }
+[data-zen] .page-root { max-width: 1040px; }
+.zen-toolbar { width: min(100%, 1040px); margin-inline: auto; padding: 10px clamp(12px, 3vw, 32px) 0; }
+.zen-toolbar[hidden], [data-quick-sync][hidden], .update-notice[hidden] { display: none; }
+.mobile-sync-state { display: none; }
+.sync-pending::before { content: "●"; color: var(--danger, #a34c42); margin-inline-end: 6px; }
+.update-notice {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  margin: 8px auto;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  color: var(--text);
+  background: var(--surface);
+}
+.print-only { display: none; }
+@media (max-width: 920px) {
+  .mobile-sync-state:not([hidden]) { display: block; padding: 2px 14px; }
+  [data-zen] .mobile-sync-state:not([hidden]) { display: none; }
+  .workbench-grid > * { min-width: 0; overflow-wrap: anywhere; }
+}
+@media print {
+  @page { margin: 15mm; }
+  :root[data-theme] {
+    color-scheme: light;
+    --text: #000;
+    --muted: #222;
+    --bg: #fff;
+    --surface: #fff;
+    --surface-alt: #fff;
+    --accent: #000;
+    --border: #555;
+  }
+  body, .main-wrap, .page-root { color: black !important; background: white !important; }
+  .app-shell, .main-wrap, .page-root, .workbench-grid, .workshop-grid { display: block; width: auto; max-width: none; padding: 0; margin: 0; }
+  :is(#sidebar, .mobile-bar, .mobile-sync-state, .zen-toolbar, .page-header > .row, .update-notice,
+      dialog, audio, #toast, #workbench-listening, #workbench-collector, .workbench-mode,
+      #paper-note, label[for="paper-note"], #objective-workbench .explain-box,
+      button:not(.option-btn, .highlight-entry), input, select) { display: none !important; }
+  .workbench-grid :is(.card, .question-box, .option-btn), .highlight-summary, .print-only {
+    color: black !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    border-color: #555 !important;
+  }
+  .question-box, .highlight-summary li { break-inside: avoid; }
+  .highlight-summary .highlight-entry { padding: 0; color: #000; text-align: left; }
+  .print-note { white-space: pre-wrap; }
+  .question-box .option-btn, .print-only, #objective-workbench, [data-zen] .highlight-summary { display: block; }
+  #objective-workbench .highlight-summary[hidden] { display: none; }
+  mark[data-highlight-color] { color: black !important; background: #ddd !important; text-decoration: underline; }
+  #objective-workbench details::details-content { content-visibility: visible; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+[data-cloud-modes][hidden] { display: none; }
+.vocab-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.vocab-title-row [data-zen-toggle] { padding: 4px 8px; white-space: nowrap; }

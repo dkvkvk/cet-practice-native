@@ -503,12 +503,15 @@ class SpellingPanel:
             f"正确率 {accuracy} · 耗时 {seconds // 60} 分 {seconds % 60:02d} 秒 · {result['wpm']} WPM")
         self.wrong.setPlainText(("本章错词\n" if chapter else "本轮错词\n") +
                                 ("\n".join(mistakes) if mistakes else "本轮没有错词。"))
-        self.retry.setText("仅用本章错词重练" if chapter else "仅用本轮错词重练")
-        self.retry.setEnabled(bool(mistakes))
+        self.retry.setText("重练本轮错词")
+        self.retry.setVisible(bool(exercise.wrong_words))
         self.dictate.setText("整章进入默写模式" if chapter else "本组进入默写模式")
         self.dictate.setEnabled(bool(exercise.cards))
-        self.continue_round.setText("练习下一章" if chapter else "继续下一轮")
-        self.continue_round.setVisible(bool(exercise.cards) and (not chapter or has_next_chapter))
+        self.continue_round.setText("继续下一章" if chapter and has_next_chapter else "继续下一轮")
+        self.continue_round.setVisible(bool(exercise.cards))
+        self.continue_round.setObjectName("Quiet" if exercise.wrong_words else "Primary")
+        self.continue_round.style().unpolish(self.continue_round)
+        self.continue_round.style().polish(self.continue_round)
 
 
 def open_settings(parent, study):
@@ -587,6 +590,8 @@ class QuickReviewPanel(QObject):
             self.options.append(option)
         self.feedback = label("", "Muted")
         layout.addWidget(self.feedback)
+        self.primary = button("继续下一轮", page.continue_quick, "Primary")
+        layout.addWidget(self.primary)
         for key, callback in [("Space", self.flip_card), *((str(i + 1), lambda idx=i: page.grade_quick(idx)) for i in range(4))]:
             shortcut = QShortcut(QKeySequence(key), self.widget)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -638,6 +643,12 @@ class QuickReviewPanel(QObject):
             control.setVisible(shown)
             if shown:
                 control.setText(f"{index + 1}  {choices[index]}")
+        completed = bool(not card and page.quick_rows)
+        self.primary.setVisible(completed)
+        next_chapter = page.chapter_source and page.next_chapter.isEnabled()
+        self.primary.setText("重练本轮错词" if page.quick_wrong else "继续下一章" if next_chapter else "继续下一轮")
+        if focus and completed:
+            self.primary.setFocus()
         if focus and card:
             target = self.options[0] if choosing and choices else self.flip
             target.setFocus()

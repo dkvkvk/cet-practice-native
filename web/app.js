@@ -82,6 +82,13 @@
   let hadStoredState = false;
   let lastSavedState = null;
   let state = loadState();
+  const syncSignature = () => {
+    const { vocab_study, ...snapshot } = state.snapshot;
+    return JSON.stringify([snapshot, state.webRecords,
+      vocab_study && Object.values(vocab_study).some((part) => Object.keys(part).length) ? vocab_study : null]);
+  };
+  let savedStudy = syncSignature();
+  const experience = window.VerbaExperience;
   let spellingDays = 14;
   let goalDays = 14;
   let mock = null;
@@ -164,8 +171,13 @@
 
   function saveState() {
     mergeSavedProgress();
+    const signature = syncSignature();
+    const previousRevision = state.cloud.revision;
+    window.VerbaSync.trackChanges(state.cloud, savedStudy, signature);
     const serialized = JSON.stringify(state);
-    localStorage.setItem(STORAGE_KEY, serialized);
+    try { localStorage.setItem(STORAGE_KEY, serialized); }
+    catch (error) { state.cloud.revision = previousRevision; throw error; }
+    savedStudy = signature;
     lastSavedState = serialized;
     updateSyncBadge();
     refreshAmbient();
@@ -191,6 +203,9 @@
   function applyAppearance() {
     const root = document.documentElement;
     const mode = themeMode();
+    const scale = readingScale();
+    root.dataset.readingScale = scale;
+    document.querySelectorAll("[data-reading-scale]").forEach((control) => { control.value = scale; });
     root.dataset.preset = state.preset || "oxford";
     root.dataset.theme = mode === "system" ? (themeQuery.matches ? "dark" : "light") : mode;
     document.querySelectorAll("[data-theme-toggle]").forEach((button) => {
@@ -212,7 +227,7 @@
   }
 
   function themeMode() {
-    return window.VerbaVocabStudy.setting(vocabStudy(), "theme_mode");
+    return skills.setting(state.snapshot.vocab_study || { settings: {} }, "theme_mode");
   }
 
   function setTheme(mode) {
@@ -223,19 +238,48 @@
     applyAppearance();
   }
 
+  function readingScale() {
+    return skills.setting(state.snapshot.vocab_study || { settings: {} }, "reading_scale");
+  }
+
+  function applyZen() {
+    const active = Boolean(state.zen && ["workbench", "vocab"].includes(state.page));
+    document.documentElement.toggleAttribute("data-zen", active);
+    document.getElementById("zen-toolbar").hidden = !active;
+    document.querySelectorAll("#page-root [data-zen-toggle]").forEach((control) => {
+      control.setAttribute("aria-pressed", String(active));
+      control.textContent = active ? "退出沉浸" : "沉浸书斋";
+    });
+  }
+
+  function toggleZen() {
+    if (!["workbench", "vocab"].includes(state.page)) navigate("vocab");
+    state.zen = !state.zen;
+    saveState();
+    const focusWasExit = document.getElementById("zen-toolbar").contains(document.activeElement);
+    applyZen();
+    if (state.zen) document.querySelector("#zen-toolbar [data-zen-toggle]").focus({ preventScroll: true });
+    else if (focusWasExit) document.querySelector("#page-root [data-zen-toggle]")?.focus({ preventScroll: true });
+  }
+
   function allPapers() {
     return [...window.VERBA_SAMPLE_PAPERS, ...state.customPapers];
   }
 
   function updateSyncBadge() {
-    const badge = document.getElementById("sync-badge");
-    if (!badge) return;
-    const text = state.cloud.user
-      ? `GitHub @${state.cloud.user} · ${state.cloud.lastSyncAt
-        ? new Date(state.cloud.lastSyncAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-        : "未同步"}`
-      : "本地学习 · 未登录云端";
-    if (badge.textContent !== text) badge.textContent = text;
+    const sync = window.VerbaSync;
+    const target = sync.cloudTarget(sync.cloudConfig(state.cloud));
+    const pending = sync.hasUnsynced(state.cloud, target);
+    const offline = !navigator.onLine;
+    const text = offline ? "离线模式 · 本地可用" : pending ? "有未同步变更"
+      : target ? (state.cloud.checkpoints?.[target] ? "云端同步完成" : "云端已配置") : "本地学习 · 未配置云端";
+    for (const id of ["sync-badge", "mobile-sync-badge"]) {
+      const badge = document.getElementById(id);
+      if (badge.textContent !== text) badge.textContent = text;
+      badge.classList.toggle("sync-pending", pending);
+    }
+    document.getElementById("mobile-sync-badge").hidden = !pending && !offline;
+    document.querySelector("#sidebar [data-quick-sync]").hidden = !pending || offline;
   }
 
   async function loadStarterVocab() {
@@ -368,10 +412,11 @@
       analytics: renderAnalytics,
       assistant: renderAssistant,
       sync: (page) => window.VerbaSyncPage.render(page,
-        { state, escapeHtml, openSyncHelp, saveState, showToast, applyAppearance, exportBackup }),
+        { state, openSyncHelp, saveState, showToast, applyAppearance, exportBackup }),
       settings: renderSettings,
     };
     (renderers[state.page] || renderToday)(root);
+    applyZen();
   }
 
   function renderToday(root) {
@@ -617,6 +662,8 @@
           <p class="page-sub">${escapeHtml(paper.title)} · 选中文本可直收词本，做题记录可云端同步桌面端。</p>
         </div>
         <div class="row">
+          ${experience.readingPicker(readingScale(), "workbench-reading-scale")}
+          <button class="btn-secondary" type="button" data-zen-toggle>沉浸书斋</button>
           <select id="paper-picker" class="select-control" aria-label="研习试卷">
             ${papers
               .map(
@@ -660,6 +707,8 @@
           <div id="passage-area" class="passage-body" data-word-source data-highlight-target="passage"></div>
           ${paper.transcript ? '<details><summary>听力原文</summary><div data-word-source data-highlight-target="transcript" class="passage-body"></div></details>' : ""}
           <hr class="divider" />
+          ${noteObj?.note ? `<div class="print-only print-note">随篇札记
+${escapeHtml(noteObj.note)}</div>` : ""}
           <label class="nav-group-label" for="paper-note">随篇札记</label>
           <textarea id="paper-note" class="textarea-control" placeholder="记录句式拆解或生词搭配…">${escapeHtml(
             (noteObj && noteObj.note) || ""
@@ -718,6 +767,7 @@
                     ${latest ? `<span class="mono muted">已作答：${escapeHtml(chosen || "未答")} / 答案 ${escapeHtml(q.answer)}</span>` : ""}
                   </div>
                   ${latest ? `<div class="explain-box">${escapeHtml(q.explanation)}</div>` : ""}
+                  <div class="print-only">答案 ${escapeHtml(q.answer)} · ${escapeHtml(q.explanation)}</div>
                 </div>`;
             })
             .join("")}
@@ -1471,6 +1521,9 @@
             <option value="notebook" ${state.preset === "notebook" ? "selected" : ""}>青黛手账 · 鼠尾草绿（方案 C）</option>
           </select>
 
+          <label for="settings-reading-scale">阅读字号</label>
+          ${experience.readingPicker(readingScale(), "settings-reading-scale")}
+
           <label for="set-dark">明暗模式</label>
           <select id="set-dark" class="select-control">
             ${Object.entries(themeNames).map(([key, name]) => `<option value="${key}" ${themeMode() === key ? "selected" : ""}>${name}</option>`).join("")}
@@ -1582,6 +1635,7 @@
     for (const button of document.querySelectorAll("[data-ambient]")) {
       button.classList.toggle("ambient-active", ambient.playing !== "off");
       button.title = ambient.playing === "off" ? "专注白噪音" : ambientPresets[ambient.playing];
+      if (button.closest("#zen-toolbar")) button.textContent = ambient.playing === "off" ? "专注音" : button.title;
     }
     const dialog = document.getElementById("ambient-dialog");
     dialog.querySelector("#ambient-preset").value = sound;
@@ -1625,10 +1679,11 @@
     return [
       ...columns,
       action("番茄专注钟", "focus pomodoro 计时", () => focusControls.open()),
+      action("切换沉浸书斋", "Zen 沉浸 专注", toggleZen),
       action("切换主题", "theme 暗色 浅色", cycleTheme),
       action("开始错题重练", "redo", redoPending),
       action("开关专注白噪音", "ambient white noise", toggleAmbient),
-      action("专注白噪音音量", "ambient volume 调节", () => document.getElementById("ambient-dialog").showModal()),
+      action("专注白噪音音量", "ambient volume 调节", () => experience.openDialog(document.getElementById("ambient-dialog"), "#ambient-preset")),
       action("导出本地 JSON 备份", "backup export", exportBackup),
       ...Object.entries(ambientPresets).map(([preset, label]) =>
         action(preset === "off" ? "关闭专注白噪音" : label, "白噪音 " + preset, () => playAmbient(preset))),
@@ -1656,7 +1711,7 @@
     preset.innerHTML = Object.entries(ambientPresets).map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
     for (const button of document.querySelectorAll("[data-ambient]")) button.onclick = () => {
       document.getElementById("ambient-status").textContent = "";
-      ambientDialog.showModal();
+      experience.openDialog(ambientDialog, "#ambient-preset", button);
     };
     preset.onchange = () => playAmbient(preset.value);
     document.getElementById("ambient-toggle").onclick = toggleAmbient;
@@ -1672,6 +1727,20 @@
   function init() {
     applyAppearance();
     bindGlobalControls();
+    experience.bindUpdates();
+    experience.bindPrint();
+    window.addEventListener("online", updateSyncBadge);
+    window.addEventListener("offline", updateSyncBadge);
+    document.addEventListener("click", (event) => {
+      if (event.target.closest("[data-zen-toggle]")) toggleZen();
+    });
+    document.addEventListener("change", (event) => {
+      if (!event.target.matches("[data-reading-scale]")) return;
+      mergeSavedProgress();
+      skills.setSetting(vocabStudy(), "reading_scale", event.target.value);
+      saveState();
+      applyAppearance();
+    });
     focusControls = window.VerbaFocusTimer.bind({
       setting: (key) => skills.setting(study(), key),
       saveSettings: (values) => {
@@ -1707,7 +1776,8 @@
     document.addEventListener("selectionchange", () => document.getElementById("page-root").scanSelection?.());
     document.addEventListener("pointerdown", (event) => {
       const collector = document.getElementById("workbench-collector");
-      if (collector && !collector.contains(event.target) && !event.target.closest?.("[data-word-source], #grab-selection-btn")) {
+      if (collector && !document.querySelector("dialog[open]") && !collector.contains(event.target)
+          && !event.target.closest?.("[data-word-source], #grab-selection-btn")) {
         collector.hidden = true;
       }
     });
@@ -1722,7 +1792,13 @@
     document.getElementById("menu-toggle").onclick = () => {
       document.getElementById("sidebar").classList.toggle("open");
     };
-    document.getElementById("quick-sync-btn").onclick = () => navigate("sync");
+    for (const button of document.querySelectorAll("[data-quick-sync]")) button.onclick = () => {
+      navigate("sync");
+      const sync = window.VerbaSync;
+      if (navigator.onLine && sync.cloudTarget(sync.cloudConfig(state.cloud))) {
+        document.getElementById("cloud-sync-btn").click();
+      }
+    };
     document.getElementById("open-guide-btn").onclick = () => openWelcomeGuide();
     document.getElementById("open-sync-help-btn").onclick = () => openSyncHelp("overview");
     const shortcuts = document.getElementById("shortcuts");
@@ -1732,18 +1808,25 @@
         sidebar.classList.remove("open");
         document.getElementById("menu-toggle").focus({ preventScroll: true });
       }
-      shortcuts.showModal();
+      experience.openDialog(shortcuts, "button");
     };
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !document.querySelector("dialog[open]")) {
         const collector = document.getElementById("workbench-collector");
         if (collector && !collector.hidden) collector.hidden = true;
       }
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.code === "KeyZ"
+          && !event.defaultPrevented && !event.isComposing && !document.querySelector("dialog[open]")
+          && !event.target.closest?.("input, textarea, select, [contenteditable]")) {
+        event.preventDefault();
+        if (!event.repeat) toggleZen();
+        return;
+      }
       if (event.key !== "?" || event.defaultPrevented || event.repeat || event.isComposing ||
           event.ctrlKey || event.altKey || event.metaKey || document.querySelector("dialog[open]") ||
-          event.target.closest?.("input, textarea, select") || event.target.isContentEditable) return;
+          event.target.closest?.("input, textarea, select, [contenteditable]") || event.target.isContentEditable) return;
       event.preventDefault();
-      shortcuts.showModal();
+      experience.openDialog(shortcuts, "button");
     });
 
     loadStarterVocab().then((added) => {

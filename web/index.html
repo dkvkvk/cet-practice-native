@@ -56,7 +56,8 @@
           <button class="btn-quiet" data-focus type="button" aria-haspopup="dialog">番茄钟</button>
         </div>
         <button class="btn-quiet" data-theme-toggle type="button">跟随系统</button>
-        <div id="sync-badge" class="sync-badge">本地学习 · 未登录云端</div>
+        <div id="sync-badge" class="sync-badge" role="status">本地学习</div>
+        <button class="btn-quiet" data-quick-sync type="button" hidden>立即同步</button>
         <div class="sidebar-links">
           <button id="open-guide-btn" class="sidebar-help-btn" type="button">使用指引</button>
           <span class="muted" aria-hidden="true">·</span>
@@ -74,17 +75,30 @@
       <header class="mobile-bar">
         <button id="menu-toggle" class="btn-quiet" type="button">☰ 栏目</button>
         <span class="mobile-brand">素笺研习 · Verba Folio</span>
-        <button id="quick-sync-btn" class="btn-quiet" type="button">云端互通</button>
+        <button id="quick-sync-btn" class="btn-quiet" data-quick-sync type="button">云端互通</button>
         <button class="btn-quiet mobile-tool" data-commands type="button" aria-label="打开命令面板" aria-haspopup="dialog">⌕</button>
         <button class="btn-quiet mobile-tool" data-ambient type="button" aria-label="专注白噪音" aria-haspopup="dialog">♫</button>
         <button class="btn-quiet mobile-tool" data-focus type="button" aria-label="番茄专注钟" aria-haspopup="dialog">◷</button>
         <button class="btn-quiet" data-theme-toggle type="button">跟随系统</button>
       </header>
+      <div class="mobile-sync-state sync-badge" role="status" id="mobile-sync-badge" hidden></div>
+      <div id="zen-toolbar" class="row zen-toolbar" hidden>
+        <button class="btn-secondary" type="button" data-zen-toggle>退出沉浸</button>
+        <button class="btn-quiet" type="button" data-focus aria-haspopup="dialog">番茄钟</button>
+        <button class="btn-quiet" type="button" data-ambient aria-haspopup="dialog">专注音</button>
+      </div>
       <main id="page-root" class="page-root"></main>
     </div>
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
+  <div id="update-notice" class="update-notice" role="status" hidden>
+    <span>发现新版本，刷新后生效。</span>
+    <div class="row">
+      <button class="btn-primary" type="button" data-refresh>立即刷新</button>
+      <button class="btn-quiet" type="button" data-dismiss>稍后</button>
+    </div>
+  </div>
   <dialog id="shortcuts" class="shortcut-dialog" aria-labelledby="shortcuts-title">
     <form method="dialog">
       <div class="row space-between">
@@ -93,6 +107,8 @@
       </div>
       <dl>
         <div><dt><kbd>Ctrl / ⌘ + K</kbd></dt><dd>打开命令面板</dd></div>
+        <div><dt><kbd>Ctrl / ⌘ + Shift + Z</kbd></dt><dd>切换沉浸书斋</dd></div>
+        <div><dt><kbd>Enter</kbd></dt><dd>结算后续练</dd></div>
         <div><dt><kbd>Ctrl+J</kbd></dt><dd>朗读</dd></div>
         <div><dt><kbd>Ctrl+V</kbd></dt><dd>切换默写</dd></div>
         <div><dt><kbd>Tab</kbd></dt><dd>按住偷看</dd></div>
@@ -147,6 +163,7 @@
   <script src="./dicts-store.js"></script>
   <script src="./vocab-audio.js"></script>
   <script src="./ambient-audio.js"></script>
+  <script src="./experience.js"></script>
   <script src="./focus-timer.js"></script>
   <script src="./palette.js"></script>
   <script src="./listening.js"></script>
@@ -157,11 +174,5 @@
   <script src="./vocab-page.js"></script>
   <script src="./guide.js"></script>
   <script src="./app.js"></script>
-  <script>
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" })
-        .catch((error) => console.warn("离线功能暂不可用。", error));
-    }
-  </script>
 </body>
 </html>

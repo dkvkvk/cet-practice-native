@@ -1180,12 +1180,36 @@ def material_text(material, section, references=False):
     return re.sub(r"__\((\d+)\)__", r"〔\1〕", "\n\n".join(filter(None, blocks))) or "本题暂无附加材料。"
 
 
-def set_reading_document(editor, text, dark=None):
+READING_SCALES = {"compact": ("紧凑", .875, .9), "normal": ("标准", 1, 1), "large": ("舒阔", 1.19, 1.08)}
+
+
+def reading_scale_choice(value="normal"):
+    control = ChoiceBox()
+    control.setAccessibleName("阅读字号")
+    for key, (name, _, _) in READING_SCALES.items():
+        control.addItem(name, key)
+    control.setCurrentIndex(control.findData(value))
+    return control
+
+
+def scale_editing_document(editor, scale):
+    """Apply paragraph spacing without replacing the draft or moving the insertion point."""
+    _, size, line = READING_SCALES[scale]
+    editor.setStyleSheet(f"font-size: {round(16 * size)}px;")
+    cursor = QTextCursor(editor.document())
+    cursor.select(QTextCursor.SelectionType.Document)
+    spacing = QTextBlockFormat()
+    spacing.setLineHeight(round(135 * line), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+    cursor.mergeBlockFormat(spacing)
+
+
+def set_reading_document(editor, text, dark=None, *, scale="normal"):
     """Populate a QTextEdit with editorial reading typography while keeping exact character offsets."""
     if dark is None:
         app = QApplication.instance()
         dark = bool(app.property("cetDarkTheme")) if app is not None else False
     colors = theme_colors(dark)
+    _, size, line_scale = READING_SCALES[scale]
 
     doc = editor.document()
     doc.clear()
@@ -1195,7 +1219,7 @@ def set_reading_document(editor, text, dark=None):
     fonts = resolved_fonts()
     base_font = QFont(fonts["reading_families"][0], 11)
     base_font.setFamilies(fonts["reading_families"])
-    base_font.setPixelSize(16)
+    base_font.setPixelSize(round(16 * size))
 
     body_char = QTextCharFormat()
     body_char.setFont(base_font)
@@ -1204,14 +1228,14 @@ def set_reading_document(editor, text, dark=None):
     meta_char = QTextCharFormat()
     meta_font = QFont(fonts["ui_families"][0], 10)
     meta_font.setFamilies(fonts["ui_families"])
-    meta_font.setPixelSize(13)
+    meta_font.setPixelSize(round(13 * size))
     meta_char.setFont(meta_font)
     meta_char.setForeground(QColor(colors["mute"]))
 
     dir_char = QTextCharFormat()
     dir_font = QFont(fonts["reading_families"][0], 10)
     dir_font.setFamilies(fonts["reading_families"])
-    dir_font.setPixelSize(13.5)
+    dir_font.setPixelSize(round(13.5 * size))
     dir_font.setItalic(True)
     dir_char.setFont(dir_font)
     dir_char.setForeground(QColor(colors["mute"]))
@@ -1219,7 +1243,7 @@ def set_reading_document(editor, text, dark=None):
     heading_char = QTextCharFormat()
     heading_font = QFont(fonts["display_families"][0], 11)
     heading_font.setFamilies(fonts["display_families"])
-    heading_font.setPixelSize(15.5)
+    heading_font.setPixelSize(round(15.5 * size))
     heading_font.setWeight(QFont.Weight.Bold)
     heading_char.setFont(heading_font)
     heading_char.setForeground(QColor(colors["accent"]))
@@ -1236,23 +1260,23 @@ def set_reading_document(editor, text, dark=None):
 
         block_fmt = QTextBlockFormat()
         if not stripped:
-            block_fmt.setLineHeight(90, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setLineHeight(round(90 * line_scale), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
             block_fmt.setTopMargin(0)
             block_fmt.setBottomMargin(0)
         elif is_meta:
-            block_fmt.setLineHeight(150, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setLineHeight(round(150 * line_scale), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
             block_fmt.setTopMargin(0)
             block_fmt.setBottomMargin(2)
         elif is_directions:
-            block_fmt.setLineHeight(155, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setLineHeight(round(155 * line_scale), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
             block_fmt.setTopMargin(0)
             block_fmt.setBottomMargin(4)
         elif is_heading:
-            block_fmt.setLineHeight(150, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setLineHeight(round(150 * line_scale), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
             block_fmt.setTopMargin(8 if idx > 0 else 0)
             block_fmt.setBottomMargin(3)
         else:
-            block_fmt.setLineHeight(172, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+            block_fmt.setLineHeight(round(172 * line_scale), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
             block_fmt.setTopMargin(0)
             block_fmt.setBottomMargin(4)
 

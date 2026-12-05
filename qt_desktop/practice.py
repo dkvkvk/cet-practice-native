@@ -1,3 +1,4 @@
+from html import escape
 import json
 from pathlib import Path, PurePosixPath
 from random import Random
@@ -18,7 +19,8 @@ from runtime import ASSETS, EXAMS, exam_of, paper_title, read_json, section_titl
 from dictation import DictationDialog, timestamp
 from mock_exam import MockClock, MockReport
 from ui import (ChoiceBox, Job, block_text, box, button, choose, join_pdf_lines, label, material_for, material_text,
-                progress_bar, question_options, reader, rounded_menu, set_reading_document, theme_colors, toolbar)
+                progress_bar, question_options, reader, reading_scale_choice, READING_SCALES, rounded_menu,
+                scale_editing_document, set_reading_document, theme_colors, toolbar)
 from vocabulary import selected_sentence
 from cloud_sync import loaded_web_records, merge_web_records, set_review_mastery, web_records_path
 from study_tools import composition_export, task_rubric, word_counts
@@ -561,7 +563,15 @@ class Practice(QDialog):
         title_block.setSpacing(2)
         title_block.addWidget(label("研习案台", "Title"))
         title_block.addWidget(self.title)
-        header_row = toolbar(self.timer_control, button("返回", self.close, "Quiet"))
+        self.reading_scale = reading_scale_choice(parent.book.study.setting("reading_scale"))
+        self.zen_button = button("沉浸书斋", self.toggle_zen, "Quiet")
+        self.zen_focus = button(parent.focus_button.text(), parent.open_focus, "Quiet")
+        self.zen_ambient = button(parent.ambient_button.text(), parent.open_ambient, "Quiet")
+        self.zen = False
+        self.zen_focus.hide()
+        self.zen_ambient.hide()
+        header_row = toolbar(self.reading_scale, self.zen_button, self.zen_focus, self.zen_ambient,
+                             self.timer_control, button("返回", self.close, "Quiet"))
         header_row.insertLayout(0, title_block, 1)
         header_body.addLayout(header_row)
         self.result = label("", "Kicker")
@@ -587,6 +597,7 @@ class Practice(QDialog):
         columns.setHandleWidth(8)
         shell.addWidget(columns, 1)
         nav, nav_body = box("Panel", 12, 8)
+        self.nav_panel = nav
         nav.setMinimumWidth(196)
         nav.setMaximumWidth(244)
         self.section_filter = ChoiceBox()
@@ -637,6 +648,7 @@ class Practice(QDialog):
         self.shuffle.setChecked(self.session.get("shuffle_choices", False))
         self.shuffle.toggled.connect(self.toggle_shuffle)
         self.stem = label("", "QuestionStem")
+        self.stem.setTextFormat(Qt.TextFormat.RichText)
         self.stem.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.verdict = label("", "Kicker")
         self.detail_button = button("解析与笔记", self.details, "Quiet")
@@ -709,8 +721,48 @@ class Practice(QDialog):
         initial = self.session.get("current_uid")
         self.selected = next((i for i, q in enumerate(self.questions) if q["uid"] == initial), 0)
         self.refresh_nav()
+        self.reading_scale.currentIndexChanged.connect(self.change_reading_scale)
+        self.apply_zen(parent.zen)
         self.render_result()
         self.tick()
+
+    def toggle_zen(self):
+        self.apply_zen(not self.zen)
+        self.app.set_zen_preference(self.zen)
+
+    def apply_zen(self, enabled):
+        self.zen = enabled
+        self.nav_panel.setVisible(not self.zen)
+        self.title.setVisible(not self.zen)
+        self.zen_focus.setVisible(self.zen)
+        self.zen_ambient.setVisible(self.zen)
+        self.zen_button.setText("退出沉浸" if self.zen else "沉浸书斋")
+        self.zen_focus.setText(self.app.focus_button.text())
+        self.zen_ambient.setText(self.app.ambient_button.text())
+
+    def change_reading_scale(self, _):
+        self.app.book.study.set_setting("reading_scale", self.reading_scale.currentData())
+        cursor = self.material.textCursor()
+        anchor, position = cursor.anchor(), cursor.position()
+        scroll = self.material.verticalScrollBar().value()
+        self.render_material()
+        cursor = self.material.textCursor()
+        cursor.setPosition(anchor)
+        cursor.setPosition(position, QTextCursor.MoveMode.KeepAnchor)
+        self.material.setTextCursor(cursor)
+        self.material.verticalScrollBar().setValue(scroll)
+        self.apply_reading_scale()
+
+    def apply_reading_scale(self):
+        scale = self.reading_scale.currentData()
+        _, font_scale, line_scale = READING_SCALES[scale]
+        # Rich text applies the proportional line height to wrapped stems.
+        stem = self.raw_stem
+        self.stem.setText(f'<p style="font-size:{round(16 * font_scale)}px; line-height:{round(125 * line_scale)}%;">'
+                          f'{escape(stem).replace(chr(10), "<br>")}</p>')
+        blocked = self.draft.blockSignals(True)
+        scale_editing_document(self.draft, scale)
+        self.draft.blockSignals(blocked)
 
     @property
     def current(self):
@@ -809,7 +861,7 @@ class Practice(QDialog):
         subjective = q.get("qtype") in {"essay", "translation"}
         self.question_title.setText(f"{section_title(q)} · 第 {q.get('q_no', '—')} 题")
         if subjective:
-            self.stem.setText(
+            self.raw_stem = (
                 "请根据左侧中文材料完成英文翻译，草稿会自动保存。"
                 if q.get("qtype") == "translation"
                 else "请根据左侧写作要求完成作文，草稿会自动保存。"
@@ -820,7 +872,7 @@ class Practice(QDialog):
                 or q.get("preview")
                 or ("请听录音并选择答案。" if q["section"] == "listening" else "请根据左侧材料作答。")
             )
-            self.stem.setText(join_pdf_lines(raw_stem))
+            self.raw_stem = join_pdf_lines(raw_stem)
         self.verdict.setText("")
         self.custom_audio.setVisible(bool((self.material_data.get("content") or {}).get("audio_url")))
         self.refresh_redo_feedback()
@@ -840,6 +892,7 @@ class Practice(QDialog):
                     self.set_answer(uid, text)
             self.render_composition(task, testing or locked)
         self.draft.setPlainText(text)
+        self.apply_reading_scale()
         self.draft.setReadOnly(self.reviewing or locked)
         self.draft.blockSignals(False)
         self.draft.setVisible(subjective)
@@ -910,7 +963,8 @@ class Practice(QDialog):
     def render_material(self):
         q = self.current
         self.material_heading.setText("听力篇目" if q["section"] == "listening" else "原文与材料")
-        set_reading_document(self.material, material_text(self.material_data, q["section"], self.reviewing and self.translation.isChecked()))
+        set_reading_document(self.material, material_text(self.material_data, q["section"], self.reviewing and self.translation.isChecked()),
+                             scale=self.reading_scale.currentData())
         self.apply_marks()
         self.image.setVisible(self.image_key() is not None)
 
@@ -927,7 +981,7 @@ class Practice(QDialog):
         selected, sentence = selected_sentence(self.material.textCursor())
         question = self.current
         material, analysis = self.material.toPlainText(), ""
-        stem = self.stem.text()
+        stem = self.raw_stem
         if question["section"] == "listening":
             material, analysis = self.listening_references()
             stem = question.get("stem") or ""

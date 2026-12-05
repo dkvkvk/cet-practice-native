@@ -22,11 +22,12 @@
       else {
         const mark = document.createElement("mark");
         mark.dataset.highlightColor = piece.highlight.color;
+        mark.dataset.highlightId = piece.highlight.id;
         mark.tabIndex = 0;
         mark.textContent = piece.text;
-        mark.onclick = () => { if (document.getSelection()?.isCollapsed !== false) edit(piece.highlight); };
+        mark.onclick = () => { if (document.getSelection()?.isCollapsed !== false) edit(piece.highlight, mark); };
         mark.onkeydown = (event) => {
-          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); edit(piece.highlight); }
+          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); edit(piece.highlight, mark); }
         };
         fragment.append(mark);
       }
@@ -69,7 +70,8 @@
         button.type = "button";
         button.className = "btn-quiet highlight-entry";
         button.textContent = row.text;
-        button.onclick = () => edit(row);
+        button.dataset.highlightId = row.id;
+        button.onclick = () => edit(row, button);
         item.append(button);
         if (row.note) {
           const paragraph = document.createElement("p");
@@ -88,14 +90,18 @@
       document.getSelection()?.removeAllRanges();
       redraw();
     };
-    const edit = (data) => {
-      hideCollector();
+    const edit = (data, trigger) => {
       selected = data;
       quote.textContent = data.text;
       note.value = data.note || "";
       color.value = data.color || "yellow";
       remove.hidden = !data.id;
-      dialog.showModal();
+      const fallback = () => {
+        const matches = [...root.querySelectorAll("[data-highlight-id]")];
+        const same = matches.find((node) => node.dataset.highlightId === data.id);
+        return same || root.querySelector("#grab-selection-btn");
+      };
+      window.VerbaExperience.openDialog(dialog, "#highlight-note", trigger, fallback);
     };
     form.onsubmit = (event) => {
       event.preventDefault();

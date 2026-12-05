@@ -1,11 +1,12 @@
-"""Bidirectional GitHub Gist and Private Repository cloud sync shared with the Web Edition."""
+"""Bidirectional cloud storage and backup format shared with the Web Edition."""
 import base64
+import hashlib
 import json
 import math
 import re
 import time
 from datetime import datetime
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -90,7 +91,10 @@ def verify_token(token, *, api_base=GITHUB_API, client=None):
 def _parse_sync_json(raw_text):
     if not raw_text or not str(raw_text).strip():
         return None
-    data = json.loads(raw_text)
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError:
+        raise ValueError("云端同步文件不是有效的 JSON。") from None
     if not isinstance(data, dict):
         raise ValueError("云端同步数据格式无效。")
     return data
@@ -266,9 +270,216 @@ def push_repo(token, repo, payload, *, branch="main", path=DEFAULT_REPO_PATH, sh
             session.close()
 
 
-def pull_remote(config, token, *, api_base=GITHUB_API, client=None):
+GITEE_API = "https://gitee.com/api/v5"
+ADDITIONAL_MODES = ("webdav", "gitee_repo", "custom_http")
+
+
+def safe_endpoint(value):
+    raw = str(value or "").strip()
+    try:
+        url = urlsplit(raw)
+        url.port
+    except ValueError:
+        raise ValueError("同步 URL 无效。") from None
+    if (url.scheme not in ("http", "https") or not url.hostname or "@" in url.netloc
+            or re.search(r"[\s\\#]", raw)):
+        raise ValueError("请输入完整 HTTPS URL，禁止内嵌账号、密码或片段。")
+    if url.scheme == "http" and not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?", url.netloc, re.I):
+        raise ValueError("仅本机 localhost 或 127.0.0.1 可使用 HTTP。")
+    return url
+
+
+def _remote_path(value):
+    parts = str(value or DEFAULT_REPO_PATH).strip().split("/")
+    if any(part in ("", ".", "..") or re.search(r"[\\\x00-\x1f]", part) for part in parts):
+        raise ValueError("同步文件路径无效，请使用相对文件路径。")
+    return "/".join(quote(part, safe="~!*'()") for part in parts)
+
+
+def remote_endpoint(config, gitee_api=GITEE_API):
+    mode = config["mode"]
+    if mode == "gitee_repo":
+        repo = _validate_repo(config.get("repo"))
+        if set(repo.split("/")) & {".", ".."}:
+            raise ValueError("私有仓库格式应为 owner/repo。")
+        branch = config.get("branch") or "master"
+        if (branch.startswith("-") or ".." in branch or "@{" in branch or "\\" in branch
+                or re.search(r"[~^:?*\[\s\x00-\x1f\x7f]", branch)
+                or any(not part or part.startswith(".") or part.endswith((".", ".lock")) for part in branch.split("/"))):
+            raise ValueError("Gitee 分支名无效，请填写已初始化的分支。")
+        return f"{gitee_api.rstrip('/')}/repos/{repo}/contents/{_remote_path(config.get('path'))}"
+    url = safe_endpoint(config.get("url"))
+    if mode == "webdav":
+        filename = _remote_path(config.get("path"))
+        if "/" in filename:
+            raise ValueError("WebDAV 文件名不能包含目录。")
+        name = url.path.rsplit("/", 1)[-1]
+        if not name.lower().endswith(".json") and name != filename:
+            url = url._replace(path=f"{url.path.rstrip('/')}/{filename}")
+    return url.geturl()
+
+
+def _remote_headers(config, token):
+    mode = config["mode"]
+    token = str(token or "").strip()
+    headers = {"Accept": "application/json"}
+    if mode == "webdav":
+        user = str(config.get("username") or "").strip()
+        if not user or ":" in user or not token:
+            raise ValueError("请填写 WebDAV 用户名和应用密码。")
+        headers["Authorization"] = "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode()
+    if mode == "custom_http" and token:
+        headers["Authorization"] = f"Bearer {token}"
+    if mode == "gitee_repo" and not token:
+        raise ValueError("请填写 Gitee 私人令牌。")
+    return headers
+
+
+def _storage_request(client, method, url, **kwargs):
+    try:
+        if client is not None:
+            return client.request(method, url, follow_redirects=False, **kwargs)
+        with httpx.Client(timeout=20) as session:
+            return session.request(method, url, follow_redirects=False, **kwargs)
+    except (httpx.HTTPError, ValueError):
+        raise RuntimeError("连接失败，请检查同步地址、网络与服务端 HTTPS 配置。") from None
+
+
+def _storage_status(response):
+    if response.is_success:
+        return
+    advice = {
+        401: "认证失败，请检查用户名、应用密码或令牌。",
+        403: "权限不足，请确认账号拥有同步文件的读写权限。",
+        404: "找不到同步目标，请检查地址、仓库、分支及父目录。",
+        409: "目标存在冲突，请检查父目录是否已建立，再拉取并合并。",
+        412: "远端已更新，请重新执行双向同步，先拉取并合并。",
+    }
+    status = response.status_code
+    raise RuntimeError(f"同步失败（{status}）。{advice.get(status, '请检查服务配置后重试。')}")
+
+
+def validate_cloud_config(config, token):
+    if config.get("mode") in ADDITIONAL_MODES:
+        remote_endpoint(config)
+        _remote_headers(config, token)
+
+
+def verify_remote(config, token, *, api_base=GITHUB_API, gitee_api=GITEE_API, client=None):
+    mode = config.get("mode", "gist")
+    if mode not in ADDITIONAL_MODES:
+        return verify_token(token, api_base=api_base, client=client)
+    url = remote_endpoint(config, gitee_api)
+    headers = _remote_headers(config, token)
+    if mode == "gitee_repo":
+        result = _storage_request(client, "GET", f"{gitee_api.rstrip('/')}/user",
+                                  headers=headers, params={"access_token": token.strip()})
+        _storage_status(result)
+        login = result.json().get("login")
+        if not isinstance(login, str) or not login:
+            raise ValueError("Gitee 身份验证未返回账号。")
+        return {"login": login}
+    denied = None
+    if mode == "webdav":
+        target = urlsplit(url)
+        directory = target._replace(path=target.path.rsplit("/", 1)[0] + "/").geturl()
+        for method in ("OPTIONS", "PROPFIND"):
+            try:
+                probe = _storage_request(client, method, directory,
+                                         headers={**headers, **({"Depth": "0"} if method == "PROPFIND" else {})})
+            except RuntimeError:
+                continue
+            if probe.is_success and method == "PROPFIND":
+                return {"login": ""}
+            if probe.status_code in (401, 403):
+                denied = probe
+    file = pull_remote(config, token, gitee_api=gitee_api, client=client)
+    if denied is not None and not file["payload"]:
+        _storage_status(denied)
+    return {"login": ""}
+
+
+def _pull_storage(config, token, *, gitee_api, client):
+    mode = config["mode"]
+    url = remote_endpoint(config, gitee_api)
+    headers = _remote_headers(config, token)
+    params = {"access_token": token.strip(), "ref": config.get("branch") or "master"} if mode == "gitee_repo" else None
+    response = _storage_request(client, "GET", url, headers=headers, params=params)
+    if response.status_code == 404:
+        return {"mode": mode, "payload": None}
+    _storage_status(response)
+    if mode == "gitee_repo":
+        file = response.json()
+        if (not isinstance(file, dict) or not isinstance(file.get("content"), str)
+                or not isinstance(file.get("sha"), str) or not file["sha"]):
+            raise ValueError("Gitee 同步目标必须是可读取的文件。")
+        text = base64.b64decode("".join(file["content"].split()), validate=True).decode()
+        return {"mode": mode, "sha": file["sha"], "payload": _parse_sync_json(text)}
+    return {"mode": mode, "etag": response.headers.get("ETag"), "payload": _parse_sync_json(response.text)}
+
+
+def _push_storage(config, token, payload, remote, *, gitee_api, client):
+    mode = config["mode"]
+    url = remote_endpoint(config, gitee_api)
+    headers = {**_remote_headers(config, token), "Content-Type": "application/json; charset=utf-8"}
+    text = _serialize_payload(payload)
+    previous = remote if remote is not None else _pull_storage(config, token, gitee_api=gitee_api, client=client)
+    method = "PUT"
+    if mode == "gitee_repo":
+        data = {"access_token": token.strip(), "message": "Synchronize Verba Folio",
+                "branch": config.get("branch") or "master", "content": base64.b64encode(text.encode()).decode()}
+        if previous.get("sha"):
+            data["sha"] = previous["sha"]
+        else:
+            method = "POST"
+        text = json.dumps(data)
+    elif previous.get("etag"):
+        headers["If-Match"] = previous["etag"]
+    result = _storage_request(client, method, url, headers=headers, content=text.encode())
+    _storage_status(result)
+    return {"mode": mode}
+
+
+def cloud_profile(prefs):
+    stored = prefs.get("cloud_sync") or {}
+    mode = stored.get("mode", "gist")
+    return {**(stored.get("profiles", {}).get(mode, {}) if mode in ADDITIONAL_MODES else stored), "mode": mode}
+
+
+def cloud_target(cfg):
+    mode = cfg.get("mode", "gist")
+    try:
+        if mode in ADDITIONAL_MODES:
+            if mode != "custom_http" and not cfg.get("token_enc"):
+                return ""
+            url = remote_endpoint(cfg)
+            scope = (cfg.get("branch") or "master") if mode == "gitee_repo" else cfg.get("username", "")
+            if mode == "webdav" and not scope:
+                return ""
+            return json.dumps([mode, url, scope], ensure_ascii=False)
+        if not cfg.get("token_enc"):
+            return ""
+        if mode == "repo":
+            return json.dumps([mode, _validate_repo(cfg.get("repo")), cfg.get("branch") or "main",
+                               cfg.get("path") or DEFAULT_REPO_PATH])
+        return json.dumps([mode, cfg.get("gist_id") or cfg.get("user") or "auto"])
+    except ValueError:
+        return ""
+
+
+def sync_digest(payload):
+    snapshot = dict(payload["snapshot"])
+    study = snapshot.get("study") or {}
+    snapshot["study"] = {key: study[key] for key in NATIVE_TABLES if study.get(key)} or None
+    data = [snapshot, payload["web_records"]]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def pull_remote(config, token, *, api_base=GITHUB_API, gitee_api=GITEE_API, client=None):
     """Pull remote payload according to cloud sync config dict."""
     mode = (config or {}).get("mode", "gist")
+    if mode in ADDITIONAL_MODES:
+        return _pull_storage(config, token, gitee_api=gitee_api, client=client)
     if mode == "repo":
         sha, payload = pull_repo(
             token,
@@ -288,9 +499,11 @@ def pull_remote(config, token, *, api_base=GITHUB_API, client=None):
     return {"mode": "gist", "gist_id": gid, "payload": payload}
 
 
-def push_remote(config, token, payload, *, sha=None, api_base=GITHUB_API, client=None):
+def push_remote(config, token, payload, *, sha=None, remote=None, api_base=GITHUB_API, gitee_api=GITEE_API, client=None):
     """Push sync payload according to cloud sync config dict."""
     mode = (config or {}).get("mode", "gist")
+    if mode in ADDITIONAL_MODES:
+        return _push_storage(config, token, payload, remote, gitee_api=gitee_api, client=client)
     if mode == "repo":
         return push_repo(
             token,

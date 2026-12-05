@@ -68,7 +68,7 @@ class SyncHelp(QDialog):
         self.tabs = QTabWidget()
         outer.addWidget(self.tabs, 1)
         for key, title, build in (("overview", "怎么选", self._overview), ("backup", "备份文件", self._backup),
-                                  ("lan", "局域网同步", self._lan), ("cloud", "GitHub 云端同步", self._cloud)):
+                                  ("lan", "局域网同步", self._lan), ("cloud", "云端同步", self._cloud)):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -144,7 +144,7 @@ class SyncHelp(QDialog):
              button("前往备份与同步 →", self._open_settings_backups, "Quiet") if self.app_window else None),
             ("局域网同步 · 当面互传", "两台 Windows 电脑在同一个 Wi-Fi / 路由器下，用一次性配对码直接交换，数据不经过任何云端。", "lan",
              button("打开局域网同步 →", self._open_lan, "Quiet") if self.app_window else None),
-            ("GitHub 云端同步 · 跨设备 / 网页版", "桌面版与网页版互通，或在宿舍、家里等不同地点的电脑之间接力。需要一个 GitHub 账号和访问令牌（Token）。", "cloud",
+            ("云端同步 · 跨设备 / 网页版", "在设备间双向合并学习记录。支持 GitHub、WebDAV、Gitee 和自定义 HTTP。", "cloud",
              button("打开 GitHub 云端同步 →", self._open_cloud, "Quiet") if self.app_window else None),
         )
         for title, text, topic, direct_btn in rows:
@@ -217,6 +217,12 @@ class SyncHelp(QDialog):
         layout.addWidget(label("用 GitHub 云端同步（桌面版 ↔ 网页版 / 多台电脑）", "Heading"))
         layout.addWidget(label("记录保存在你自己 GitHub 账号下的私密 Gist（或私有仓库）中，只有持有令牌的设备能读写。", "Muted"))
 
+        layout.addWidget(tips_card("其他云端存储", [
+            "WebDAV 可填目录或 JSON 文件的 HTTPS 地址，使用用户名与应用密码。",
+            "Gitee 需要私有仓库、私人令牌和已初始化的分支，默认 master。",
+            "自定义 HTTP 使用 HTTPS GET / PUT 接口，可填写 Bearer Token。",
+            "网页端连不上时，请检查服务端 CORS，也可从桌面版直连。",
+        ]))
         c1 = step_card(1, "准备 GitHub 账号", "没有账号的话，先在 github.com 免费注册并登录。")
         c1.layout().addLayout(toolbar(
             button("登录 GitHub ↗", lambda: open_url(GITHUB_LOGIN_URL), "Quiet"),
@@ -233,7 +239,7 @@ class SyncHelp(QDialog):
             None,
         ))
 
-        c3 = step_card(3, "在桌面版登录", "打开「书斋设置 → 备份与同步 → GitHub 云端同步」，存储后端选择「私密 Gist」，"
+        c3 = step_card(3, "在桌面版登录", "打开「书斋设置 → 备份与同步 → 云端同步」，存储后端选择「私密 Gist」，"
                                   "粘贴 Token，点「验证并保存」。Gist ID 可以留空。")
         if self.app_window:
             c3.layout().addLayout(toolbar(button("打开 GitHub 云端同步配置", self._open_cloud, "Primary"), None))

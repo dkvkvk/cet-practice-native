@@ -379,7 +379,10 @@
         <div class="vocab-workspace">
           <div class="page-header">
             <div>
-              <h1 class="page-title">拾词温故</h1>
+              <div class="vocab-title-row">
+                <h1 class="page-title">拾词温故</h1>
+                <button class="btn-secondary" type="button" data-zen-toggle aria-pressed="${document.documentElement.hasAttribute("data-zen")}">${document.documentElement.hasAttribute("data-zen") ? "退出沉浸" : "沉浸书斋"}</button>
+              </div>
               <p class="page-sub" id="vocab-personal-count">待复习 ${this.due().length} 词 · 生词本 ${this.snapshot.vocabulary.length} 词</p>
             </div>
             <div class="row">
@@ -808,7 +811,7 @@
           <button class="btn-quiet" id="vocab-book-refresh" disabled>重新下载</button>
           <button class="btn-primary" id="vocab-book-load" disabled>打开词书</button>
         </div>`;
-      dialog.showModal();
+      window.VerbaExperience.openDialog(dialog, "#vocab-book-select");
       const find = (id) => dialog.querySelector("#" + id);
       const select = find("vocab-book-select");
       const open = find("vocab-book-load");
@@ -990,7 +993,7 @@
       const source = rows || (this.source ? this.chapterRows() : this.personalPool().slice(0, core.CHAPTER_SIZE));
       this.quick = {
         rows: source.filter((row) => this.mode !== "meaning" || row.meaning?.trim()),
-        index: 0, revealed: false, choices: null, feedback: "",
+        index: 0, revealed: false, choices: null, feedback: "", wrong: [],
       };
     }
 
@@ -1001,9 +1004,18 @@
       const card = this.current();
       const choosing = this.mode === "meaning";
       if (!card) {
+        const nextChapter = this.source && this.chapter < core.chapterCount(this.source.words);
+        const label = round.wrong.length ? "重练本轮错词" : nextChapter ? "继续下一章" : "继续下一轮";
         stage.innerHTML = `<div class="vocab-card"><p>${round.rows.length ? "本轮速刷已完成" : "当前没有可用的词卡"}</p>
-          <p role="status">${this.escape(round.feedback)}</p><button id="quick-restart" class="btn-primary">再练一轮</button></div>`;
-        this.el("quick-restart").onclick = () => { this.resetQuick(); this.renderQuick(); this.nextAudio(); };
+          <p role="status">${this.escape(round.feedback)}</p>
+          ${round.rows.length ? `<button id="quick-restart" class="btn-primary" data-vocab-report-primary>${label}</button>` : ""}</div>`;
+        const primary = this.el("quick-restart");
+        if (primary) primary.onclick = () => {
+          if (!round.wrong.length && nextChapter) { this.changeChapter(this.chapter + 1); return; }
+          this.resetQuick(round.wrong.length ? round.wrong : this.source ? undefined : this.nextPersonalRows(round.rows));
+          this.renderQuick();
+          this.nextAudio();
+        };
         return;
       }
       const pool = this.source?.words || this.paperRows(this.practicePaper);
@@ -1059,6 +1071,7 @@
         core.rateQuick(personal, grade, Date.now() / 1000);
         Object.assign(personal, scores.projectWord(this.study, personal));
       }
+      if (grade === "forgot") round.wrong.push(card);
       round.index += 1;
       round.revealed = false;
       round.choices = null;
@@ -1156,14 +1169,18 @@
       this.round = new core.SpellingRound(ordered, this.setting("ignore_case"), undefined, this.setting("loop_times"), mastery);
     }
 
-    continueRound() {
+    nextPersonalRows(rows) {
       const pool = this.personalPool();
-      const previous = this.fullRound.map((row) => core.wordKey(row.term));
+      const previous = rows.map((row) => core.wordKey(row.term));
       const offset = pool.findIndex((row) => core.wordKey(row.term) === previous[previous.length - 1]) + 1;
       const remaining = [...pool.slice(offset), ...pool.slice(0, offset)];
       const used = new Set(previous);
       const wasUsed = (row) => used.has(core.wordKey(row.term));
-      this.startTyping([...remaining.filter((row) => !wasUsed(row)), ...remaining.filter(wasUsed)].slice(0, core.CHAPTER_SIZE));
+      return [...remaining.filter((row) => !wasUsed(row)), ...remaining.filter(wasUsed)].slice(0, core.CHAPTER_SIZE);
+    }
+
+    continueRound() {
+      this.startTyping(this.nextPersonalRows(this.fullRound));
     }
 
     startTyping(rows, wrongOnly, mastery = false) {
@@ -1578,7 +1595,7 @@
           }
         }
       };
-      if (!dialog.open) dialog.showModal();
+      if (!dialog.open) window.VerbaExperience.openDialog(dialog, "#vocab-errorbook-start:enabled, form button");
       if (selected) {
         const index = list.findIndex((row) => row.term === selected);
         dialog.querySelector(`[data-eb-toggle="${index}"]`)?.focus();
@@ -1682,6 +1699,8 @@
       const seconds = Math.floor(metrics.elapsed_ms / 1000);
       const e = this.escape;
       const labelKey = (char) => char === " " ? "空格" : e(char);
+      const retry = run.wrongWords.length > 0;
+      const nextChapter = this.source && this.chapter < core.chapterCount(this.source.words);
       stage.innerHTML = `<section class="card vocab-report">
         <h2 class="card-title">${this.source ? "本章结算" : "本轮结算"}</h2>
         <div class="vocab-report-metrics">
@@ -1696,18 +1715,20 @@
             labelKey(pair[0]) + " → " + labelKey(pair[2]) + " ×" + hits).join("，")}</span></li>`).join("")}</ul>`
           : '<p class="muted">本轮没有错词。</p>'}
         <div class="row">
-          <button id="vocab-retry" class="btn-primary" ${run.wrongWords.length ? "" : "disabled"}>仅用本${this.source ? "章" : "轮"}错词重练</button>
+          ${retry ? '<button id="vocab-retry" class="btn-primary" data-vocab-report-primary>重练本轮错词</button>' : ""}
           <button id="vocab-dictate" class="btn-secondary">${this.source ? "整章" : "本组"}进入默写模式</button>
-          ${this.source && this.chapter < core.chapterCount(this.source.words) ? '<button id="vocab-go-next" class="btn-quiet">练习下一章</button>' : ""}
-          ${this.source ? "" : '<button id="vocab-continue" class="btn-quiet">继续下一轮</button>'}
+          <button id="${nextChapter ? "vocab-go-next" : "vocab-continue"}" class="${retry ? "btn-quiet" : "btn-primary"}"
+            ${retry ? "" : "data-vocab-report-primary"}>${nextChapter ? "继续下一章" : "继续下一轮"}</button>
         </div>
       </section>`;
-      this.el("vocab-retry").onclick = () => this.startTyping(run.wrongWords, true);
+      const retryButton = this.el("vocab-retry");
+      if (retryButton) retryButton.onclick = () => this.startTyping(run.wrongWords, true);
       this.el("vocab-dictate").onclick = () => this.setMode("dictation", this.source ? this.chapterRows() : this.fullRound);
-      const next = this.el("vocab-go-next");
-      if (next) next.onclick = () => this.changeChapter(this.chapter + 1);
-      const continueButton = this.el("vocab-continue");
-      if (continueButton) continueButton.onclick = () => this.continueRound();
+      this.el(nextChapter ? "vocab-go-next" : "vocab-continue").onclick = () => {
+        if (nextChapter) this.changeChapter(this.chapter + 1);
+        else if (this.source) this.startTyping(this.chapterRows());
+        else this.continueRound();
+      };
     }
 
     peekAvailable() {
@@ -1728,7 +1749,16 @@
 
     keydown(event) {
       if (!this.root || this.library) return;
-      if (document.querySelector("dialog[open]")) return;
+      if (document.querySelector("dialog[open]") || event.defaultPrevented) return;
+      if (event.key === "Enter" && !event.isComposing && !event.altKey && !event.metaKey && !event.ctrlKey &&
+          !event.target.closest?.("input, textarea, select, [contenteditable], button, a, summary")) {
+        const primary = this.root.querySelector("[data-vocab-report-primary]");
+        if (primary) {
+          event.preventDefault();
+          if (!event.repeat) primary.click();
+          return;
+        }
+      }
       if (this.isQuick() && !event.isComposing && !event.altKey && !event.metaKey && !event.ctrlKey &&
           !event.target.closest?.("input, textarea, select, [contenteditable]")) {
         if (/^[1-4]$/.test(event.key)) {

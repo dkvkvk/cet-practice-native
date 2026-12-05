@@ -134,9 +134,14 @@ class FocusDialog(QDialog):
         ticker.timeout.connect(self.refresh)
         ticker.start()
 
-    def open_panel(self):
+    def open_panel(self, parent=None):
+        # The dialog stays owned by the main window so its timer survives practice dialogs.
+        handle = parent.windowHandle() if parent is not None else None
+        self.winId()
+        self.windowHandle().setTransientParent(handle)
         self.load_values()
         self.refresh()
+        self.toggle.setFocus()
         self.exec()
 
     def load_values(self):
@@ -186,4 +191,4 @@ class FocusDialog(QDialog):
         self.clock.setText(f"{phase} {seconds // 60:02d}:{seconds % 60:02d}")
         active = self.timer.deadline is not None
         self.toggle.setText("暂停" if active else "继续" if self.timer.paused is not None else "开始")
-        self.window.focus_button.setText(self.clock.text() if active else "番茄专注钟")
+        self.window.refresh_focus_status(self.clock.text() if active else "番茄专注钟")

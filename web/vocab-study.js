@@ -21,7 +21,7 @@
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
     dictation_show_phonetics: false, loop_times: 1,
     key_sound_style: "mechanical", key_sound_volume: 70,
-    dictation_cloze: true, daily_goal: 20, theme_mode: "system",
+    dictation_cloze: true, daily_goal: 20, theme_mode: "system", reading_scale: "normal",
     exam_target: "cet6", exam_date: "", ambient_sound: "off", ambient_volume: 35,
     focus_minutes: 25, break_minutes: 5, focus_auto_stop_ambient: true,
   };
@@ -81,6 +81,7 @@
     if (key === "exam_date") return value === "" || validExamDate(value);
     if (key === "ambient_sound") return ["off", "rain", "brown", "wind", "cafe"].includes(value);
     if (key === "ambient_volume") return Number.isInteger(value) && value >= 0 && value <= 100;
+    if (key === "reading_scale") return ["compact", "normal", "large"].includes(value);
     if (key === "theme_mode") return ["system", "light", "dark"].includes(value);
     return typeof value === "boolean";
   }

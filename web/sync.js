@@ -205,6 +205,207 @@
     };
   }
 
+  const remoteModes = ["webdav", "gitee_repo", "custom_http"];
+  const giteeApi = "https://gitee.com/api/v5";
+
+  function safeEndpoint(value) {
+    const raw = String(value || "").trim();
+    const match = /^(https?):\/\/([^/?#]+)/i.exec(raw);
+    if (!match || /[\s\\#]/.test(raw) || match[2].includes("@")) {
+      throw new Error("请输入完整 HTTPS URL，禁止内嵌账号、密码或片段。");
+    }
+    if (match[1].toLowerCase() === "http" && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(match[2])) {
+      throw new Error("仅本机 localhost 或 127.0.0.1 可使用 HTTP。");
+    }
+    try { return new URL(raw); }
+    catch { throw new Error("同步 URL 无效。"); }
+  }
+
+  function remotePath(value) {
+    const parts = String(value || DEFAULT_REPO_PATH).trim().split("/");
+    if (parts.some((part) => !part || part === "." || part === ".." || /[\\\u0000-\u001f]/.test(part))) {
+      throw new Error("同步文件路径无效，请使用相对文件路径。");
+    }
+    return parts.map(encodeURIComponent).join("/");
+  }
+
+  function remoteEndpoint(config) {
+    if (config.mode === "gitee_repo") {
+      const repo = validateRepo(config.repo);
+      if (repo.split("/").some((item) => item === "." || item === "..")) throw new Error("私有仓库格式应为 owner/repo。");
+      const branch = config.branch || "master";
+      if (/^[-.]|\.\.|@\{|[~^:?*\[\s\u0000-\u001f\u007f]/.test(branch) || branch.includes("\\") ||
+          branch.split("/").some((part) => !part || part.startsWith(".") || part.endsWith(".") || part.endsWith(".lock"))) {
+        throw new Error("Gitee 分支名无效，请填写已初始化的分支。");
+      }
+      return `${giteeApi}/repos/${repo}/contents/${remotePath(config.path)}`;
+    }
+    const url = safeEndpoint(config.url);
+    if (config.mode === "webdav") {
+      const file = remotePath(config.path);
+      if (file.includes("/")) throw new Error("WebDAV 文件名不能包含目录。");
+      const name = url.pathname.split("/").pop();
+      if (!/\.json$/i.test(name) && name !== file) {
+        url.pathname = url.pathname.replace(/\/?$/, "/") + file;
+      }
+    }
+    return url.href;
+  }
+
+  function remoteHeaders(config) {
+    const token = String(config.token || "").trim();
+    const headers = { Accept: "application/json" };
+    if (config.mode === "webdav") {
+      const user = String(config.username || "").trim();
+      if (!user || user.includes(":") || !token) throw new Error("请填写 WebDAV 用户名和应用密码。");
+      headers.Authorization = `Basic ${utf8ToBase64(`${user}:${token}`)}`;
+    } else if (token && config.mode === "custom_http") {
+      headers.Authorization = `Bearer ${token}`;
+    } else if (!token && config.mode === "gitee_repo") {
+      throw new Error("请填写 Gitee 私人令牌。");
+    }
+    return headers;
+  }
+
+  async function storageFetch(url, options) {
+    try {
+      return await fetch(url, { ...options, credentials: "omit", redirect: "error" });
+    } catch {
+      throw new Error("连接失败或服务未开放 CORS。请检查地址与网络，在 Alist / Nextcloud 或自定义端点开放 CORS，或使用桌面端直连。");
+    }
+  }
+
+  function storageStatus(res) {
+    if (res.ok) return;
+    const advice = {
+      401: "认证失败，请检查用户名、应用密码或令牌。",
+      403: "权限不足，请确认账号拥有同步文件的读写权限。",
+      404: "找不到同步目标，请检查地址、仓库、分支及父目录。",
+      409: "目标存在冲突，请检查父目录是否已建立，再拉取并合并。",
+      412: "远端已更新，请重新执行双向同步，先拉取并合并。",
+    };
+    throw new Error(`同步失败（${res.status}）。${advice[res.status] || "请检查服务配置后重试。"}`);
+  }
+
+  function giteeReadUrl(url, config) {
+    const query = new URLSearchParams({ access_token: config.token.trim() });
+    if (!url.endsWith("/user")) query.set("ref", config.branch || "master");
+    return `${url}?${query}`;
+  }
+
+  function validateCloudConfig(config) {
+    if (!remoteModes.includes(config.mode)) return;
+    remoteEndpoint(config);
+    remoteHeaders(config);
+  }
+
+  async function verifyRemote(config) {
+    const { mode, token } = config;
+    if (!remoteModes.includes(mode)) return verifyToken(token);
+    const url = remoteEndpoint(config);
+    const headers = remoteHeaders(config);
+    if (mode === "gitee_repo") {
+      const res = await storageFetch(giteeReadUrl(`${giteeApi}/user`, config), { headers });
+      storageStatus(res);
+      const { login } = await res.json();
+      if (typeof login !== "string" || !login) throw new Error("Gitee 身份验证未返回账号。");
+      return { login };
+    }
+    let denied;
+    if (mode === "webdav") {
+      const target = new URL(url);
+      target.pathname = target.pathname.replace(/[^/]+$/, "");
+      for (const method of ["OPTIONS", "PROPFIND"]) {
+        let probe;
+        try {
+          probe = await storageFetch(target.href, { method, headers: method === "PROPFIND" ? { ...headers, Depth: "0" } : headers });
+        } catch { continue; }
+        if (probe.ok && method === "PROPFIND") return { login: "" };
+        if ([401, 403].includes(probe.status)) denied = probe;
+      }
+    }
+    const file = await pullRemote(config);
+    if (denied && !file.payload) storageStatus(denied);
+    return { login: "" };
+  }
+
+  async function pullRemote(config) {
+    const { mode, token, repo, branch, path, gistId } = config;
+    if (mode === "repo") return pullRepo(token, repo, branch, path);
+    if (mode === "gist") return pullGist(token, gistId);
+    const url = remoteEndpoint(config);
+    const res = await storageFetch(mode === "gitee_repo" ? giteeReadUrl(url, config) : url, { headers: remoteHeaders(config) });
+    if (res.status === 404) return { mode, payload: null };
+    storageStatus(res);
+    if (mode === "gitee_repo") {
+      const file = await res.json();
+      if (typeof file.content !== "string" || typeof file.sha !== "string" || !file.sha) {
+        throw new Error("Gitee 同步目标必须是可读取的文件。");
+      }
+      return { mode, sha: file.sha, payload: parseRemoteJSON(base64ToUtf8(file.content)) };
+    }
+    return { mode, etag: res.headers.get("ETag"), payload: parseRemoteJSON(await res.text()) };
+  }
+
+  function parseRemoteJSON(text) {
+    if (!text.trim()) return null;
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error("云端同步文件不是有效的 JSON。"); }
+    if (!core.isObject(data)) throw new Error("云端同步数据格式无效。");
+    return data;
+  }
+
+  async function pushRemote(config, payload, remote) {
+    const { mode, token, repo, branch, path, gistId } = config;
+    if (mode === "repo") return pushRepo(token, repo, payload, branch, path, remote?.sha);
+    if (mode === "gist") return pushGist(token, payload, gistId);
+    const url = remoteEndpoint(config);
+    const headers = { ...remoteHeaders(config), "Content-Type": "application/json; charset=utf-8" };
+    let body = serializeForCloud(payload);
+    let method = "PUT";
+    const previous = remote || await pullRemote(config);
+    if (mode === "gitee_repo") {
+      if (!previous.sha) method = "POST";
+      body = JSON.stringify({ access_token: token.trim(), message: "Synchronize Verba Folio",
+        branch: branch || "master", content: utf8ToBase64(body), ...(previous.sha ? { sha: previous.sha } : {}) });
+    } else if (previous.etag) {
+      headers["If-Match"] = previous.etag;
+    }
+    const res = await storageFetch(url, { method, headers, body });
+    storageStatus(res);
+    return { mode };
+  }
+
+  function cloudTarget(config) {
+    const { mode, token, repo, branch, path, user, gistId, username } = config;
+    try {
+      if (remoteModes.includes(mode)) {
+        remoteHeaders(config);
+        return JSON.stringify([mode, remoteEndpoint(config), mode === "gitee_repo" ? branch || "master" : username || ""]);
+      }
+      if (!token) return "";
+      return mode === "repo" ? JSON.stringify([mode, validateRepo(repo), branch || "main", path || DEFAULT_REPO_PATH])
+        : JSON.stringify([mode, gistId || user || "auto"]);
+    } catch { return ""; }
+  }
+
+  function trackChanges(cloud, before, after) {
+    if (before !== after) cloud.revision = (cloud.revision || 0) + 1;
+  }
+
+  function markSynced(cloud, target, revision, at) {
+    if (target) cloud.checkpoints = { ...cloud.checkpoints, [target]: { revision, at } };
+  }
+
+  function hasUnsynced(cloud, target) {
+    return !!target && (cloud.revision || 0) > (cloud.checkpoints?.[target]?.revision || 0);
+  }
+
+  function cloudConfig(cloud) {
+    if (!remoteModes.includes(cloud.mode)) return { ...cloud, mode: cloud.mode || "gist" };
+    return { ...cloud.profiles?.[cloud.mode], mode: cloud.mode };
+  }
+
   function normalizeSnapshot(raw, strict = false) {
     const snap = core.isObject(raw) ? raw : {};
     const study = core.isObject(snap.study) ? snap.study : null;
@@ -532,7 +733,7 @@
       updated_at: Math.floor(Date.now() / 1000),
       client: "web",
       user: userLogin || "",
-      version: "3.1.0",
+      version: "3.2.0",
       snapshot: normalizeSnapshot(snapshot),
       web_records: normalizeWebRecords(webRecords),
     };
@@ -541,6 +742,8 @@
   window.VerbaSync = {
     SYNC_FORMAT,
     LAN_FORMAT,
+    remoteEndpoint, validateCloudConfig, verifyRemote, pullRemote, pushRemote, cloudConfig, cloudTarget,
+    trackChanges, markSynced, hasUnsynced,
     verifyToken,
     pullGist,
     pushGist,

@@ -1,10 +1,13 @@
 """Regression checks for dictionary, spelling, audio and the Web/Desktop vocabulary protocol."""
+import base64
 from datetime import date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 from types import SimpleNamespace
 from unittest import TestCase, main
 from unittest.mock import Mock, patch
@@ -22,7 +25,8 @@ from PySide6.QtWidgets import QApplication
 from ambient_audio import AmbientAudio, synthesize
 from command_palette import Command, search_commands
 from cloud_sync import (apply_remote_payload, build_sync_payload, export_local_backup, import_local_backup,
-                        loaded_web_records, merge_web_records, normalize_web_records, pull_remote, push_remote, review_mastery, set_review_mastery)
+                        loaded_web_records, merge_web_records, normalize_web_records, pull_remote, push_remote, review_mastery, set_review_mastery,
+                        sync_digest, cloud_profile, remote_endpoint, verify_remote)
 from desktop_main import Window
 from lan import FORMAT, current_snapshot, merge_snapshot, pack, unpack
 from esq import JsonPaperPackage
@@ -57,6 +61,213 @@ class VocabChecks(TestCase):
         folder = TemporaryDirectory(prefix="verba-vocab-check-")
         self.addCleanup(folder.cleanup)
         self.profile = Path(folder.name)
+
+    def test_storage_backends_roundtrip_with_web_envelope_and_conditional_updates(self):
+        files, calls, forced = {}, [], {}
+
+        class Store(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, code, data=None, **headers):
+                self.send_response(code)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+                if data is not None:
+                    self.wfile.write(json.dumps(data, ensure_ascii=False).encode())
+
+            def store(self):
+                url = urlparse(self.path)
+                path = url.path
+                kind = "gitee" if path.startswith("/api/v5/") else "dav" if path.startswith("/dav") else "custom"
+                calls.append((kind, self.command))
+                if kind == "dav" and self.headers.get("Authorization") != "Basic dXNlcjpwdw==":
+                    self.reply(401)
+                    return
+                if kind == "custom" and self.headers.get("Authorization") != "Bearer personal":
+                    self.reply(403)
+                    return
+                if self.command == "OPTIONS":
+                    self.reply(405)
+                    return
+                if self.command == "PROPFIND":
+                    self.reply(207)
+                    return
+                if path == "/api/v5/user":
+                    self.reply(200, {"login": "alice"}) if parse_qs(url.query).get("access_token") == ["gitee"] else self.reply(401)
+                    return
+                if self.command == "GET":
+                    if kind == "gitee" and parse_qs(url.query) != {"access_token": ["gitee"], "ref": ["review"]}:
+                        self.reply(403)
+                        return
+                    entry = files.get(path)
+                    if entry is None:
+                        self.reply(404)
+                    elif kind == "gitee":
+                        self.reply(200, {"content": entry, "sha": "first-sha"})
+                    else:
+                        self.reply(200, entry, ETag='"first"')
+                    return
+                if forced.get(kind):
+                    self.reply(forced[kind])
+                    return
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if kind == "gitee":
+                    if body.get("branch") != "review" or body.get("access_token") != "gitee":
+                        self.reply(403)
+                        return
+                    exists = path in files
+                    if (exists and (self.command != "PUT" or body.get("sha") != "first-sha")
+                            or not exists and (self.command != "POST" or "sha" in body)):
+                        self.reply(409)
+                        return
+                    files[path] = body["content"]
+                    self.reply(201)
+                    return
+                if path in files and self.headers.get("If-Match") != '"first"':
+                    self.reply(412)
+                    return
+                if self.headers.get("Content-Type") != "application/json; charset=utf-8":
+                    self.reply(400)
+                    return
+                files[path] = body
+                self.reply(204)
+
+            do_OPTIONS = do_PROPFIND = do_GET = do_POST = do_PUT = store
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Store)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        web = r"""
+global.window = globalThis;
+for (const file of ["vocab-core","vocab-study","sync"]) require("./web/" + file + ".js");
+const study = VerbaVocabStudy.normalize({});
+VerbaVocabStudy.setSetting(study, "reading_scale", "large", 900);
+console.log(JSON.stringify(VerbaSync.buildPayload({vocabulary: [{term:"landing",meaning:"落地"}],vocab_study:study},{}, "")));
+"""
+        payload = json.loads(subprocess.check_output(["node", "-e", web], cwd=ROOT, encoding="utf-8"))
+        window = SimpleNamespace(book=WordBook(self.profile), api=SimpleNamespace(client=None))
+        configs = [
+            ("dav", {"mode": "webdav", "url": base + "/dav/", "username": "user"}, "pw", ""),
+            ("gitee", {"mode": "gitee_repo", "repo": "alice/private", "branch": "review", "path": "dir/sync.json"}, "gitee", "alice"),
+            ("custom", {"mode": "custom_http", "url": base + "/custom"}, "personal", ""),
+        ]
+        provider = {"gitee_api": base + "/api/v5"}
+        for kind, cfg, secret, login in configs:
+            with self.subTest(kind=kind):
+                self.assertEqual(verify_remote(cfg, secret, **provider), {"login": login})
+                empty = pull_remote(cfg, secret, **provider)
+                self.assertIsNone(empty["payload"])
+                push_remote(cfg, secret, payload, remote=empty, **provider)
+                copied = pull_remote(cfg, secret, **provider)
+                self.assertEqual(copied["payload"], payload)
+                if kind == "gitee":
+                    self.assertEqual(copied["sha"], "first-sha")
+                else:
+                    self.assertEqual(copied["etag"], '"first"')
+                apply_remote_payload(window, copied["payload"])
+                updated = build_sync_payload(window)
+                push_remote(cfg, secret, updated, remote=copied, **provider)
+                self.assertEqual(pull_remote(cfg, secret, **provider)["payload"], updated)
+                self.assertEqual(window.book.study.setting("reading_scale"), "large")
+                for code in (401, 403, 404, 409, 412):
+                    forced[kind] = code
+                    with self.assertRaisesRegex(RuntimeError, str(code)):
+                        push_remote(cfg, secret, payload, remote=copied, **provider)
+                forced.clear()
+        self.assertIn(("dav", "PROPFIND"), calls)
+        self.assertIn(("gitee", "POST"), calls)
+        self.assertIn(("gitee", "PUT"), calls)
+        gitee_value = files["/api/v5/repos/alice/private/contents/dir/sync.json"]
+        self.assertEqual(json.loads(base64.b64decode(gitee_value))["format"], "verba-folio-sync-1")
+        for url in ("http://example.org/", "http://127.1/", "https://u:p@example.org/", "https://example.org/#x"):
+            with self.assertRaises(ValueError):
+                remote_endpoint({"mode": "custom_http", "url": url})
+
+    def test_reading_scale_strict_lww_and_zen_does_not_make_sync_dirty(self):
+        from threading import Event
+
+        window = Window(self.profile)
+        self.addCleanup(window.close)
+        window.show()
+        window.activateWindow()
+        APP.processEvents()
+        self.assertEqual(window.book.study.setting("reading_scale"), "normal")
+        for value in ("", "huge", True, None, []):
+            with self.assertRaises(ValueError):
+                normalize_study({"settings": {"reading_scale": {"at": 1, "value": value}}}, strict=True)
+        old = normalize_study({"settings": {"reading_scale": {"at": 30, "value": "compact"}}}, strict=True)
+        new = normalize_study({"settings": {"reading_scale": {"at": 40, "value": "large"}}}, strict=True)
+        self.assertEqual(merge_study(new, old)["settings"], new["settings"])
+
+        paper_file = self.profile / "reading.json"
+        write_json(paper_file, {"id": "reading-ui", "title": "字号", "level": "cet4",
+                               "tasks": [{"uid": "write", "q_no": 1, "type": "writing", "prompt": "Compose an essay."}]})
+        window.api.import_esq(JsonPaperPackage.read(paper_file), Event())
+        sid = window.api.request("sessions", "POST", params={"paper_key": "custom-reading-ui"})["session_id"]
+        window.prefs["cloud_sync"] = {"mode": "custom_http", "profiles": {"custom_http": {"url": "https://example.org/storage"}}}
+        window.refresh_cloud_badge()
+        self.assertIn("未同步", window.cloud_badge.text())
+        cfg = cloud_profile(window.prefs)
+        window.mark_cloud_synced(cfg, sync_digest(build_sync_payload(window)))
+        window.go("words")
+        window.words.zen_button.click()
+        self.assertTrue(window.sidebar.isHidden())
+        self.assertFalse(window.words.zen_focus.isHidden())
+        window.refresh_cloud_badge()
+        self.assertEqual(window.cloud_badge.text(), "云端同步完成")
+        dialog = Practice(window, sid)
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.nav_panel.isHidden())
+        dialog.zen_button.click()
+        self.assertFalse(dialog.nav_panel.isHidden())
+        self.assertFalse(window.prefs["zen"])
+        dialog.draft.setPlainText("My draft stays.")
+        dialog.reading_scale.setCurrentIndex(dialog.reading_scale.findData("large"))
+        self.assertIn("19px", dialog.stem.text())
+        self.assertIn("19px", dialog.draft.styleSheet())
+        self.assertEqual(dialog.draft.toPlainText(), "My draft stays.")
+        self.assertEqual(window.book.study.setting("reading_scale"), "large")
+        window.refresh_cloud_badge()
+        self.assertIn("未同步", window.cloud_badge.text())
+
+    def test_quick_and_typing_report_return_routes_and_preserves_editable_focus(self):
+        write_json(self.profile / "vocabulary.json", [{"term": "echo", "meaning": "回声"}])
+        page = VocabularyPage(WordBook(self.profile))
+        self.addCleanup(page.close)
+        page.show()
+        page.activateWindow()
+        APP.processEvents()
+
+        for mode in ("spelling", "dictation", "meaning", "quick-flash"):
+            with self.subTest(mode=mode):
+                page.mode.setCurrentIndex(page.mode.findData("all"))
+                page.switch_mode(mode)
+                if mode in ("spelling", "dictation"):
+                    page.advance_typing(skip=True)
+                elif mode == "meaning":
+                    page.grade_quick(0)
+                else:
+                    page.quick_panel.flip_card()
+                    page.grade_quick(2)
+                primary = page.report_action()
+                self.assertTrue(primary.isVisible())
+                if mode == "quick-flash":
+                    self.assertEqual(primary.text(), "重练本轮错词")
+                page.chapter_number.show()
+                page.chapter_number.setFocus()
+                APP.processEvents()
+                self.assertFalse(page.report_keys[0].isEnabled())
+                QTest.keyClick(page.chapter_number, Qt.Key.Key_Return)
+                self.assertIsNone(page.active_card())
+                primary.setFocus()
+                APP.processEvents()
+                QTest.keyClick(primary, Qt.Key.Key_Return)
+                self.assertEqual(page.active_card()["term"], "echo")
 
     def test_full_backups_roundtrip_between_web_and_qt_and_reject_malformed(self):
         book = WordBook(self.profile)
@@ -953,12 +1164,12 @@ process.stdout.write(JSON.stringify(VerbaSync.buildPayload(next.snapshot,next.we
         for _ in range(20):
             page.advance_typing(skip=True)
         self.assertTrue(page.workout.continue_round.isVisible())
-        self.assertEqual(page.workout.continue_round.text(), "练习下一章")
+        self.assertEqual(page.workout.continue_round.text(), "继续下一章")
         page.workout.continue_round.click()
         self.assertEqual(len(page.round.cards), 1)
         self.assertEqual(VocabStudy(self.profile).book("CET4_T")["chapter"], 2)
         page.advance_typing(skip=True)
-        self.assertFalse(page.workout.continue_round.isVisible())
+        self.assertEqual(page.workout.continue_round.text(), "继续下一轮")
         page.switch_mode("flash")
         page.advance()
         self.assertEqual(page.word.text(), "本章闪卡已完成")

@@ -858,7 +858,7 @@ test("Completion markers preserve legacy data and survive a newer edit and repla
   const attempt = { uid: "q", chosen: "A", submitted_at: 7, is_correct: 1, round_finished: true };
   const payload = sync.buildPayload(snapshot, { compositions: [old], attempts: [attempt] });
   const newer = sync.buildPayload(snapshot, { compositions: [next] });
-  assert.equal(payload.version, "3.1.0");
+  assert.equal(payload.version, "3.2.0");
   const result = sync.mergeState(snapshot, payload.web_records, sync.parseBackup(JSON.stringify(newer)));
   assert.deepEqual(result.web_records.compositions, [{ ...next, completed_at: 8 }]);
   assert.deepEqual(result.web_records.attempts, [attempt]);
@@ -1058,4 +1058,137 @@ test("Highlights validate offsets, settle tombstone ties and render overlapping 
     assert.throws(() => sync.parseBackup(JSON.stringify({ ...payload(highlight), web_records: { highlights: [{ ...highlight, ...invalid }] } })),
       /web_records.highlights/);
   }
+});
+
+test("cloud endpoint inputs reject insecure authorities, credentials and traversal", () => {
+  for (const url of ["http://example.org/sync", "http://127.1/sync", "http://2130706433/", "https://u:p@example.org/",
+    "https://@example.org/", "https://example.org/#token", "https://example.org\\else", "file:///sync"]) {
+    assert.throws(() => sync.remoteEndpoint({ mode: "custom_http", url }));
+  }
+  assert.equal(sync.remoteEndpoint({ mode: "custom_http", url: "http://localhost:8080/api" }), "http://localhost:8080/api");
+  assert.equal(sync.remoteEndpoint({ mode: "webdav", url: "https://example.org/dav", path: "同步.json" }),
+    "https://example.org/dav/%E5%90%8C%E6%AD%A5.json");
+  assert.equal(sync.remoteEndpoint({ mode: "webdav", url: "https://example.org/custom.JSON" }), "https://example.org/custom.JSON");
+  assert.throws(() => sync.remoteEndpoint({ mode: "webdav", url: "https://example.org", path: "a/b.json" }), /文件名/);
+  assert.throws(() => sync.remoteEndpoint({ mode: "gitee_repo", repo: "alice//private" }), /owner\/repo/);
+  assert.throws(() => sync.remoteEndpoint({ mode: "gitee_repo", repo: "alice/private", path: "../file" }), /路径/);
+});
+
+test("WebDAV and custom HTTP use local credentials, probe and roundtrip conditional JSON", async (t) => {
+  let saved, failure, methods = [];
+  t.mock.method(globalThis, "fetch", async (href, req) => {
+    const method = req.method || "GET";
+    methods.push(method);
+    const route = new URL(href).pathname;
+    assert.equal(req.redirect, "error");
+    if (failure === "cors") throw new TypeError("Failed to fetch");
+    if (route.startsWith("/dav")) assert.equal(req.headers.Authorization, "Basic " + Buffer.from("user:应用密码").toString("base64"));
+    else assert.equal(req.headers.Authorization, undefined);
+    if (failure) return new Response(null, { status: failure });
+    if (method === "OPTIONS") return new Response(null, { status: 405 });
+    if (method === "PROPFIND") return new Response(null, { status: 207 });
+    if (method === "GET") return saved ? new Response(saved, { headers: { ETag: '"revision"' } }) : new Response(null, { status: 404 });
+    assert.equal(method, "PUT");
+    assert.equal(req.headers["Content-Type"], "application/json; charset=utf-8");
+    if (saved) assert.equal(req.headers["If-Match"], '"revision"');
+    saved = req.body;
+    return new Response(null, { status: 204 });
+  });
+  const payload = sync.buildPayload({ vocabulary: [{ term: "echo", meaning: "回声" }] }, {});
+  for (const config of [{ mode: "webdav", url: "https://store.test/dav", username: "user", token: "应用密码" },
+    { mode: "custom_http", url: "https://store.test/sync" }]) {
+    saved = undefined;
+    methods = [];
+    assert.deepEqual(await sync.verifyRemote(config), { login: "" });
+    assert.deepEqual(methods, config.mode === "webdav" ? ["OPTIONS", "PROPFIND"] : ["GET"]);
+    const empty = await sync.pullRemote(config);
+    assert.equal(empty.payload, null);
+    await sync.pushRemote(config, payload, empty);
+    assert.doesNotMatch(saved, /应用密码|store\.test/);
+    const remote = await sync.pullRemote(config);
+    assert.equal(remote.etag, '"revision"');
+    assert.deepEqual(remote.payload, payload);
+    await sync.pushRemote(config, payload, remote);
+    failure = 412;
+    await assert.rejects(sync.pushRemote(config, payload, remote), /412.*远端已更新/);
+    failure = undefined;
+  }
+  const cfg = { mode: "custom_http", url: "https://store.test/sync" };
+  for (const [status, pattern] of [[401, /401.*认证/], [403, /403.*权限/], [409, /409.*冲突/], [404, /404.*父目录/], ["cors", /CORS.*桌面端/]]) {
+    failure = status;
+    await assert.rejects(sync.pushRemote(cfg, payload, { etag: '"revision"' }), pattern);
+  }
+});
+
+test("Gitee verifies /user, creates with POST and updates with the read SHA", async (t) => {
+  let saved;
+  let version = 0;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (href, req) => {
+    const url = new URL(href);
+    assert.equal(url.host, "gitee.com");
+    calls.push(req.method || "GET");
+    if (url.pathname.endsWith("/user")) {
+      assert.equal(url.searchParams.get("access_token"), "private-token");
+      return Response.json({ login: "alice" });
+    }
+    assert.equal(url.pathname, "/api/v5/repos/alice/private/contents/study/folio.json");
+    if (!req.method) {
+      assert.equal(url.searchParams.get("ref"), "master");
+      assert.equal(url.searchParams.get("access_token"), "private-token");
+      return saved ? Response.json({ content: saved, sha: String(version) }) : new Response(null, { status: 404 });
+    }
+    const body = JSON.parse(req.body);
+    assert.equal(body.branch, "master");
+    assert.equal(body.access_token, "private-token");
+    assert.equal(body.sha, saved ? String(version) : undefined);
+    saved = body.content;
+    version += 1;
+    return new Response(null, { status: 201 });
+  });
+  const config = { mode: "gitee_repo", repo: "alice/private", path: "study/folio.json", token: "private-token" };
+  const payload = sync.buildPayload({ vocabulary: [{ term: "echo", meaning: "回音" }] }, {});
+  assert.deepEqual(await sync.verifyRemote(config), { login: "alice" });
+  const empty = await sync.pullRemote(config);
+  assert.equal(empty.payload, null);
+  await sync.pushRemote(config, payload, empty);
+  const remote = await sync.pullRemote(config);
+  assert.deepEqual(remote.payload, payload);
+  await sync.pushRemote(config, payload, remote);
+  assert.deepEqual(calls, ["GET", "GET", "POST", "GET", "PUT"]);
+});
+
+test("sync badge acknowledges only the uploaded revision of the current destination", () => {
+  const cloud = { mode: "custom_http", profiles: { custom_http: { url: "https://one.test/sync" } }, token: "github" };
+  const config = sync.cloudConfig(cloud);
+  const key = sync.cloudTarget(config);
+  assert.equal(config.token, undefined);
+  sync.trackChanges(cloud, "same", "same");
+  assert.equal(sync.hasUnsynced(cloud, key), false);
+  sync.trackChanges(cloud, "old", "new");
+  assert.equal(sync.hasUnsynced(cloud, key), true);
+  const uploaded = cloud.revision;
+  sync.trackChanges(cloud, "new", "newer");
+  sync.markSynced(cloud, key, uploaded, 1);
+  assert.equal(sync.hasUnsynced(cloud, key), true);
+  sync.markSynced(cloud, key, cloud.revision, 2);
+  assert.equal(sync.hasUnsynced(cloud, key), false);
+  assert.equal(sync.hasUnsynced(cloud, sync.cloudTarget({ ...config, url: "https://two.test/sync" })), true);
+  assert.equal(sync.hasUnsynced(cloud, ""), false);
+});
+
+test("reading scale defaults on legacy data and validates and merges in the unchanged envelope", () => {
+  const empty = study.normalize({}, true);
+  assert.equal(study.setting(empty, "reading_scale"), "normal");
+  for (const value of [true, "huge", "", null, []]) {
+    assert.throws(() => study.normalize({ settings: { reading_scale: { value, at: 1 } } }, true));
+  }
+  const local = study.normalize({}, true);
+  const remote = study.normalize({}, true);
+  study.setSetting(local, "reading_scale", "compact", 100);
+  study.setSetting(remote, "reading_scale", "large", 200);
+  const newer = sync.buildPayload({ vocab_study: remote }, {});
+  const merged = sync.mergeState({ vocab_study: local }, {}, newer);
+  assert.equal(study.setting(merged.snapshot.vocab_study, "reading_scale"), "large");
+  assert.deepEqual(sync.mergeState(merged.snapshot, merged.web_records, newer), merged);
 });

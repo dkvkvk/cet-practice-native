@@ -188,6 +188,7 @@ class VocabularyPage(QWidget):
         self.quick_index = 0
         self.quick_revealed = False
         self.quick_choices = []
+        self.quick_wrong = []
         self.round = None
         self.full_round = []
         self.peeking = False
@@ -213,7 +214,12 @@ class VocabularyPage(QWidget):
         panel = QVBoxLayout(self)
         panel.setContentsMargins(30, 26, 30, 26)
         panel.setSpacing(12)
-        panel.addWidget(label("拾词温故", "Title"))
+        self.zen_button = button("沉浸书斋", style="Quiet")
+        self.zen_focus = button("番茄专注钟", style="Quiet")
+        self.zen_ambient = button("专注白噪音", style="Quiet")
+        self.zen_focus.hide()
+        self.zen_ambient.hide()
+        panel.addLayout(toolbar(label("拾词温故", "Title"), None, self.zen_focus, self.zen_ambient, self.zen_button))
         self.mode = ChoiceBox()
         for key, name in (("due", "到期复习"), ("all", "全部词卡"), ("new", "未掌握")):
             self.mode.addItem(name, key)
@@ -376,6 +382,12 @@ class VocabularyPage(QWidget):
         self.dictation_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.dictation_shortcut.setAutoRepeat(False)
         self.dictation_shortcut.activated.connect(self.toggle_dictation)
+        self.report_keys = [QShortcut(QKeySequence(name), self) for name in ("Return", "Enter")]
+        for shortcut in self.report_keys:
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.run_report_action)
+            shortcut.setEnabled(False)
         QApplication.instance().focusChanged.connect(self.update_dictation_shortcut)
         if not self.reload_study():
             self.start()
@@ -383,6 +395,33 @@ class VocabularyPage(QWidget):
     def update_dictation_shortcut(self, _, focus):
         editable = (QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit, QTextEdit)
         self.dictation_shortcut.setEnabled(focus is self.workout.input or not isinstance(focus, editable))
+        self.update_report_keys()
+
+    def set_zen(self, enabled):
+        self.zen_button.setText("退出沉浸" if enabled else "沉浸书斋")
+        self.zen_focus.setVisible(enabled)
+        self.zen_ambient.setVisible(enabled)
+
+    def report_action(self):
+        if self.tabs.currentIndex() != 0:
+            return None
+        if self.is_quick() and self.quick_rows and not self.active_card():
+            return self.quick_panel.primary
+        if self.practice_mode in ("spelling", "dictation") and self.round and self.round.cards and not self.round.current:
+            return self.workout.retry if self.round.wrong_words else self.workout.continue_round
+        return None
+
+    def update_report_keys(self):
+        focus = QApplication.focusWidget()
+        blocked = isinstance(focus, (QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit, QTextEdit))
+        action = self.report_action()
+        for shortcut in self.report_keys:
+            shortcut.setEnabled(action is not None and not blocked)
+
+    def run_report_action(self):
+        action = self.report_action()
+        if action and action.isVisible() and QApplication.activeModalWidget() is None:
+            action.click()
 
     def switch_view(self, index):
         reviewing = index == 0
@@ -495,10 +534,7 @@ class VocabularyPage(QWidget):
                 rows = [row for row in self.book.items.values()
                         if self.from_paper(row, self.practice_paper.currentData())]
             self.round = None
-            self.quick_rows = [row for row in rows if self.practice_mode != "meaning" or row.get("meaning", "").strip()][:CHAPTER_SIZE]
-            self.quick_index = 0
-            self.quick_panel.feedback.clear()
-            self.show_quick()
+            self.begin_quick(rows if practice_rows is None else practice_rows)
             return
         if not is_flash:
             self.begin_typing(rows[:CHAPTER_SIZE] if practice_rows is None else practice_rows, mastery=mastery)
@@ -538,6 +574,21 @@ class VocabularyPage(QWidget):
             return self.round.current if self.round else None
         return self.current if self.chapter_source else self.book.items.get(self.current)
 
+    def begin_quick(self, rows):
+        self.quick_rows = [row for row in rows if self.practice_mode != "meaning" or row.get("meaning", "").strip()][:CHAPTER_SIZE]
+        self.quick_index = 0
+        self.quick_wrong = []
+        self.quick_panel.feedback.clear()
+        self.show_quick()
+
+    def continue_quick(self):
+        if self.quick_wrong:
+            self.begin_quick(self.quick_wrong)
+        elif self.chapter_source and self.chapter == chapter_count(self.dictionary):
+            self.start()
+        else:
+            self.continue_round()
+
     def show_quick(self):
         card = self.active_card()
         self.quick_revealed = False
@@ -548,6 +599,7 @@ class VocabularyPage(QWidget):
         self.review_progress.setRange(0, max(1, len(self.quick_rows)))
         self.review_progress.setValue(self.quick_index)
         self.quick_panel.refresh(focus=True)
+        self.update_report_keys()
         self.maybe_speak()
 
     def grade_quick(self, index):
@@ -571,6 +623,8 @@ class VocabularyPage(QWidget):
                 self.book.rate_quick(key, grade)
 
         if self.attempt(save):
+            if grade == "forgot":
+                self.quick_wrong.append(card)
             self.quick_index += 1
             self.quick_panel.feedback.setText("已计入今日温故" if grade == "known" else "稍后再温故" if grade == "fuzzy"
                                                else "已记入错词 · " + (card.get("meaning") or card["term"]))
@@ -848,11 +902,13 @@ class VocabularyPage(QWidget):
         if self.chapter_source:
             if self.chapter < chapter_count(self.dictionary):
                 self.select_chapter(self.chapter + 1)
+            else:
+                self.start()
             return
         available = self.available_words()
         if not available and not self.practice_paper.currentData():
             available = list(self.book.items)
-        previous = [row["term"].casefold() for row in self.full_round]
+        previous = [word_key(row["term"]) for row in (self.quick_rows if self.is_quick() else self.full_round)]
         offset = available.index(previous[-1]) + 1 if previous and previous[-1] in available else 0
         remaining = available[offset:] + available[:offset]
         used = set(previous)
@@ -1027,11 +1083,16 @@ class VocabularyPage(QWidget):
                                 for pair, hits in pairs.items())
                 mistakes.append(f"{row['term']} · {count} 次 · {keys}")
             panel.render_report(exercise, bool(self.chapter_source), mistakes, self.chapter < chapter_count(self.dictionary))
+            action = self.report_action()
+            if focus and action is not None:
+                action.setFocus()
+            self.update_report_keys()
             if not size:
                 panel.metrics.setText("当前范围没有可拼写的单词，请切换复习范围或打开词库。")
             return
         panel.results.hide()
         panel.exercise.show()
+        self.update_report_keys()
         panel.meaning.setPlainText(current["meaning"] or "暂无释义，可朗读单词。")
         panel.phones.setText(phonetics(current))
         mask = self.study.setting("mask") if self.practice_mode == "dictation" else ""

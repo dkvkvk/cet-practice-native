@@ -8,7 +8,9 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QDialog, QFormLayout, QLineEdit, QProgressBar, QVBoxLayout
 
 from assistant import protect
-from cloud_sync import DEFAULT_REPO_PATH, PAGES_URL, apply_remote_payload, build_sync_payload, pull_remote, push_remote, verify_token
+from cloud_sync import (ADDITIONAL_MODES, DEFAULT_REPO_PATH, PAGES_URL, apply_remote_payload,
+                        build_sync_payload, cloud_profile, pull_remote, push_remote, sync_digest,
+                        validate_cloud_config, verify_remote)
 from lan import Pairing, Share, addresses, current_snapshot, exchange, merge_snapshot
 from sync_help import NEW_REPO_URL, SyncHelp, TOKENS_MANAGE_URL, WEB_SYNC_URL, open_token_page, open_url
 from ui import ChoiceBox, Job, box, button, choose, label, toolbar
@@ -247,18 +249,20 @@ class UpdateDialog(BackgroundDialog):
 
 
 class CloudSyncDialog(BackgroundDialog):
-    """GitHub private Gist / private repo cloud sync shared with the Verba Folio web edition."""
+    """Choose and synchronize a local cloud storage profile."""
 
-    def __init__(self, window):
+    def __init__(self, window, *, quick=False):
         super().__init__(window)
-        self.setWindowTitle("GitHub 云端同步 · 网页互通")
+        self.setWindowTitle("云端同步 · 网页互通")
         self.resize(740, 670)
-        saved = dict(window.prefs.get("cloud_sync") or {})
+        saved = cloud_profile(window.prefs)
+        self.mode = saved["mode"]
+        self.drafts = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(11)
-        layout.addWidget(label("GitHub 云端同步（桌面端 ↔ 网页版互通）", "Title"))
-        layout.addWidget(label("使用 GitHub Personal Access Token（需勾选 gist 或 repo 权限）登录，借用免费私密 Gist 或私有仓库跨端互通学习记录与生词本。", "Muted"))
+        layout.addWidget(label("云端同步（桌面端 ↔ 网页版互通）", "Title"))
+        layout.addWidget(label("选择存储通道，在桌面端与网页端双向合并学习记录和生词本。", "Muted"))
 
         guide_box, guide_body = box("AudioShelf", 13, 5)
         self.create_token_btn = button("创建 Gist Token ↗", lambda: open_token_page(self.mode_choice.currentData() or "gist"), "Quiet")
@@ -280,41 +284,36 @@ class CloudSyncDialog(BackgroundDialog):
         self.mode_choice = ChoiceBox()
         self.mode_choice.addItem("GitHub 私密 Gist（零配置，推荐）", "gist")
         self.mode_choice.addItem("GitHub 私有仓库（owner/repo）", "repo")
+        self.mode_choice.addItem("WebDAV", "webdav")
+        self.mode_choice.addItem("Gitee 私有仓库（owner/repo）", "gitee_repo")
+        self.mode_choice.addItem("自定义 HTTP", "custom_http")
         idx = self.mode_choice.findData(saved.get("mode", "gist"))
         self.mode_choice.setCurrentIndex(idx if idx >= 0 else 0)
         form.addRow(label("存储后端"), self.mode_choice)
 
-        self.token_input = QLineEdit(protect(saved.get("token_enc", ""), decrypt=True))
+        self.inputs = {}
+        self.field_names = {}
+        for key, title in (("token", "GitHub Token"), ("gist_id", "Gist ID"), ("repo", "私有仓库"),
+                           ("branch", "分支"), ("url", "同步 URL"), ("username", "用户名"), ("path", "同步文件")):
+            field = QLineEdit()
+            caption = label(title)
+            caption.setBuddy(field)
+            self.inputs[key] = field
+            self.field_names[key] = caption
+            form.addRow(caption, field)
+        self.token_input, self.gist_input, self.repo_input, self.branch_input = (
+            self.inputs[key] for key in ("token", "gist_id", "repo", "branch")
+        )
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.token_input.setPlaceholderText("ghp_... 或 github_pat_...（仅使用 Windows DPAPI 本机加密保存）")
-        form.addRow(label("GitHub Token"), self.token_input)
-        self.token_link_btn = button("获取 Token（自动勾选权限）↗",
-                                     lambda: open_token_page(self.mode_choice.currentData() or "gist"), "Quiet")
-        form.addRow(label(""), toolbar(
-            self.token_link_btn,
-            button("管理 / 删除已有 Token ↗", lambda: open_url(TOKENS_MANAGE_URL), "Quiet"),
-            None,
-        ))
-
-        self.gist_input = QLineEdit(saved.get("gist_id", ""))
-        self.gist_input.setPlaceholderText("可留空；首次同步自动创建私密 verba-folio-sync.json")
-        self.gist_label = label("Gist ID")
-        form.addRow(self.gist_label, self.gist_input)
-
-        self.repo_input = QLineEdit(saved.get("repo", ""))
-        self.repo_input.setPlaceholderText("owner/repo（例如 alice/verba-folio-data，请先在 GitHub 建好私有仓库）")
-        self.repo_label = label("私有仓库")
-        form.addRow(self.repo_label, self.repo_input)
-
-        self.branch_input = QLineEdit(saved.get("branch", "main") or "main")
-        self.branch_label = label("分支")
-        form.addRow(self.branch_label, self.branch_input)
-
+        self.repo_input.setPlaceholderText("owner/repo")
+        self.inputs["url"].setPlaceholderText("https://")
+        self.inputs["path"].setPlaceholderText(DEFAULT_REPO_PATH)
+        self.gist_input.setPlaceholderText("首次同步可留空")
         card_body.addLayout(form)
         layout.addWidget(card)
 
         self.account_label = label(
-            f"已验证账号：@{saved['user']}" if saved.get("user") else "尚未验证 GitHub 账号；请填写 Token 后点击「验证并保存」。",
+            "凭据使用 Windows DPAPI 保存至本机。",
             "Muted",
         )
         layout.addWidget(self.account_label)
@@ -329,98 +328,116 @@ class CloudSyncDialog(BackgroundDialog):
         layout.addLayout(toolbar(self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn, self.web_btn, None))
         layout.addStretch(1)
 
+        self._load_mode(saved)
         self.mode_choice.currentIndexChanged.connect(self._toggle_mode_fields)
-        self._toggle_mode_fields()
+        self.mode_choice.setFocus()
+        if quick:
+            QTimer.singleShot(0, self.two_way_sync)
+
+    def _load_mode(self, saved):
+        for name, field in self.inputs.items():
+            value = saved.get(name, "")
+            if name == "token" and "token" not in saved:
+                try:
+                    value = protect(saved.get("token_enc", ""), decrypt=True)
+                except OSError as error:
+                    self.status.setText(str(error))
+            field.setText(value)
+        specific = {
+            "gist": ("gist_id",), "repo": ("repo", "branch"),
+            "gitee_repo": ("repo", "branch", "path"), "webdav": ("url", "username", "path"),
+            "custom_http": ("url",),
+        }
+        for name, field in self.inputs.items():
+            visible = name == "token" or name in specific[self.mode]
+            field.setVisible(visible)
+            self.field_names[name].setVisible(visible)
+        self.field_names["token"].setText({
+            "webdav": "应用密码", "gitee_repo": "Gitee 私人令牌", "custom_http": "Bearer Token（可选）",
+        }.get(self.mode, "GitHub Token"))
+        self.branch_input.setPlaceholderText("master" if self.mode == "gitee_repo" else "main")
+        github = self.mode not in ADDITIONAL_MODES
+        self.create_token_btn.setVisible(github)
+        self.create_token_btn.setText("创建仓库 Token ↗" if self.mode == "repo" else "创建 Gist Token ↗")
+        self.new_repo_btn.setVisible(self.mode == "repo")
+        self.guide_hint.setText({
+            "gist": "创建带 gist 权限的令牌。首次双向同步会自动创建或定位私密 Gist。",
+            "repo": "先建立私有仓库，使用带 repo 权限的令牌和对应分支。",
+            "webdav": "填写目录或 JSON 文件地址、用户名和应用密码。网页端连接同一服务时需要开放 CORS。",
+            "gitee_repo": "先在 Gitee 建立私有仓库并初始化分支，使用具备读写权限的私人令牌。",
+            "custom_http": "填写能接收 GET / PUT JSON 的 HTTPS 端点。若服务器设置了认证，请填写 Bearer Token。",
+        }[self.mode])
+        self.account_label.setText(f"已验证账号 @{saved['user']}" if saved.get("user") else "凭据使用 Windows DPAPI 保存至本机。")
 
     def _toggle_mode_fields(self):
-        is_repo = (self.mode_choice.currentData() or "gist") == "repo"
-        self.gist_label.setVisible(not is_repo)
-        self.gist_input.setVisible(not is_repo)
-        self.repo_label.setVisible(is_repo)
-        self.repo_input.setVisible(is_repo)
-        self.branch_label.setVisible(is_repo)
-        self.branch_input.setVisible(is_repo)
-        self.new_repo_btn.setVisible(is_repo)
-        if is_repo:
-            self.create_token_btn.setText("创建仓库 Token (repo) ↗")
-            self.token_link_btn.setText("获取仓库 Token (repo) ↗")
-            self.guide_hint.setText(
-                "1. 先在 GitHub 新建一个 Private 仓库（可点右上角「新建私有仓库」），再点「创建仓库 Token」生成带 repo 权限的令牌。\n"
-                "2. 粘贴 Token，填写 owner/repo 和分支（默认 main），点「验证并保存」。\n"
-                "3. 点「双向同步（推荐）」，再点右下角「打开网页版」填入同一 Token 与仓库即可互通。"
-            )
-        else:
-            self.create_token_btn.setText("创建 Gist Token (gist) ↗")
-            self.token_link_btn.setText("获取 Gist Token (gist) ↗")
-            self.guide_hint.setText(
-                "1. 点「创建 Gist Token」打开 GitHub，拉到页面底部点 Generate token，复制 ghp_ 开头的令牌（只显示一次）。\n"
-                "2. 粘贴到下方 GitHub Token，Gist ID 留空，点「验证并保存」。\n"
-                "3. 点「双向同步（推荐）」自动创建私密 verba-folio-sync.json；点右下角「打开网页版」填入同一 Token 即可互通。"
-            )
+        self.drafts[self.mode] = {**self._config(), "token": self.token_input.text()}
+        self.mode = self.mode_choice.currentData()
+        stored = self.window.prefs.get("cloud_sync") or {}
+        saved = stored.get("profiles", {}).get(self.mode, {}) if self.mode in ADDITIONAL_MODES else stored
+        self._load_mode(self.drafts.get(self.mode, saved))
 
     def _config(self):
-        saved = dict(self.window.prefs.get("cloud_sync") or {})
-        return {
-            "mode": self.mode_choice.currentData() or "gist",
-            "gist_id": self.gist_input.text().strip(),
-            "repo": self.repo_input.text().strip(),
-            "branch": self.branch_input.text().strip() or "main",
-            "path": saved.get("path") or DEFAULT_REPO_PATH,
-            "user": saved.get("user", ""),
-        }
+        values = {key: field.text().strip() for key, field in self.inputs.items() if key != "token"}
+        stored = self.window.prefs.get("cloud_sync") or {}
+        profile = stored.get("profiles", {}).get(self.mode, {}) if self.mode in ADDITIONAL_MODES else stored
+        values.update(mode=self.mode, user=profile.get("user", ""), path=values["path"] or DEFAULT_REPO_PATH)
+        values["branch"] = values["branch"] or ("master" if self.mode == "gitee_repo" else "main")
+        return values
 
     def _persist(self, cfg, token, *, user=None, gist_id=None):
         stored = dict(self.window.prefs.get("cloud_sync") or {})
-        stored.update({
-            "mode": cfg["mode"],
-            "gist_id": gist_id if gist_id is not None else cfg["gist_id"],
-            "repo": cfg["repo"],
-            "branch": cfg["branch"],
-            "path": cfg.get("path") or DEFAULT_REPO_PATH,
-        })
+        mode = cfg["mode"]
+        old = stored.get("profiles", {}).get(mode, {}) if mode in ADDITIONAL_MODES else stored
+        config = {**cfg, "token_enc": old.get("token_enc", "")}
+        if token or config["token_enc"]:
+            config["token_enc"] = protect(token)
         if user is not None:
-            stored["user"] = user
-        clean_token = token.strip()
-        if clean_token:
-            stored["token_enc"] = protect(clean_token)
+            config["user"] = user
+        if gist_id is not None:
+            config["gist_id"] = gist_id
+            self.gist_input.setText(gist_id)
+        if mode in ADDITIONAL_MODES:
+            stored["profiles"] = {**stored.get("profiles", {}), mode: config}
+            stored["mode"] = mode
+        else:
+            stored.update(config)
         self.window.prefs["cloud_sync"] = stored
         self.window.save_prefs()
-        if stored.get("gist_id") and self.gist_input.text().strip() != stored["gist_id"]:
-            self.gist_input.setText(stored["gist_id"])
-        return stored
+        self.window.refresh_cloud_badge()
+        return config
 
-    def _require_token(self):
+    def _prepare_connection(self):
         token = self.token_input.text().strip()
-        if not token:
-            raise RuntimeError("请先填写 GitHub Personal Access Token。")
-        return token
+        if not token and self.mode != "custom_http":
+            raise ValueError("请填写此通道的应用密码或令牌。")
+        cfg = self._config()
+        validate_cloud_config(cfg, token)
+        return self._persist(cfg, token), token
 
     def set_busy(self, busy):
-        for btn in (self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn):
+        for btn in (self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn, self.mode_choice, *self.inputs.values()):
             btn.setEnabled(not busy)
 
     def verify_and_save(self):
         try:
-            token = self._require_token()
-        except RuntimeError as error:
+            cfg, token = self._prepare_connection()
+        except (ValueError, OSError) as error:
             self.status.setText(str(error))
             return
-        cfg = self._config()
-        self.run_job(lambda progress, stop: verify_token(token), lambda info: self._verified(cfg, token, info))
+        self.run_job(lambda progress, stop: verify_remote(cfg, token), lambda info: self._verified(cfg, token, info))
 
     def _verified(self, cfg, token, info):
         login = info.get("login") or ""
         self._persist(cfg, token, user=login)
-        self.account_label.setText(f"已验证账号：@{login}（设置已加密保存至本机）")
-        self.status.setText("GitHub 身份验证成功。")
+        self.account_label.setText(f"已验证账号 @{login}" if login else "设置已保存至本机。")
+        self.status.setText("连接验证成功。")
 
     def pull_only(self):
         try:
-            token = self._require_token()
-        except RuntimeError as error:
+            cfg, token = self._prepare_connection()
+        except (ValueError, OSError) as error:
             self.status.setText(str(error))
             return
-        cfg = self._persist(self._config(), token)
         self.run_job(lambda progress, stop: pull_remote(cfg, token), lambda res: self._pulled(cfg, token, res))
 
     def _pulled(self, cfg, token, remote):
@@ -442,12 +459,11 @@ class CloudSyncDialog(BackgroundDialog):
 
     def push_only(self):
         try:
-            token = self._require_token()
-        except RuntimeError as error:
+            cfg, token = self._prepare_connection()
+        except (ValueError, OSError) as error:
             self.status.setText(str(error))
             return
         try:
-            cfg = self._persist(self._config(), token)
             payload = build_sync_payload(self.window, user_login=cfg.get("user", ""))
         except Exception as error:
             self.status.setText(f"无法准备上传的学习记录。{error}")
@@ -457,16 +473,15 @@ class CloudSyncDialog(BackgroundDialog):
     def _pushed(self, cfg, token, result):
         if result.get("gist_id"):
             self._persist(cfg, token, gist_id=result["gist_id"])
-        target = result.get("repo") or f"Gist {result.get('gist_id', '')[:8]}"
-        self.status.setText(f"已将本机最新记录上传至 GitHub（{target}），网页端登录同一账号即可读取。")
+        target = self.mode_choice.currentText()
+        self.status.setText(f"已将本机最新记录上传至{target}。")
 
     def two_way_sync(self):
         try:
-            token = self._require_token()
-        except RuntimeError as error:
+            cfg, token = self._prepare_connection()
+        except (ValueError, OSError) as error:
             self.status.setText(str(error))
             return
-        cfg = self._persist(self._config(), token)
         self.run_job(lambda progress, stop: pull_remote(cfg, token), lambda res: self._finish_two_way(cfg, token, res))
 
     def _finish_two_way(self, cfg, token, remote):
@@ -476,18 +491,20 @@ class CloudSyncDialog(BackgroundDialog):
             remote_payload = remote.get("payload")
             stats = apply_remote_payload(self.window, remote_payload)
             merged_payload = build_sync_payload(self.window, user_login=cfg.get("user", ""), existing_remote=remote_payload)
+            digest = sync_digest(build_sync_payload(self.window))
         except Exception as error:
             self.status.setText(f"双向同步未完成。{error}")
             return
         self.run_job(
-            lambda progress, stop: push_remote(cfg, token, merged_payload, sha=remote.get("sha")),
-            lambda res: self._two_way_done(cfg, token, stats, res),
+            lambda progress, stop: push_remote(cfg, token, merged_payload, sha=remote.get("sha"), remote=remote),
+            lambda res: self._two_way_done(cfg, token, stats, res, digest),
         )
 
-    def _two_way_done(self, cfg, token, stats, result):
+    def _two_way_done(self, cfg, token, stats, result, digest):
         if result.get("gist_id"):
-            self._persist(cfg, token, gist_id=result["gist_id"])
-        target = result.get("repo") or f"Gist {result.get('gist_id', '')[:8]}"
+            cfg = self._persist(cfg, token, gist_id=result["gist_id"])
+        self.window.mark_cloud_synced(cfg, digest)
+        target = self.mode_choice.currentText()
         if stats.get("merged"):
             pending = " 真题记录保留在云端，准备题库后可再次同步。" if stats["study_pending"] else ""
             self.status.setText(

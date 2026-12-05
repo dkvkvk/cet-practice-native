@@ -6,6 +6,7 @@ import csv
 import os
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence, QRawFont, QShortcut
@@ -15,7 +16,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication
 
 from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage, JsonPaperPackage
-from cloud_sync import export_local_backup, import_local_backup, loaded_web_records, review_mastery, set_review_mastery
+from cloud_sync import (build_sync_payload, cloud_profile, cloud_target, export_local_backup, import_local_backup,
+                        loaded_web_records, review_mastery, set_review_mastery, sync_digest, web_records_path)
 from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
 from sync_help import SyncHelp, WEB_SYNC_URL
 from ambient_audio import AmbientAudio, PRESETS as AMBIENT_PRESETS
@@ -23,7 +25,7 @@ from command_palette import Command, CommandPalette
 from focus_timer import FocusDialog
 from assistant import AssistantMiniPopup, AssistantPanel, ChatStore
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
-from ui import (AppStyle, ChoiceBox, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
+from ui import (AppStyle, ChoiceBox, reading_scale_choice, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
                 label, menu_button, metric_strip, navigation_icon, opened_file, reader, resolved_fonts, scroll_body,
                 set_rows, stylesheet, table, theme_colors, toolbar)
 from tools_dialogs import CloudSyncDialog, LanDialog, UpdateDialog
@@ -745,6 +747,9 @@ class Preferences(QWidget):
         self.theme_choice.addItem("浅色", "light")
         self.theme_choice.addItem("墨砚暗色", "dark")
         self.theme_choice.addItem("跟随系统", "system")
+        self.reading_scale = reading_scale_choice(window.book.study.setting("reading_scale"))
+        self.reading_scale.activated.connect(
+            lambda _: window.study_action(lambda: window.book.study.set_setting("reading_scale", self.reading_scale.currentData())))
         self.exam_choice = ChoiceBox()
         self.exam_choice.setAccessibleName("考试范围")
         for key, name in EXAMS.items():
@@ -755,6 +760,7 @@ class Preferences(QWidget):
         general_rows = (
             ("视觉预设", self.preset_choice),
             ("明暗模式", self.theme_choice),
+            ("阅读字号", self.reading_scale),
             ("考试范围", self.exam_choice),
             ("原卷 PDF 目录", pdf_button),
         )
@@ -831,7 +837,7 @@ class Preferences(QWidget):
         content.addLayout(toolbar(button("导出本地备份 JSON", self.export_backup, "Primary"),
                                   button("导入并合并本地备份 JSON", self.import_backup),
                                   button("局域网同步", window.show_lan), None))
-        content.addLayout(toolbar(button("GitHub 云端同步（网页互通）", window.show_cloud_sync, "Primary"),
+        content.addLayout(toolbar(button("云端同步（网页互通）", window.show_cloud_sync, "Primary"),
                                   button("打开网页版「云端互通」↗", lambda: QDesktopServices.openUrl(QUrl(WEB_SYNC_URL))),
                                   button("数据互传帮助", lambda: window.show_sync_help("overview"), "Quiet"), None))
         content.addStretch(1)
@@ -883,6 +889,7 @@ class Preferences(QWidget):
         p_idx = self.preset_choice.findData(preset)
         self.preset_choice.setCurrentIndex(p_idx if p_idx >= 0 else 0)
         self.theme_choice.setCurrentIndex(self.theme_choice.findData(self.window.book.study.setting("theme_mode")))
+        self.reading_scale.setCurrentIndex(self.reading_scale.findData(self.window.book.study.setting("reading_scale")))
         self.exam_choice.setCurrentIndex(self.exam_choice.findData(self.window.exam))
         stored_fonts = self.window.prefs.get("fonts") or {}
         for role, box_widget in self.font_choices.items():
@@ -977,6 +984,9 @@ class Window(QMainWindow):
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
         sidebar, sidebar_body = box("Sidebar", 16, 4)
+        self.sidebar = sidebar
+        self.zen = bool(self.prefs.get("zen"))
+        self.practice_dialog = None
         sidebar.setFixedWidth(226)
         brand_box, brand_layout = box("Flat", 4, 2)
         brand_layout.addWidget(label("素笺研习", "Brand"))
@@ -1018,11 +1028,24 @@ class Window(QMainWindow):
         sidebar_body.addSpacing(5)
         self.status = label("词卡可离线使用", "Muted")
         sidebar_body.addWidget(self.status)
+        self.cloud_badge = label("", "Muted")
+        self.cloud_quick = button("立即同步", lambda: self.show_cloud_sync(quick=True), "Quiet")
+        sidebar_body.addWidget(self.cloud_badge)
+        sidebar_body.addWidget(self.cloud_quick)
+        self._cloud_fingerprint = None
+        self._cloud_digest = ""
+        sync_timer = QTimer(self)
+        sync_timer.setInterval(1800)
+        sync_timer.timeout.connect(self.refresh_cloud_badge)
+        sync_timer.start()
         sidebar_body.addWidget(label(f"本地学习 · v{VERSION}", "Muted"))
         shell.addWidget(sidebar)
         self.stack = QStackedWidget()
         self.papers = Papers(self)
         self.words = VocabularyPage(self.book, self.open_context, self.show_assistant)
+        self.words.zen_button.clicked.connect(self.toggle_zen)
+        self.words.zen_focus.clicked.connect(self.open_focus)
+        self.words.zen_ambient.clicked.connect(self.open_ambient)
         self.review = Review(self)
         self.report = Report(self)
         self.preferences = Preferences(self)
@@ -1035,13 +1058,15 @@ class Window(QMainWindow):
             self.stack.addWidget(page)
         shell.addWidget(self.stack, 1)
         self.setCentralWidget(main)
-        for sequence, action in (("Ctrl+K", self.open_commands), ("?", self.show_shortcuts)):
+        for sequence, action in (("Ctrl+K", self.open_commands), ("Ctrl+Shift+Z", self.toggle_zen), ("?", self.show_shortcuts)):
             shortcut = QShortcut(QKeySequence(sequence), self)
             shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
             shortcut.setAutoRepeat(False)
             shortcut.activated.connect(action)
             if sequence == "?":
                 self.shortcut_help = shortcut
+            elif sequence == "Ctrl+Shift+Z":
+                self.shortcut_zen = shortcut
         QApplication.instance().focusChanged.connect(self.update_shortcut_focus)
         if self.prefs.get("dark") and "theme_mode" not in self.book.study.data["settings"]:
             self.book.study.set_setting("theme_mode", "dark")
@@ -1052,6 +1077,7 @@ class Window(QMainWindow):
             save=False,
         )
         self.go("today")
+        self.refresh_cloud_badge()
         QTimer.singleShot(0, self.setFocus)
         if self.content.bank_ready():
             QTimer.singleShot(50, self.prepare)
@@ -1144,9 +1170,73 @@ class Window(QMainWindow):
         LanDialog(self).exec()
         self.go(self.current)
 
-    def show_cloud_sync(self):
-        CloudSyncDialog(self).exec()
+    def show_cloud_sync(self, *, quick=False):
+        dialog = CloudSyncDialog(self, quick=quick)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
         self.go(self.current)
+        self.refresh_cloud_badge()
+
+    def refresh_cloud_badge(self):
+        target = cloud_target(cloud_profile(self.prefs))
+        checkpoint = self.prefs.get("cloud_checkpoints", {}).get(target)
+        pending = False
+        if target:
+            database = self.content.database
+            paths = [self.book.path, self.book.study.path, web_records_path(self),
+                     database, database.with_name(database.name + "-wal")]
+            signature = []
+            for path in paths:
+                try:
+                    stat = path.stat()
+                    signature.append((stat.st_mtime_ns, stat.st_size))
+                except OSError:
+                    signature.append(None)
+            fingerprint = (signature, bool(self.api.client))
+            if fingerprint != self._cloud_fingerprint:
+                try:
+                    self._cloud_digest = sync_digest(build_sync_payload(self))
+                    self._cloud_fingerprint = fingerprint
+                except (OSError, RuntimeError, ValueError):
+                    pass
+            pending = bool(self._cloud_digest and self._cloud_digest != (checkpoint or {}).get("digest"))
+        self.cloud_badge.setText("● 有未同步变更" if pending else "云端同步完成" if checkpoint else "")
+        self.cloud_quick.setVisible(pending)
+
+    def mark_cloud_synced(self, cfg, digest):
+        target = cloud_target(cfg)
+        if target:
+            self.prefs.setdefault("cloud_checkpoints", {})[target] = {"digest": digest, "at": int(time.time())}
+            self.save_prefs()
+        self._cloud_fingerprint = None
+        self.refresh_cloud_badge()
+
+    def apply_zen(self):
+        active = self.zen and self.current == "words"
+        self.sidebar.setVisible(not active)
+        self.words.set_zen(active)
+
+    def toggle_zen(self):
+        current = QApplication.activeWindow()
+        if isinstance(current, Practice):
+            current.toggle_zen()
+        elif current is self or current is None:
+            if self.current != "words":
+                self.go("words")
+            self.set_zen_preference(not self.zen)
+            self.apply_zen()
+
+    def set_zen_preference(self, enabled):
+        self.zen = self.prefs["zen"] = enabled
+        self.save_prefs()
+
+    def refresh_focus_status(self, text):
+        self.focus_button.setText(text)
+        self.words.zen_focus.setText(text)
+        if self.practice_dialog is not None:
+            self.practice_dialog.zen_focus.setText(text)
 
     def show_sync_help(self, topic="overview"):
         SyncHelp(self, topic=topic).exec()
@@ -1246,6 +1336,8 @@ class Window(QMainWindow):
         if self.current == "settings":
             choice = self.preferences.theme_choice
             choice.setCurrentIndex(choice.findData(self.book.study.setting("theme_mode")))
+            scale = self.preferences.reading_scale
+            scale.setCurrentIndex(scale.findData(self.book.study.setting("reading_scale")))
         self.apply_appearance(save=False)
 
     def cycle_theme(self):
@@ -1259,7 +1351,11 @@ class Window(QMainWindow):
         if self.ambient.requested != "off" and self.ambient.requested != sound:
             self.ambient.stop()
         self.ambient.set_volume(self.book.study.setting("ambient_volume"))
-        self.ambient_button.setText(AMBIENT_PRESETS[self.ambient.playing] if self.ambient.playing != "off" else "专注白噪音")
+        text = AMBIENT_PRESETS[self.ambient.playing] if self.ambient.playing != "off" else "专注白噪音"
+        self.ambient_button.setText(text)
+        self.words.zen_ambient.setText(text)
+        if self.practice_dialog is not None:
+            self.practice_dialog.zen_ambient.setText(text)
 
     def play_ambient(self, sound):
         self.book.study.set_setting("ambient_sound", sound)
@@ -1280,7 +1376,7 @@ class Window(QMainWindow):
         if self.focus_dialog is None:
             self.focus_dialog = FocusDialog(self)
         if not self.focus_dialog.isVisible():
-            self.focus_dialog.open_panel()
+            self.focus_dialog.open_panel(QApplication.activeWindow() or self)
 
     def open_ambient(self):
         dialog = QDialog(QApplication.activeWindow() or self)
@@ -1333,6 +1429,7 @@ class Window(QMainWindow):
         self.ambient.changed.connect(refresh)
         refresh()
         try:
+            preset.setFocus()
             dialog.exec()
         finally:
             self.ambient.changed.disconnect(refresh)
@@ -1377,6 +1474,7 @@ class Window(QMainWindow):
         pages.append(Command("云端互通", "栏目", self.show_cloud_sync, "sync"))
         actions = [
             Command("番茄专注钟", "动作", self.open_focus, "focus pomodoro 计时"),
+            Command("切换沉浸书斋", "动作", self.toggle_zen, "zen 沉浸 专注"),
             Command("切换主题", "动作", self.cycle_theme, "theme 暗色 浅色"),
             Command("开始错题重练", "动作", self.redo_command, "redo"),
             Command("开关专注白噪音", "动作", self.toggle_ambient, "ambient white noise"),
@@ -1409,18 +1507,20 @@ class Window(QMainWindow):
             chosen = dialog.chosen if dialog.exec() else None
         finally:
             dialog.deleteLater()
+        if focus and focus.isVisible():
+            parent.activateWindow()
+            QApplication.setActiveWindow(parent)
+            focus.setFocus(Qt.FocusReason.ShortcutFocusReason)
         if chosen:
             if isinstance(parent, Practice) and chosen.kind != "动作" and not parent.close():
                 return
             chosen.run()
-        elif focus:
-            parent.activateWindow()
-            QApplication.setActiveWindow(parent)
-            focus.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     @Slot(QWidget, QWidget)
     def update_shortcut_focus(self, _, current):
-        self.shortcut_help.setEnabled(not isinstance(current, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox)))
+        editable = isinstance(current, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, ChoiceBox))
+        self.shortcut_help.setEnabled(not editable)
+        self.shortcut_zen.setEnabled(not editable)
 
     def show_shortcuts(self):
         parent = QApplication.activeWindow() or self
@@ -1429,7 +1529,8 @@ class Window(QMainWindow):
         body = QVBoxLayout(dialog)
         body.setContentsMargins(18, 16, 18, 16)
         body.addWidget(label("快捷键", "Heading"))
-        for key, name in (("Ctrl / ⌘ + K", "打开命令面板"), ("Ctrl+J", "朗读"), ("Ctrl+V", "切换默写"),
+        for key, name in (("Ctrl / ⌘ + K", "打开命令面板"), ("Ctrl / ⌘ + Shift + Z", "切换沉浸书斋"),
+                          ("Enter", "结算后续练"), ("Ctrl+J", "朗读"), ("Ctrl+V", "切换默写"),
                           ("Tab", "按住偷看"), ("Esc", "关闭面板"), ("?", "打开快捷键速查")):
             body.addWidget(label(f"{key}  ·  {name}"))
         body.addLayout(toolbar(None, button("关闭", dialog.accept)))
@@ -1464,6 +1565,7 @@ class Window(QMainWindow):
         if section == "assistant":
             self.assistant_panel()
         self.stack.setCurrentWidget(page)
+        self.apply_zen()
         if section in {"papers", "listening"}:
             self.papers.reload(section == "listening", reset=False)
         elif section in {"review", "report"}:
@@ -1591,10 +1693,11 @@ class Window(QMainWindow):
         return self.api.client is not None
 
     def practice(self, sid):
-        dialog = Practice(self, sid)
+        dialog = self.practice_dialog = Practice(self, sid)
         try:
             dialog.exec()
         finally:
+            self.practice_dialog = None
             dialog.deleteLater()
         self.go(self.current)
 

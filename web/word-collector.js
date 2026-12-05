@@ -19,6 +19,7 @@
       hideCollector: hide,
     });
     const collect = () => {
+      if (root.querySelector("dialog[open]")) return;
       const selection = window.getSelection();
       if (!selection.rangeCount || selection.isCollapsed) {
         if (!panel.contains(document.activeElement)) hide();
@@ -53,7 +54,8 @@
       panel.hidden = false;
       const width = panel.offsetWidth, height = panel.offsetHeight;
       panel.style.left = Math.max(8, Math.min(innerWidth - width - 8, box.left)) + "px";
-      panel.style.top = (box.bottom + height + 8 <= innerHeight ? box.bottom + 6 : Math.max(8, box.top - height - 6)) + "px";
+      const top = box.bottom + height + 8 <= innerHeight ? box.bottom + 6 : box.top - height - 6;
+      panel.style.top = Math.max(8, Math.min(innerHeight - height - 8, top)) + "px";
       const fill = (entry) => {
         if (!entry || current !== card) return;
         card.usphone ||= entry.usphone;
@@ -67,8 +69,8 @@
     for (const control of panel.querySelectorAll("[data-mark-color]")) control.onclick = () => {
       if (current?.anchor) highlights.write({ ...current.anchor, color: control.dataset.markColor, note: "", deleted: false });
     };
-    panel.querySelector("[data-highlight-note]").onclick = () => {
-      if (current?.anchor) highlights.edit(current.anchor);
+    panel.querySelector("[data-highlight-note]").onclick = (event) => {
+      if (current?.anchor) highlights.edit(current.anchor, event.currentTarget);
     };
     meaning.oninput = () => { if (current) current.edited = true; };
     panel.querySelector("[data-preview-word]").onclick = () => {
@@ -92,7 +94,7 @@
       showToast("已收入生词本");
     };
     root.onpointerup = (event) => {
-      if (panel.contains(event.target)) return;
+      if (panel.contains(event.target) || root.querySelector("dialog[open]")) return;
       if (!event.target.closest("[data-word-source]")) { hide(); return; }
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(collect);
@@ -101,7 +103,7 @@
       if (event.target.closest("[data-word-source]")) collect();
     };
     root.onkeydown = (event) => {
-      if (event.key === "Escape" && !panel.hidden) {
+      if (event.key === "Escape" && !panel.hidden && !root.querySelector("dialog[open]")) {
         hide();
         event.stopPropagation();
       }

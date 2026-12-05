@@ -49,11 +49,58 @@ async function assistantFixture(request, response) {
   response.end(Buffer.concat([encoded.subarray(split), Buffer.from("data: [DONE]\n\n")]));
 }
 
+async function storageFixture(request, response, url, saved) {
+  const method = request.method;
+  const origin = request.headers.origin;
+  const headers = { "Content-Type": "application/json", "Access-Control-Allow-Origin": origin || "*",
+    "Access-Control-Allow-Methods": "GET, PUT, POST, OPTIONS, PROPFIND",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, If-Match, Depth",
+    "Access-Control-Expose-Headers": "ETag" };
+  const json = (status, data = null) => response.writeHead(status, headers).end(data === null ? undefined : JSON.stringify(data));
+  if (method === "OPTIONS") return json(204);
+  const key = url.pathname;
+  const gitee = key.startsWith("/mock-sync/gitee/");
+  const dav = key.startsWith("/mock-sync/webdav/");
+  if (dav && request.headers.authorization !== "Basic " + Buffer.from("student:dav-password").toString("base64")) return json(401);
+  if (!gitee && !dav && request.headers.authorization !== "Bearer http-secret") return json(401);
+  if (method === "PROPFIND") return json(207);
+  if (gitee && method === "GET" && url.searchParams.get("access_token") !== "gitee-secret") return json(401);
+  if (key.endsWith("/user")) return json(200, { login: "student" });
+  const previous = saved.get(key);
+  if (previous) headers.ETag = previous.etag;
+  if (method === "GET") {
+    if (!previous) return json(404);
+    return gitee ? json(200, { sha: previous.etag, content: Buffer.from(JSON.stringify(previous.data)).toString("base64") })
+      : json(200, previous.data);
+  }
+  let body = "";
+  for await (const part of request) body += part;
+  const value = JSON.parse(body);
+  if (gitee) {
+    if (value.branch !== "master" || value.access_token !== "gitee-secret") return json(403);
+    if (previous ? method !== "PUT" || value.sha !== previous.etag : method !== "POST") return json(409);
+  } else if (previous && request.headers["if-match"] !== previous.etag) {
+    return json(412);
+  }
+  const data = gitee ? JSON.parse(Buffer.from(value.content, "base64")) : value;
+  saved.set(key, { data, etag: `"r${++storageFixture.revision}"` });
+  return json(204);
+}
+storageFixture.revision = 0;
+
 function server() {
   const site = createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://127.0.0.1").pathname;
     if (pathname === "/mock-model/v1/chat/completions" && request.method === "POST") {
       await assistantFixture(request, response).catch((error) => {
+        console.error(error);
+        if (!response.headersSent) response.writeHead(500);
+        response.end();
+      });
+      return;
+    }
+    if (pathname.startsWith("/mock-sync/")) {
+      await storageFixture(request, response, new URL(request.url, "http://127.0.0.1"), site.syncFiles).catch((error) => {
         console.error(error);
         if (!response.headersSent) response.writeHead(500);
         response.end();
@@ -80,6 +127,7 @@ function server() {
       response.writeHead(404).end();
     }
   });
+  site.syncFiles = new Map();
   return site;
 }
 
@@ -283,7 +331,7 @@ async function run(browser, base, viewport, useMobile = false) {
     assert.match(await page.locator(".vocab-report-metrics").innerText(), /0 分/);
     assert.match(await page.locator(".vocab-errors").innerText(), /echo[\s\S]*c → x ×1/);
     await checkLayout(page, [".vocab-report-metrics", "#vocab-retry", "#vocab-dictate"]);
-    await mode("仅用本章错词重练").click();
+    await mode("重练本轮错词").click();
     await page.getByText("本轮 0 / 1 · 0 次错按").waitFor();
     await page.keyboard.type("echo");
     await report.waitFor();
@@ -633,8 +681,9 @@ async function checkShellUpdate(browser, base, site) {
     await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
     await page.goto(base + "?page=today");
     await page.waitForFunction(() => navigator.serviceWorker.controller);
+    assert.equal(await page.locator("#update-notice").isVisible(), false);
     site.nextDeployment = true;
-    await page.reload();
+    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await page.waitForFunction(() => {
       Promise.all([caches.keys(), navigator.serviceWorker.getRegistration()]).then(([allKeys, registration]) => {
         const keys = allKeys.filter((key) => key.startsWith("verba-folio-shell:"));
@@ -644,6 +693,9 @@ async function checkShellUpdate(browser, base, site) {
       });
       return window.nextShellReady;
     });
+    await page.locator("#update-notice").waitFor();
+    await page.getByRole("button", { name: "稍后", exact: true }).click();
+    await page.locator("#update-notice").waitFor({ state: "hidden" });
     await context.setOffline(true);
     await page.reload();
     assert.equal(await page.locator('meta[name="shell-test-build"]').getAttribute("content"), "next");
@@ -1229,6 +1281,144 @@ async function checkVersion31(browser, base, viewport, useMobile) {
   }
 }
 
+async function checkVersion32(browser, base, site, viewport, useMobile) {
+  const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8500);
+  const nav = (name) => navigate(page, name, useMobile);
+  const find = (selector) => page.locator(selector);
+  const badge = find(useMobile ? "#mobile-sync-badge" : "#sync-badge");
+  const tag = String(viewport.width);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    await context.route("https://gitee.com/api/v5/**", async (route) => {
+      const url = new URL(route.request().url());
+      const result = await route.fetch({ url: base + "mock-sync/gitee" + url.pathname + url.search });
+      await route.fulfill({ response: result });
+    });
+    await page.addInitScript(() => {
+      const key = "verba_folio_web_state_v1";
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+        onboardingVersion: 99, starterVocabLoaded: true, starterPhonesVersion: 1,
+        snapshot: { vocabulary: [{ term: "echo", meaning: "回声" }] },
+      }));
+    });
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.goto(base + "?page=sync");
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    for (const [mode, path, secret] of [
+      ["webdav", `/mock-sync/webdav/${tag}/`, "dav-password"],
+      ["gitee_repo", `/mock-sync/gitee/api/v5/repos/student/study-${tag}/contents/notes/folio.json`, "gitee-secret"],
+      ["custom_http", `/mock-sync/http/${tag}`, "http-secret"],
+    ]) {
+      await find("#cloud-mode").selectOption(mode);
+      assert.equal(await find("#cloud-token").inputValue(), "");
+      await find("#cloud-token").fill(secret);
+      if (mode === "gitee_repo") {
+        await find("#cloud-repo").fill("student/study-" + tag);
+        await find("#cloud-path").fill("notes/folio.json");
+      } else {
+        await find("#cloud-url").fill(new URL(path, base).href);
+        if (mode === "webdav") await find("#cloud-username").fill("student");
+      }
+      await find("#cloud-verify-btn").click();
+      await find("#cloud-status-line").filter({ hasText: "连接验证成功" }).waitFor();
+      await find("#cloud-sync-btn").click();
+      await find("#cloud-status-line").filter({ hasText: "双向互通完成" }).waitFor();
+      const target = mode === "webdav" ? path + "verba-folio-sync.json" : path;
+      const uploaded = site.syncFiles.get(target).data;
+      assert.equal(uploaded.version, "3.2.0");
+      assert.doesNotMatch(JSON.stringify(uploaded), /dav-password|gitee-secret|http-secret/);
+
+      await nav("书斋设置");
+      const scale = find("#settings-reading-scale");
+      await scale.selectOption(await scale.inputValue() === "large" ? "compact" : "large");
+      await badge.filter({ hasText: "有未同步变更" }).waitFor();
+      assert.equal(await badge.evaluate((el) => el.classList.contains("sync-pending")), true);
+      await find(useMobile ? "#quick-sync-btn" : "#sidebar [data-quick-sync]").click();
+      await find("#cloud-status-line").filter({ hasText: "双向互通完成" }).waitFor();
+      assert.equal(await badge.evaluate((el) => el.classList.contains("sync-pending")), false);
+      assert.notEqual(site.syncFiles.get(target).data.snapshot.vocab_study.settings.reading_scale.value,
+        uploaded.snapshot.vocab_study?.settings?.reading_scale?.value);
+    }
+
+    await nav("研习案台");
+    const sizes = [];
+    for (const value of ["compact", "normal", "large"]) {
+      await find("#workbench-reading-scale").selectOption(value);
+      sizes.push(await find("#passage-area").evaluate((node) => [parseFloat(getComputedStyle(node).fontSize), parseFloat(getComputedStyle(node).lineHeight)]));
+    }
+    assert.ok(sizes[0].every((value, i) => value < sizes[1][i] && sizes[1][i] < sizes[2][i]));
+    await find("#page-root [data-zen-toggle]").click();
+    await find("#sidebar").waitFor({ state: "hidden" });
+    await find("#zen-toolbar").waitFor();
+    await checkLayout(page, ["#zen-toolbar", "#workbench-reading-scale", "#passage-area", ".question-box"]);
+    await page.goto(base + "?page=workbench");
+    assert.equal(await find("#workbench-reading-scale").inputValue(), "large");
+    await find("#zen-toolbar").waitFor();
+    await page.keyboard.press("Control+Shift+Z");
+    await find("#zen-toolbar").waitFor({ state: "hidden" });
+    await page.emulateMedia({ media: "print" });
+    assert.equal(await find("#sidebar").isVisible(), false);
+    assert.equal(await find("#paper-picker").isVisible(), false);
+    assert.equal(await find(".option-btn").first().isVisible(), true);
+    assert.match(await find(".question-box .print-only").first().innerText(), /答案/);
+    await page.emulateMedia({ media: "screen" });
+
+    for (const [attribute, dialog, first] of [["data-commands", "#commands", "#command-query"],
+      ["data-focus", "#focus-dialog", "#focus-start"], ["data-ambient", "#ambient-dialog", "#ambient-preset"]]) {
+      const trigger = find(`${useMobile ? ".mobile-bar" : "#sidebar"} [${attribute}]`);
+      await trigger.click();
+      assert.equal(await find(first).evaluate((el) => el === document.activeElement), true);
+      await page.keyboard.press("Escape");
+      await find(dialog).waitFor({ state: "hidden" });
+      await page.waitForFunction((selector) => document.querySelector(selector) === document.activeElement,
+        `${useMobile ? ".mobile-bar" : "#sidebar"} [${attribute}]`);
+    }
+    const marked = await find("#passage-area").evaluate((el) => {
+      el.scrollIntoView({ block: "start" });
+      const range = document.createRange();
+      const node = el.firstChild;
+      range.setStart(node, 3);
+      range.setEnd(node, 16);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return range.toString();
+    });
+    assert.ok(marked.length > 0);
+    const annotate = find("[data-highlight-note]");
+    await annotate.click();
+    assert.equal(await find("#highlight-note").evaluate((el) => el === document.activeElement), true);
+    await page.keyboard.type("1 ? 2");
+    assert.equal(await find("#highlight-note").inputValue(), "1 ? 2");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector("[data-highlight-note]") === document.activeElement);
+    await page.keyboard.press("Escape");
+
+    await context.setOffline(true);
+    await badge.filter({ hasText: "离线模式 · 本地可用" }).waitFor();
+    await context.setOffline(false);
+    await badge.filter({ hasNotText: "离线模式" }).waitFor();
+
+    await nav("拾词温故");
+    await find('[data-vocab-mode="quick-flash"]').click();
+    await find("#quick-flip").click();
+    await find('[data-quick-grade="2"]').click();
+    const primary = find("[data-vocab-report-primary]");
+    assert.equal(await primary.innerText(), "重练本轮错词");
+    await page.keyboard.press("Enter");
+    assert.equal(await find(".quick-flip .vocab-word").innerText(), "echo");
+    await find("#page-root [data-zen-toggle]").click();
+    await checkLayout(page, ["#zen-toolbar", ".quick-vocab", ".quick-choices"]);
+    assert.deepEqual(errors, []);
+    console.log(viewport.width + "×" + viewport.height + ": three cloud transports, pending sync, reading scale, Zen, print, offline, focus and Enter passed");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -1253,6 +1443,8 @@ async function main() {
     await checkVersion30Sprint(browser, base, { width: 360, height: 780 }, true);
     await checkVersion31(browser, base, { width: 1366, height: 850 }, false);
     await checkVersion31(browser, base, { width: 360, height: 780 }, true);
+    await checkVersion32(browser, base, site, { width: 1366, height: 850 }, false);
+    await checkVersion32(browser, base, site, { width: 360, height: 780 }, true);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

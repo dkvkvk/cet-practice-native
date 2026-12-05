@@ -40,6 +40,12 @@
 - 可以预先从 [本站的素材发布](https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0) 保存 `cet-question-bank-v1.5.0.zip` 和可选的 `cet-listening-v1.5.0.zip`，也可使用原作者同版本的 Windows `NoAudio` 或 `WithAudio` ZIP。
 - 在试卷库或「设置与备份」点「选择本地素材包」，直接选择 ZIP。可以分别选择题库和听力包。保留 ZIP 在原位置，程序会离线读取需要的资料并缓存。
 
+## v3.2.0 云端互通与沉浸书斋
+
+- 「书斋设置 → 备份与同步 → 云端同步」支持 GitHub Gist、GitHub 私有仓库、WebDAV、Gitee 私有仓库和自定义 HTTP。凭据用 Windows DPAPI 保存。「立即同步」可从侧栏发起双向同步。[通道配置与自建端点](../README.md#多通道云端互通)
+- 研习案台提供紧凑、标准、舒阔三档阅读字号，可同步到 Web。在案台、拾词温故或命令面板切换沉浸书斋，快捷键为 `Ctrl+Shift+Z`。
+- 词汇结算页按 `Enter` 重练错词或续练。网页版的研习案台可按 `Ctrl+P` 打印正文、选项、解析和标注。
+
 ## v3.1.0 专注与速刷
 
 - 从侧栏或命令面板打开番茄钟。完成专注会记录时长，可自动淡出白噪音并播放合成提示音。

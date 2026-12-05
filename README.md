@@ -16,6 +16,13 @@
 | 大学英语六级 | 76 套，最新收录 2026 年 6 月 |
 | 考研英语 | 46 套，涵盖英语一、英语二和早年统考 |
 
+## v3.2.0
+
+- 双端支持五种云端存储通道，新增 WebDAV、Gitee 私有仓库和自定义 HTTP。未同步时可从侧栏或移动端顶栏一键同步。
+- 在研习案台或拾词温故切换沉浸书斋。阅读字号有三档，随学习设置跨端同步。沉浸模式可用 `Ctrl+Shift+Z`（macOS 用 `⌘⇧Z`）或命令面板切换。
+- Web 离线时显示本地可用状态，PWA 更新后可选择刷新。研习案台支持浏览器打印或导出 PDF，保留题目、解析与荧光标注。
+- 拼写、听写、选义和闪卡结算后用 `Enter` 重练本轮错词或继续下一章。
+
 ## v3.1.0
 
 - 番茄专注钟支持预设、自定义、暂停和跳过。自然完成的专注时长可同步，并可在结束时淡出环境音。
@@ -56,8 +63,50 @@
 | AI 学习助手 | 在主界面侧栏打开，顶部选择辅导方式或配置模型，下方写问题并查看对话。题目和词卡可以带入可编辑的上下文，支持流式显示、停止和复制回复。 |
 | AI 复习教练 | 从「今日复习」或「薄弱项报告」打开。勾选后可预览错题与到期词卡汇总，教练按需要读取数据并生成复习安排。 |
 | 局域网同步 | 两台 Windows 电脑使用同一网络。在「书斋设置 → 备份与同步 → 局域网同步」生成配对码，另一端粘贴后交换记录，两端各自确认合并。弹窗内附操作步骤与「局域网同步帮助」。涉及 ESQ 练习时，两台电脑先导入同一份题库。 |
-| 云端互通与网页版 | 桌面版在「书斋设置 → 备份与同步 → GitHub 云端同步」，网页版在「[云端互通](https://dkvkvk.github.io/cet-practice-native/?page=sync)」页面操作。可用 [创建 Gist Token (推荐)](https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync) 或 [创建私有仓库 Token](https://github.com/settings/tokens/new?scopes=repo&description=Verba%20Folio%20Sync) 生成令牌（[管理已有 Token](https://github.com/settings/tokens) / [新建私有仓库](https://github.com/new)），也可不登录直接导出/导入 JSON。两处均内置一键跳转链接、3 步教程与「数据互传帮助」。 |
+| 云端互通与网页版 | 桌面版在「书斋设置 → 备份与同步 → 云端同步」，网页版在「[云端互通](https://dkvkvk.github.io/cet-practice-native/?page=sync)」页面操作。可用 [创建 Gist Token (推荐)](https://github.com/settings/tokens/new?scopes=gist&description=Verba%20Folio%20Sync) 或 [创建私有仓库 Token](https://github.com/settings/tokens/new?scopes=repo&description=Verba%20Folio%20Sync) 生成令牌（[管理已有 Token](https://github.com/settings/tokens) / [新建私有仓库](https://github.com/new)），也可不登录直接导出/导入 JSON。两处均内置一键跳转链接、3 步教程与「数据互传帮助」。 |
 | 软件更新 | 在「设置与备份」点「检查更新」，下载后程序校验文件大小和 SHA-256。确认后打开 Windows 安装程序进行覆盖安装。 |
+
+### 多通道云端互通
+
+两端选择同一个存储目标，点击「双向同步」即可拉取、合并并回传 `verba-folio-sync.json`。侧栏出现「有未同步变更」时，可点击「立即同步」。凭据仅保存在设备上，Windows 使用 DPAPI 加密。
+
+| 通道 | 配置 |
+| --- | --- |
+| GitHub 私密 Gist | 填带 `gist` 权限的令牌。Gist ID 可留空，首次同步自动定位或创建文件。 |
+| GitHub 私有仓库 | 填带 `repo` 权限的令牌、`owner/repo` 和分支（默认 `main`）。 |
+| WebDAV | 填 HTTPS 目录（建议以 `/` 结尾）或 JSON 文件 URL、用户名和应用密码。可修改默认文件名。 |
+| Gitee 私有仓库 | 先创建私有仓库并初始化分支，再填写私人令牌、`owner/repo`、分支（默认 `master`）和文件路径。 |
+| 自定义 HTTP | 填 HTTPS 端点，按需填 Bearer Token。GET 读取 JSON 或返回 404，PUT 接收 UTF-8 JSON。服务端可返回 ETag 并在 `If-Match` 过期时返回 412。 |
+
+URL 不可内嵌凭据。本机测试可用 `http://localhost` 或 `http://127.0.0.1`。网页版需要服务端允许 Pages 来源，并开放 `GET, PUT, OPTIONS`（WebDAV 可加 `PROPFIND`）、允许 `Authorization, Content-Type, If-Match, Depth` 请求头，以及在使用 ETag 时暴露该响应头。Alist、Nextcloud 或反向代理可配置 CORS；也可以使用桌面版直连。
+
+**Cloudflare Worker + KV 示例。** 绑定 `SYNC` 为一个 KV namespace，以 Worker secret 设置 `TOKEN`。示例为一个 HTTPS 端点保存一份档案。KV 最终一致，ETag 检查仅供设备交替同步时发现冲突。多客户端并发写入可改用具备原子条件更新的存储。
+
+```js
+export default { async fetch(req, env) {
+  const headers = { "Access-Control-Allow-Origin": "https://dkvkvk.github.io",
+    "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, If-Match",
+    "Access-Control-Expose-Headers": "ETag", "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store" };
+  const reply = (status, body = null) => new Response(body, { status, headers });
+  if (req.method === "OPTIONS") return reply(204);
+  if (!env.TOKEN || req.headers.get("Authorization") !== `Bearer ${env.TOKEN}`) return reply(401);
+  const { value, metadata } = await env.SYNC.getWithMetadata("folio");
+  if (metadata?.etag) headers.ETag = metadata.etag;
+  if (req.method === "GET") return value === null ? reply(404) : reply(200, value);
+  if (req.method !== "PUT") return reply(405);
+  const match = req.headers.get("If-Match");
+  if (match && match !== headers.ETag) return reply(412);
+  const bytes = await req.arrayBuffer();
+  if (bytes.byteLength > 9 * 1024 * 1024) return reply(413);
+  try { if (JSON.parse(new TextDecoder().decode(bytes))?.format !== "verba-folio-sync-1") return reply(400); }
+  catch { return reply(400); }
+  headers.ETag = `"${crypto.randomUUID()}"`;
+  await env.SYNC.put("folio", bytes, { metadata: { etag: headers.ETag } });
+  return reply(204);
+} };
+```
 
 ## 弱网与离线素材
 
