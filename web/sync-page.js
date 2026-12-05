@@ -52,7 +52,7 @@
       if (!target || !gate.begin(true)) return;
       let completed = false;
       try {
-        const current = () => c.autoSync && sync.cloudTarget(sync.cloudConfig(c)) === target;
+        const current = () => c.autoSync && sync.cloudTarget(sync.cloudConfig(c)) === target && sync.cloudConfig(c).passphrase === cfg.passphrase;
         completed = await synchronize(cfg, undefined, current);
         if (completed && current() && (cfg.mode === "gist" || cfg.mode === "repo")) {
           c.gistId = cfg.gistId || "";
@@ -124,6 +124,9 @@
           <input data-cloud-modes="webdav gitee_repo" id="cloud-path" class="input-control" placeholder="verba-folio-sync.json" />
         </div>
 
+        <label class="row">同步口令（可选）
+          <input id="cloud-passphrase" class="input-control" type="password" autocomplete="new-password">
+        </label>
         <label><input id="cloud-auto-sync" type="checkbox"> 自动静默同步（仅此设备）</label>
         <p id="cloud-status-line" class="muted" role="status"></p>
 
@@ -169,7 +172,7 @@
     const find = (id) => root.querySelector(`#${id}`);
     const modeField = find("cloud-mode");
     const fields = {
-      token: "cloud-token", gistId: "cloud-gist-id", repo: "cloud-repo", branch: "cloud-branch",
+      token: "cloud-token", passphrase: "cloud-passphrase", gistId: "cloud-gist-id", repo: "cloud-repo", branch: "cloud-branch",
       url: "cloud-url", username: "cloud-username", path: "cloud-path",
     };
     const statusLine = find("cloud-status-line");
@@ -190,15 +193,17 @@
       const cfg = sync.cloudConfig(c);
       for (const [key, id] of Object.entries(fields)) {
         const input = find(id);
-        if (!input.hidden) cfg[key] = input.value.trim();
+        if (!input.hidden) cfg[key] = key === "passphrase" ? input.value : input.value.trim();
       }
       return cfg;
     };
-    const persist = (cfg) => {
+    const persist = (cfg, savePassphrase = true) => {
+      const { passphrase, ...profile } = cfg;
+      if (savePassphrase) c.passphrases = { ...c.passphrases, [cfg.mode]: passphrase || "" };
       if (github(cfg.mode)) {
         for (const key of ["token", "gistId", "repo", "branch", "user"]) c[key] = cfg[key] || "";
       } else {
-        c.profiles = { ...c.profiles, [cfg.mode]: cfg };
+        c.profiles = { ...c.profiles, [cfg.mode]: profile };
       }
       drafts.delete(cfg.mode);
       saveState();
@@ -245,7 +250,7 @@
       try {
         const cfg = readInputs();
         sync.validateCloudConfig(cfg);
-        if (persistInputs) persist(cfg);
+        if (persistInputs) persist(cfg, false);
         await work(cfg);
       } catch (e) {
         setStatus(e.message);

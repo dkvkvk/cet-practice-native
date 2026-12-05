@@ -997,6 +997,7 @@
         <div class="vocab-speed-bar mono muted" id="vocab-speed-bar"></div>
         <div id="vocab-audio-status" class="muted" role="status"></div>
         <div id="vocab-typing-context"></div>
+        <div class="similar-words" id="vocab-typing-similar"></div>
       </section>`;
       this.slotNodes = null;
       this.slotWord = "";
@@ -1107,6 +1108,8 @@
       this.el("vocab-peek-button").hidden = !this.peekAvailable();
       this.el("vocab-audio-status").textContent = "";
       this.renderTypingContext(current);
+      this.el("vocab-typing-similar").similarityCard = null;
+      this.showSimilar(this.el("vocab-typing-similar"), null);
       this.bindCardActions(current);
       this.syncInput();
       this.refreshTyping();
@@ -1246,6 +1249,11 @@
         if (result.type === "typing") {
           if (this.setting("key_sound")) this.audio.keyClick(this.setting("key_sound_style"), this.setting("key_sound_volume"));
         } else if (result.type === "wrong") {
+          const comparison = this.el("vocab-typing-similar");
+          if (this.mode === "dictation" && comparison && !comparison.similarityCard) {
+            comparison.similarityCard = exercise.current;
+            this.showSimilar(comparison, exercise.current);
+          }
           if (this.setting("error_sound")) this.audio.beep(this.setting("key_sound_volume"));
           this.record(result);
           this.updateChapter();

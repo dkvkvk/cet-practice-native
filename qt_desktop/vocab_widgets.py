@@ -271,9 +271,49 @@ class WordListDialog(QDialog):
             self.accept()
 
 
+class SimilarityPanel:
+    def __init__(self, page):
+        self.page = page
+        self.widget, layout = box("Flat", 0, 4)
+        self.words = ChoiceBox()
+        self.words.setAccessibleName("形近易混")
+        self.words.currentIndexChanged.connect(self.compare)
+        self.ask = button("AI 辨析这组词", self.ask_group, "Quiet")
+        layout.addLayout(toolbar(label("形近易混", "RowTitle"), self.words, None, self.ask))
+        self.detail = label("", "Muted")
+        layout.addWidget(self.detail)
+        self.card, self.matches = None, []
+        self.widget.hide()
+
+    def update(self, card):
+        if card is self.card:
+            return
+        self.card = card
+        self.matches = self.page.similar_matches(card) if card else []
+        with QSignalBlocker(self.words):
+            self.words.clear()
+            self.words.addItem("查看释义对比")
+            for row in self.matches:
+                self.words.addItem(row["term"] + (" · " + row["meaning"][:22] if row.get("meaning") else ""))
+        self.detail.hide()
+        self.ask.setVisible(bool(self.page.assistant))
+        self.widget.setVisible(bool(self.matches))
+
+    def compare(self, index):
+        self.detail.setVisible(index > 0)
+        if index > 0:
+            self.detail.setText("\n".join(f"{row['term']} · {row.get('meaning') or '暂无释义'}"
+                                          for row in (self.card, self.matches[index - 1])))
+
+    def ask_group(self):
+        if self.card and self.matches:
+            self.page.ask_similar(self.card, self.matches, self.widget.window())
+
+
 class ErrorBookDialog(QDialog):
-    def __init__(self, rows, *, set_cleared, speak=None, export=None, ask=None, parent=None):
+    def __init__(self, rows, *, set_cleared, speak=None, export=None, ask=None, similarity=None, parent=None):
         super().__init__(parent)
+        self.similarity = similarity
         self.rows = rows
         self.speak = speak
         self.set_cleared = set_cleared
@@ -290,6 +330,8 @@ class ErrorBookDialog(QDialog):
         self.list.setAccessibleName("错词集中营列表")
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         body.addWidget(self.list, 1)
+        if similarity:
+            body.addWidget(similarity.widget)
         self.speak_btn = button("朗读选中", self.speak_selected, "AccentSoft")
         self.ask_btn = button("AI 辨析", self.ask_selected, "Quiet") if ask else None
         self.clear_btn = button("移出", self.toggle_selected, "Quiet")
@@ -328,6 +370,8 @@ class ErrorBookDialog(QDialog):
     def update_selection(self):
         index = self.list.currentRow()
         row = self.rows[index] if 0 <= index < len(self.rows) else None
+        if self.similarity:
+            self.similarity.update(row)
         self.speak_btn.setEnabled(row is not None)
         if self.ask_btn:
             self.ask_btn.setEnabled(row is not None)
@@ -423,6 +467,8 @@ class SpellingPanel:
         speed_font.setStyleHint(QFont.StyleHint.Monospace)
         self.speed_bar.setFont(speed_font)
         content.addWidget(self.speed_bar)
+        self.similarity = SimilarityPanel(page)
+        content.addWidget(self.similarity.widget)
         self.results, summary = box("Flat", 0, 8)
         self.metrics = label("", "Heading")
         self.wrong = reader()
@@ -590,6 +636,8 @@ class QuickReviewPanel(QObject):
             self.options.append(option)
         self.feedback = label("", "Muted")
         layout.addWidget(self.feedback)
+        self.similarity = SimilarityPanel(page)
+        layout.addWidget(self.similarity.widget)
         self.primary = button("继续下一轮", page.continue_quick, "Primary")
         layout.addWidget(self.primary)
         for key, callback in [("Space", self.flip_card), *((str(i + 1), lambda idx=i: page.grade_quick(idx)) for i in range(4))]:

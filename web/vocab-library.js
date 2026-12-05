@@ -37,6 +37,7 @@
               <button id="vocab-edit-save" class="btn-primary" type="submit">新增词条</button>
               <button id="vocab-edit-clear" class="btn-quiet" type="button" hidden>取消编辑</button>
             </div>
+            <div class="similar-words" id="vocab-editor-similar"></div>
           </form>
           <div class="row vocab-batch">
             <label><input id="vocab-select-filtered" type="checkbox"> 全选筛选结果</label>
@@ -171,6 +172,7 @@
         this.el("vocab-edit-tags").value = core.tagsToInput(card?.tags);
         this.el("vocab-edit-save").textContent = card ? "保存修改" : "新增词条";
         this.el("vocab-edit-clear").hidden = !card;
+        this.showSimilar(this.el("vocab-editor-similar"), card);
       },
 
       filteredLibrary() {

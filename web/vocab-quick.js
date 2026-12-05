@@ -25,8 +25,9 @@
           const nextChapter = this.source && this.chapter < core.chapterCount(this.source.words);
           const label = round.wrong.length ? "重练本轮错词" : nextChapter ? "继续下一章" : "继续下一轮";
           stage.innerHTML = `<div class="vocab-card"><p>${round.rows.length ? "本轮速刷已完成" : "当前没有可用的词卡"}</p>
-            <p role="status">${this.escape(round.feedback)}</p>
+            <p role="status">${this.escape(round.feedback)}</p><div class="similar-words" data-quick-similar></div>
             ${round.rows.length ? `<button id="quick-restart" class="btn-primary" data-vocab-report-primary>${label}</button>` : ""}</div>`;
+          this.showSimilar(stage.querySelector("[data-quick-similar]"), round.similarCard);
           const primary = this.el("quick-restart");
           if (primary) primary.onclick = () => {
             if (!round.wrong.length && nextChapter) { this.changeChapter(this.chapter + 1); return; }
@@ -55,7 +56,7 @@
           ${context ? `<blockquote class="vocab-cloze">${this.escape(context.sentence)}</blockquote>` : ""}
           ${canGrade ? `<div class="quick-choices">${choices.map((text, index) => `<button class="btn-secondary" data-quick-grade="${index}">
             <kbd>${index + 1}</kbd> <span>${this.escape(text)}</span></button>`).join("")}</div>` : ""}
-          <p class="quick-feedback" role="status">${this.escape(round.feedback)}</p>
+          <p class="quick-feedback" role="status">${this.escape(round.feedback)}</p><div class="similar-words" data-quick-similar></div>
         </section>`;
         const audio = this.el("quick-listen");
         if (audio) audio.onchange = () => { this.listenOnly = audio.checked; this.renderQuick(); this.nextAudio(); };
@@ -65,6 +66,7 @@
           button.onclick = () => this.gradeQuick(Number(button.dataset.quickGrade));
         }
         this.bindCardActions(card);
+        this.showSimilar(stage.querySelector("[data-quick-similar]"), round.similarCard);
       },
 
       flipQuick() {
@@ -89,6 +91,7 @@
           core.rateQuick(personal, grade, Date.now() / 1000);
           Object.assign(personal, scores.projectWord(this.study, personal));
         }
+        round.similarCard = grade === "forgot" ? card : null;
         if (grade === "forgot") round.wrong.push(card);
         round.index += 1;
         round.revealed = false;

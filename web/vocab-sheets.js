@@ -104,6 +104,44 @@
         dialog.showModal();
       },
 
+      async showSimilar(container, card) {
+        if (!container) return;
+        container.replaceChildren();
+        const query = {};
+        container.similarityQuery = query;
+        if (!card || !/^[a-z]{3,}$/i.test(card.term.trim())) return;
+        const loaded = [...this.snapshot.vocabulary, ...(this.source?.words || [])];
+        const local = core.similarWords(card.term, loaded);
+        const cached = await window.VerbaDicts.similarCachedTerms(card.term).catch(() => []);
+        if (!container.isConnected || query !== container.similarityQuery) return;
+        const similar = core.similarWords(card.term, [...local, ...cached]);
+        if (!similar.length) return;
+        const title = document.createElement("strong");
+        title.textContent = "形近易混";
+        const detail = document.createElement("div");
+        detail.className = "similar-detail";
+        detail.setAttribute("aria-live", "polite");
+        const words = similar.map((row) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "btn-quiet";
+          button.textContent = row.term + (row.meaning ? " · " + Array.from(row.meaning).slice(0, 24).join("") : "");
+          button.onclick = () => {
+            detail.textContent = [card, row].map((item) => item.term + " · " + (item.meaning || "暂无释义")).join("\n");
+          };
+          return button;
+        });
+        const ask = document.createElement("button");
+        ask.type = "button";
+        ask.className = "btn-quiet";
+        ask.textContent = "AI 辨析这组词";
+        ask.onclick = () => {
+          container.closest("dialog")?.close();
+          this.api.askSimilar(card, similar);
+        };
+        container.append(title, ...words, ask, detail);
+      },
+
       openErrorBook(selected) {
         const dialog = this.el("vocab-errorbook");
         if (!dialog) return;
@@ -125,6 +163,7 @@
               ${pairs ? `<div class="muted vocab-sheet-pairs">${pairs}</div>` : ""}
             </div>
             <div class="row vocab-sheet-actions">
+              <button type="button" class="btn-quiet" data-eb-similar="${index}">形近易混</button>
               <button type="button" class="btn-quiet" data-eb-ai="${index}">AI 辨析</button>
               <button type="button" class="btn-quiet" data-eb-speak="${index}">朗读</button>
               <button type="button" class="btn-quiet" data-eb-toggle="${index}"
@@ -142,6 +181,7 @@
             ${this.exportMenu("vocab-errorbook-export")}
             <button type="button" id="vocab-errorbook-start" class="btn-primary" ${pending.length ? "" : "disabled"}>开始专练错词</button>
           </div>
+          <div class="similar-words" data-eb-similar-output></div>
           ${sheetMarkup()}`;
         const startBtn = dialog.querySelector("#vocab-errorbook-start");
         this.bindExport(dialog.querySelector("#vocab-errorbook-export"), () => list);
@@ -156,6 +196,11 @@
           };
         }
         dialog.onclick = (event) => {
+          const comparison = event.target.closest("[data-eb-similar]");
+          if (comparison) {
+            this.showSimilar(dialog.querySelector("[data-eb-similar-output]"), list[Number(comparison.dataset.ebSimilar)]);
+            return;
+          }
           const ai = event.target.closest("[data-eb-ai]");
           if (ai) {
             const row = list[Number(ai.dataset.ebAi)];

@@ -92,6 +92,7 @@
   const syncController = window.VerbaSyncPage.createController(state, { saveState, applyAppearance, updateSyncBadge });
   let spellingDays = 14;
   let goalDays = 14;
+  let reviewDays = 7;
   let redo = null;
   const mistakeFilters = { kind: "all", paper: "", query: "", pending: true };
   let assistantRequest = null;
@@ -111,6 +112,11 @@
     },
     ask: (card, source = window.VerbaSync.wordContexts(card.contexts)[0]) =>
       openAssistant("vocabulary", source?.paper_key, assistant.wordPrompt(card, source), { title: source?.title }),
+    askSimilar: (card, rows) => {
+      const source = window.VerbaSync.wordContexts(card.contexts)[0];
+      const words = [card, ...rows].map((row) => row.term + " · " + (row.meaning || "暂无释义"));
+      openAssistant("vocabulary", source?.paper_key, "请辨析这组形近易混词，说明词义、拼写和典型用法。\n" + words.join("\n"), { title: source?.title });
+    },
   });
 
   const workbenchPage = window.VerbaWorkbenchPage.create({
@@ -711,6 +717,10 @@
     const spelling = skills.dailySummary(study, spellingDays);
     const activity = skills.spellingDays(study, spellingDays);
     const goals = skills.goalCalendar(study, goalDays);
+    const mastery = window.VerbaSync.mergeMastery(state.webRecords.mastery, (state.snapshot.study?.wrong_book || []).map((row) => ({
+      uid: row.uid, resolved: Boolean(row.resolved), updated_at: (tools.activityTime(row.updated_at || row.last_wrong_at) || 0) / 1000,
+    })));
+    const review = skills.periodReport(study, reviewDays, new Date(), { mastery, compositions: state.webRecords.compositions });
     const goalStatus = { none: "未练习", active: "进行中", met: "已达标" };
     const mistakes = skills.topMissedLetters(study);
     const allMissed = skills.allMissedLetters(study);
@@ -757,6 +767,23 @@
             [rateLabel(accuracy), "近 30 天正确率"], [essays, "写译沉淀篇数"]].map(([value, title]) =>
               `<div><dt>${title}</dt><dd>${value}</dd></div>`).join("")}
         </dl>
+      </section>
+      <section class="card" aria-labelledby="period-report-title">
+        <div class="row space-between">
+          <h2 class="card-title" id="period-report-title">学习复盘</h2>
+          <div class="row period-report-actions" role="group" aria-label="复盘范围">
+            ${[[7, "本周复盘"], [30, "本月复盘"]].map(([days, title]) => `<button class="${days === reviewDays ? "btn-primary" : "btn-quiet"}"
+              data-review-days="${days}" aria-pressed="${days === reviewDays}">${title}</button>`).join("")}
+          </div>
+        </div>
+        <p class="muted"><span>${review.current.start} 至 ${review.current.end}</span> · 对比上期 <span>${review.previous.start} 至 ${review.previous.end}</span></p>
+        <dl class="period-report-grid">
+          ${Object.entries(tools.REPORT_LABELS).map(([key, label]) => `<div><dt>${label}</dt><dd>${review.current[key]}
+            <small>${tools.reportChange(review.delta[key])}</small></dd></div>`).join("")}
+        </dl>
+        <h3 class="spelling-mistakes-title">本期易错字母</h3>
+        <p>${review.current.top_letters.map(([letter, count]) => letter + " " + count + " 次").join(" · ") || "暂无记录"}</p>
+        <button type="button" id="period-report-export" class="btn-secondary">导出复盘 Markdown</button>
       </section>
       <section class="card" aria-labelledby="goal-calendar-title">
         <div class="row space-between">
@@ -810,6 +837,15 @@
         <p class="muted">当前浏览器含 ${s.cards} 张共同步词卡、${s.notes} 篇网页札记，及 ${s.desktopSessions} 条桌面端保留练习场次。可在「云端互通」页面随时双向合并。</p>
       </div>
     `;
+    root.querySelectorAll("[data-review-days]").forEach((button) => {
+      button.onclick = () => {
+        reviewDays = Number(button.dataset.reviewDays);
+        renderAnalytics(root);
+        root.querySelector(`[data-review-days="${reviewDays}"]`).focus({ preventScroll: true });
+      };
+    });
+    root.querySelector("#period-report-export").onclick = () =>
+      tools.download(tools.periodReportMarkdown(review), (reviewDays === 7 ? "学习周报" : "学习月报") + ".md");
     root.querySelectorAll("[data-spelling-days]").forEach((button) => {
       button.onclick = () => {
         spellingDays = Number(button.dataset.spellingDays);

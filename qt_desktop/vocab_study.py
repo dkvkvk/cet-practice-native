@@ -1,6 +1,6 @@
 """Mergeable, bounded metadata for vocabulary study. Dictionary and audio caches stay local."""
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import json
 import re
 import time
@@ -23,6 +23,8 @@ REPLICA = re.compile(r"[a-z0-9-]{1,32}", re.ASCII)
 LETTER_PAIR = re.compile(r"[ -~]>[ -~]", re.ASCII)
 LOCAL_BOOK = re.compile(r"local-[0-9a-f]{64}", re.ASCII)
 DAILY_METRICS = (*METRICS, "reviews", "focus_minutes")
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+DAILY_COUNTERS = (*DAILY_METRICS, *("missed_" + letter for letter in LETTERS))
 SETTINGS = {
     "accent": "us", "auto_read": False, "repeat_audio": False, "key_sound": True, "error_sound": False,
     "peek": True, "ignore_case": True, "shuffle": False, "mask": "hideAll", "active_book": "",
@@ -133,7 +135,7 @@ def _counters(raw, word, strict):
         count = _integer(row.get("count", 0), strict=strict)
         letters = letter_counts(row.get("letters", {}), strict)
         return {"count": count, **({"letters": letters} if letters else {})} if count or letters else {}
-    counts = {key: _integer(row.get(key, 0), strict=strict) for key in DAILY_METRICS}
+    counts = {key: _integer(row.get(key, 0), strict=strict) for key in DAILY_COUNTERS}
     if counts["errors"] > counts["keystrokes"]:
         if strict:
             raise ValueError("错误按键数不能超过总按键数。")
@@ -257,7 +259,7 @@ def _max_counter(a, b, word):
         count = max(a.get("count", 0), b.get("count", 0))
         letters = _max_counts(a.get("letters", {}), b.get("letters", {}), MAX_PAIRS)
         return {"count": count, **({"letters": letters} if letters else {})}
-    return _max_counts(a, b, len(DAILY_METRICS))
+    return _max_counts(a, b, len(DAILY_COUNTERS))
 
 
 def _sum_counters(rows, word):
@@ -439,6 +441,66 @@ def goal_calendar(study, days, today=None):
             "longest": longest}
 
 
+REPORT_METRICS = ("words", "reviews", "goal_days", "focus_minutes", "resolved_questions", "compositions")
+
+
+def period_report(study, days=7, today=None, *, mastery=(), compositions=()):
+    if days not in (7, 30):
+        raise ValueError("请选择近 7 天或近 30 天。")
+    today = today or date.today()
+
+    def day_for(stamp):
+        if not stamp:
+            return ""
+        try:
+            if isinstance(stamp, str):
+                dt = datetime.fromisoformat(stamp)
+                return (dt.astimezone() if dt.tzinfo else dt).date().isoformat()
+            return datetime.fromtimestamp(stamp).date().isoformat()
+        except (ValueError, OverflowError, OSError):
+            return ""
+
+    def latest(rows, key, rank):
+        result = {}
+        for row in rows:
+            identifier = key(row)
+            previous = result.get(identifier)
+            if previous is None or rank(row) > rank(previous):
+                result[identifier] = row
+        return result.values()
+
+    resolutions = latest(mastery, lambda row: row["uid"], lambda row: (row["updated_at"], row["resolved"]))
+    submitted = latest(compositions, lambda row: (row["paper_key"], row["uid"]), lambda row: row.get("completed_at") or 0)
+
+    def collect(end_offset):
+        start = (today + timedelta(days=end_offset - days + 1)).isoformat()
+        end = (today + timedelta(days=end_offset)).isoformat()
+        output = dict.fromkeys(REPORT_METRICS, 0)
+        missed = Counter()
+        goal = study["settings"].get("daily_goal", {}).get("value", SETTINGS["daily_goal"])
+        for day, replicas in study["daily_stats"].items():
+            if not start <= day <= end:
+                continue
+            counts = _sum_counters(_unfold_replicas(replicas).values(), False)
+            for metric in ("words", "reviews", "focus_minutes"):
+                output[metric] += counts.get(metric, 0)
+            output["goal_days"] += counts.get("words", 0) + counts.get("reviews", 0) >= goal
+            for letter in LETTERS:
+                if count := counts.get("missed_" + letter):
+                    missed[letter] += count
+        output["resolved_questions"] = sum(bool(row["resolved"] and start <= day_for(row["updated_at"]) <= end)
+                                           for row in resolutions)
+        output["compositions"] = sum(start <= day_for(row.get("completed_at")) <= end for row in submitted)
+        top_letters = [list(item) for item in sorted(missed.items(), key=lambda item: (-item[1], item[0]))[:5]]
+        return {"start": start, "end": end, **output, "top_letters": top_letters}, missed
+
+    current, _ = collect(0)
+    previous, missed_before = collect(-days)
+    delta = {key: current[key] - previous[key] for key in REPORT_METRICS}
+    delta["top_letters"] = [[letter, count - missed_before[letter]] for letter, count in current["top_letters"]]
+    return {"days": days, "current": current, "previous": previous, "delta": delta}
+
+
 def spelling_days(study, days, today=None):
     today = today or date.today()
     dates = [today - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
@@ -603,12 +665,15 @@ class VocabStudy:
                 wrong[key] = _compact_replicas(replicas, True)
                 book["wrong"] = wrong
             fresh = self._book_change(book_id, book)
-        if delta and any(delta.values()):
+        missed_letter = "missed_" + pair[0].upper() if pair and pair[0].upper() in LETTERS else ""
+        delta = delta or {}
+        if missed_letter or any(delta.values()):
             daily = self.data["daily_stats"].copy()
             today = date.today().isoformat()
             replicas = _unfold_replicas(daily.get(today, {}))
             ours = replicas.get(self.device, {})
-            metrics = {key: min(MAX_COUNT, ours.get(key, 0) + delta.get(key, 0)) for key in DAILY_METRICS}
+            metrics = {key: min(MAX_COUNT, ours.get(key, 0) + delta.get(key, 0) + (key == missed_letter))
+                       for key in DAILY_COUNTERS}
             replicas[self.device] = {key: value for key, value in metrics.items() if value}
             daily[today] = _compact_replicas(replicas, False)
             fresh = dict(fresh, daily_stats={key: daily[key] for key in sorted(daily)[-MAX_DAYS:]})

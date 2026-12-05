@@ -22,8 +22,7 @@
     return text;
   }
 
-  function utf8ToBase64(text) {
-    const bytes = new TextEncoder().encode(text);
+  function bytesToBase64(bytes) {
     let binary = "";
     const chunk = 0x8000;
     for (let i = 0; i < bytes.length; i += chunk) {
@@ -32,14 +31,75 @@
     return btoa(binary);
   }
 
-  function base64ToUtf8(b64) {
+  function utf8ToBase64(text) { return bytesToBase64(new TextEncoder().encode(text)); }
+
+  function base64ToBytes(b64) {
     const clean = (b64 || "").replace(/\s+/g, "");
     const binary = atob(clean);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    return new TextDecoder("utf-8").decode(bytes);
+    return bytes;
+  }
+
+  function base64ToUtf8(b64) { return new TextDecoder("utf-8").decode(base64ToBytes(b64)); }
+
+  const ENCRYPTED_FORMAT = "verba-folio-encrypted-1";
+  const KDF = "PBKDF2-SHA256", ITERATIONS = 210000, CIPHER = "AES-256-GCM";
+
+  function requireCrypto() {
+    if (!globalThis.crypto?.subtle || !globalThis.crypto?.getRandomValues) {
+      throw new Error("当前环境不支持 Web Crypto。请使用 HTTPS 或本机安全页面进行加密同步。");
+    }
+    return globalThis.crypto;
+  }
+
+  async function syncKey(crypto, passphrase, salt) {
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: ITERATIONS },
+      key, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  }
+
+  async function encryptPayload(payload, passphrase) {
+    if (!passphrase) return payload;
+    const crypto = requireCrypto();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await syncKey(crypto, passphrase, salt);
+    const data = new TextEncoder().encode(serializeForCloud(payload));
+    const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, tagLength: 128 }, key, data);
+    const envelope = { format: ENCRYPTED_FORMAT, version: 1, kdf: KDF, iterations: ITERATIONS,
+      salt: bytesToBase64(salt), cipher: CIPHER, iv: bytesToBase64(iv), ciphertext: bytesToBase64(new Uint8Array(encrypted)) };
+    serializeForCloud(envelope);
+    return envelope;
+  }
+
+  async function decryptPayload(payload, passphrase) {
+    if (payload?.format !== ENCRYPTED_FORMAT) return payload;
+    if (!passphrase) throw new Error("云端档案已加密，请填写同步口令。");
+    const crypto = requireCrypto();
+    const invalid = () => new Error("云端加密信封格式无效或版本不受支持。");
+    if (payload.version !== 1 || payload.kdf !== KDF || payload.iterations !== ITERATIONS || payload.cipher !== CIPHER) throw invalid();
+    const decode = (base64, max) => {
+      if (typeof base64 !== "string" || base64.length > max || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || base64.length % 4) throw invalid();
+      const bytes = base64ToBytes(base64);
+      if (bytesToBase64(bytes) !== base64) throw invalid();
+      return bytes;
+    };
+    const salt = decode(payload.salt, 24);
+    const iv = decode(payload.iv, 16);
+    const ciphertext = decode(payload.ciphertext, MAX_CLOUD_BYTES);
+    if (salt.length !== 16 || iv.length !== 12 || ciphertext.length < 16) throw invalid();
+    const key = await syncKey(crypto, passphrase, salt);
+    let clear;
+    try { clear = await crypto.subtle.decrypt({ name: "AES-GCM", iv, tagLength: 128 }, key, ciphertext); }
+    catch { throw new Error("同步口令错误，或云端加密档案已损坏。"); }
+    let decoded;
+    try { decoded = parseRemoteJSON(new TextDecoder("utf-8", { fatal: true }).decode(clear)); }
+    catch { throw invalid(); }
+    if (!decoded || decoded.format === ENCRYPTED_FORMAT) throw invalid();
+    return decoded;
   }
 
   function apiHeaders(token) {
@@ -117,9 +177,9 @@
     return { mode: "gist", gist_id: gist.id, payload };
   }
 
-  async function pushGist(token, payload, gistId) {
+  async function pushGist(token, payload, gistId, prechecked = false) {
     const headers = { ...apiHeaders(token), "Content-Type": "application/json" };
-    const existing = await findGist(token, gistId);
+    const existing = prechecked ? (gistId ? { id: gistId } : null) : await findGist(token, gistId);
     const serialized = serializeForCloud(payload);
     const body = {
       description: DEFAULT_GIST_DESC,
@@ -178,12 +238,12 @@
     return { mode: "repo", sha: res.data.sha || null, payload };
   }
 
-  async function pushRepo(token, repo, payload, branch = "main", path = DEFAULT_REPO_PATH, sha = null) {
+  async function pushRepo(token, repo, payload, branch = "main", path = DEFAULT_REPO_PATH, sha = null, prechecked = false) {
     const slug = validateRepo(repo);
     const cleanBranch = (branch || "main").trim() || "main";
     const encodedPath = (path || DEFAULT_REPO_PATH).split("/").map(encodeURIComponent).join("/");
     let currentSha = sha;
-    if (!currentSha) {
+    if (!currentSha && !prechecked) {
       const existing = await pullRepo(token, slug, cleanBranch, path);
       currentSha = existing.sha;
     }
@@ -295,6 +355,7 @@
   }
 
   function validateCloudConfig(config) {
+    if (config.passphrase) requireCrypto();
     if (!remoteModes.includes(config.mode)) return;
     remoteEndpoint(config);
     remoteHeaders(config);
@@ -331,6 +392,12 @@
   }
 
   async function pullRemote(config) {
+    if (config.passphrase) requireCrypto();
+    const remote = await pullWire(config);
+    return { ...remote, payload: await decryptPayload(remote.payload, config.passphrase) };
+  }
+
+  async function pullWire(config) {
     const { mode, token, repo, branch, path, gistId } = config;
     if (mode === "repo") return pullRepo(token, repo, branch, path);
     if (mode === "gist") return pullGist(token, gistId);
@@ -357,14 +424,16 @@
   }
 
   async function pushRemote(config, payload, remote) {
-    const { mode, token, repo, branch, path, gistId } = config;
-    if (mode === "repo") return pushRepo(token, repo, payload, branch, path, remote?.sha);
-    if (mode === "gist") return pushGist(token, payload, gistId);
+    const { mode, token, repo, branch, path } = config;
+    const wire = await encryptPayload(payload, config.passphrase);
+    // Check the current archive even for upload-only actions, before sending anything.
+    const previous = remote || await pullRemote(config);
+    if (mode === "repo") return pushRepo(token, repo, wire, branch, path, previous.sha, true);
+    if (mode === "gist") return pushGist(token, wire, previous.gist_id, true);
     const url = remoteEndpoint(config);
     const headers = { ...remoteHeaders(config), "Content-Type": "application/json; charset=utf-8" };
-    let body = serializeForCloud(payload);
+    let body = serializeForCloud(wire);
     let method = "PUT";
-    const previous = remote || await pullRemote(config);
     if (mode === "gitee_repo") {
       if (!previous.sha) method = "POST";
       body = JSON.stringify({ access_token: token.trim(), message: "Synchronize Verba Folio",
@@ -403,8 +472,13 @@
   }
 
   function cloudConfig(cloud) {
-    if (!remoteModes.includes(cloud.mode)) return { ...cloud, mode: cloud.mode || "gist" };
-    return { ...cloud.profiles?.[cloud.mode], mode: cloud.mode };
+    const mode = cloud.mode || "gist";
+    const passphrase = cloud.passphrases?.[mode] || "";
+    if (!remoteModes.includes(mode)) {
+      const { token, gistId, repo, branch, path, user } = cloud;
+      return { mode, token, gistId, repo, branch, path, user, passphrase };
+    }
+    return { ...cloud.profiles?.[mode], mode, passphrase };
   }
 
   function normalizeSnapshot(raw, strict = false) {
@@ -691,6 +765,7 @@
   }
 
   function mergeState(localSnap, localWebRecords, remotePayload, fromCloud = true) {
+    if (remotePayload?.format === ENCRYPTED_FORMAT) throw new Error("请先解密云端档案。");
     const aSnap = normalizeSnapshot(localSnap);
     const aWeb = normalizeWebRecords(localWebRecords);
     if (!remotePayload || typeof remotePayload !== "object") {
@@ -788,7 +863,7 @@
       updated_at: Math.floor(Date.now() / 1000),
       client: "web",
       user: userLogin || "",
-      version: "3.3.0",
+      version: "3.4.0",
       snapshot: normalizeSnapshot(snapshot),
       web_records: normalizeWebRecords(webRecords),
     };
@@ -797,7 +872,7 @@
   window.VerbaSync = {
     SYNC_FORMAT,
     LAN_FORMAT,
-    diffSyncPreview, createSyncGate,
+    diffSyncPreview, createSyncGate, encryptPayload, decryptPayload,
     remoteEndpoint, validateCloudConfig, verifyRemote, pullRemote, pushRemote, cloudConfig, cloudTarget,
     trackChanges, markSynced, hasUnsynced,
     verifyToken,

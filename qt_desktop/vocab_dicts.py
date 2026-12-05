@@ -33,6 +33,52 @@ def word_key(term):
     return term.strip().lower()
 
 
+
+def _damerau_distance(a, b):
+    size = len(a) + len(b)
+    rows = [[size] * (len(b) + 2), [size, *range(len(b) + 1)]]
+    rows.extend([size, i, *([0] * len(b))] for i in range(1, len(a) + 1))
+    last = {}
+    for i, left in enumerate(a, 1):
+        match = 0
+        for j, right in enumerate(b, 1):
+            prior_i, prior_j = last.get(right, 0), match
+            cost = int(left != right)
+            if not cost:
+                match = j
+            rows[i + 1][j + 1] = min(rows[i][j] + cost, rows[i + 1][j] + 1, rows[i][j + 1] + 1,
+                                      rows[prior_i][prior_j] + (i - prior_i - 1) + 1 + (j - prior_j - 1))
+        last[left] = i
+    return rows[len(a) + 1][len(b) + 1]
+
+
+def similar_words(term, pool, limit=5):
+    key = word_key(term)
+    if not re.fullmatch(r"[a-z]{3,}", key) or limit <= 0:
+        return []
+    max_distance = 1 if len(key) == 3 else 2
+    ranked = {}
+    for row in pool:
+        candidate = word_key(row["term"])
+        if candidate == key or abs(len(candidate) - len(key)) > max_distance or not re.fullmatch(r"[a-z]+", candidate):
+            continue
+        if candidate in ranked:
+            distance, affinity, current = ranked[candidate]
+            if not current.get("meaning") and row.get("meaning"):
+                ranked[candidate] = distance, affinity, row
+            continue
+        prefix = suffix = 0
+        end = min(len(candidate), len(key))
+        while prefix < end and candidate[prefix] == key[prefix]:
+            prefix += 1
+        while suffix < end - prefix and candidate[-1 - suffix] == key[-1 - suffix]:
+            suffix += 1
+        distance = _damerau_distance(key[prefix:len(key) - suffix], candidate[prefix:len(candidate) - suffix])
+        if distance <= max_distance:
+            ranked[candidate] = distance, -(prefix * 2 + suffix), row
+    return [ranked[key][2] for key in sorted(ranked, key=lambda item: (*ranked[item][:2], item))[:limit]]
+
+
 def normalize_tags(values, *, strict=False):
     def fail():
         if strict:

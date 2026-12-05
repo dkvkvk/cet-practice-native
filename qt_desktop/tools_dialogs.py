@@ -293,7 +293,7 @@ class CloudSyncDialog(BackgroundDialog):
 
         self.inputs = {}
         self.field_names = {}
-        for key, title in (("token", "GitHub Token"), ("gist_id", "Gist ID"), ("repo", "私有仓库"),
+        for key, title in (("token", "GitHub Token"), ("passphrase", "同步口令（可选）"), ("gist_id", "Gist ID"), ("repo", "私有仓库"),
                            ("branch", "分支"), ("url", "同步 URL"), ("username", "用户名"), ("path", "同步文件")):
             field = QLineEdit()
             caption = label(title)
@@ -305,6 +305,7 @@ class CloudSyncDialog(BackgroundDialog):
             self.inputs[key] for key in ("token", "gist_id", "repo", "branch")
         )
         self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.inputs["passphrase"].setEchoMode(QLineEdit.EchoMode.Password)
         self.repo_input.setPlaceholderText("owner/repo")
         self.inputs["url"].setPlaceholderText("https://")
         self.inputs["path"].setPlaceholderText(DEFAULT_REPO_PATH)
@@ -343,11 +344,15 @@ class CloudSyncDialog(BackgroundDialog):
     def _load_mode(self, saved):
         for name, field in self.inputs.items():
             value = saved.get(name, "")
-            if name == "token" and "token" not in saved:
+            field.setProperty("credential_error", False)
+            if name in ("token", "passphrase") and name not in saved:
                 try:
-                    value = protect(saved.get("token_enc", ""), decrypt=True)
-                except OSError as error:
+                    value = protect(saved.get(name + "_enc", ""), decrypt=True)
+                except (OSError, ValueError) as error:
+                    field.setProperty("credential_error", True)
                     self.status.setText(str(error))
+                else:
+                    field.setProperty("credential_error", False)
             field.setText(value)
         specific = {
             "gist": ("gist_id",), "repo": ("repo", "branch"),
@@ -355,7 +360,7 @@ class CloudSyncDialog(BackgroundDialog):
             "custom_http": ("url",),
         }
         for name, field in self.inputs.items():
-            visible = name == "token" or name in specific[self.mode]
+            visible = name in ("token", "passphrase") or name in specific[self.mode]
             field.setVisible(visible)
             self.field_names[name].setVisible(visible)
         self.field_names["token"].setText({
@@ -376,25 +381,37 @@ class CloudSyncDialog(BackgroundDialog):
         self.account_label.setText(f"已验证账号 @{saved['user']}" if saved.get("user") else "凭据使用 Windows DPAPI 保存至本机。")
 
     def _toggle_mode_fields(self):
-        self.drafts[self.mode] = {**self._config(), "token": self.token_input.text()}
+        draft = {**self._config(), "token": self.token_input.text()}
+        phrase = self.inputs["passphrase"]
+        if phrase.property("credential_error") and not phrase.text():
+            draft.pop("passphrase")
+            stored = self.window.prefs.get("cloud_sync") or {}
+            draft["passphrase_enc"] = stored.get("passphrases", {}).get(self.mode, "")
+        self.drafts[self.mode] = draft
         self.mode = self.mode_choice.currentData()
         stored = self.window.prefs.get("cloud_sync") or {}
-        saved = stored.get("profiles", {}).get(self.mode, {}) if self.mode in ADDITIONAL_MODES else stored
+        saved = cloud_profile({**self.window.prefs, "cloud_sync": {**stored, "mode": self.mode}})
         self._load_mode(self.drafts.get(self.mode, saved))
 
     def _config(self):
-        values = {key: field.text().strip() for key, field in self.inputs.items() if key != "token"}
+        values = {key: field.text().strip() for key, field in self.inputs.items() if key not in ("token", "passphrase")}
+        values["passphrase"] = self.inputs["passphrase"].text()
         stored = self.window.prefs.get("cloud_sync") or {}
         profile = stored.get("profiles", {}).get(self.mode, {}) if self.mode in ADDITIONAL_MODES else stored
         values.update(mode=self.mode, user=profile.get("user", ""), path=values["path"] or DEFAULT_REPO_PATH)
         values["branch"] = values["branch"] or ("master" if self.mode == "gitee_repo" else "main")
         return values
 
-    def _persist(self, cfg, token, *, user=None, gist_id=None):
+    def _persist(self, cfg, token, *, user=None, gist_id=None, save_passphrase=True):
         stored = dict(self.window.prefs.get("cloud_sync") or {})
         mode = cfg["mode"]
         old = stored.get("profiles", {}).get(mode, {}) if mode in ADDITIONAL_MODES else stored
-        config = {**cfg, "token_enc": old.get("token_enc", "")}
+        config = {key: value for key, value in cfg.items() if key not in ("passphrase", "passphrase_enc")}
+        config["token_enc"] = old.get("token_enc", "")
+        passphrase = cfg.get("passphrase", "")
+        protected = protect(passphrase) if passphrase else ""
+        if save_passphrase:
+            stored["passphrases"] = {**stored.get("passphrases", {}), mode: protected}
         if token or config["token_enc"]:
             config["token_enc"] = protect(token)
         if user is not None:
@@ -410,15 +427,18 @@ class CloudSyncDialog(BackgroundDialog):
         self.window.prefs["cloud_sync"] = stored
         self.window.save_prefs()
         self.window.refresh_cloud_badge()
-        return config
+        return {**config, "passphrase": passphrase}
 
     def _prepare_connection(self, *, persist=True):
+        phrase = self.inputs["passphrase"]
+        if phrase.property("credential_error") and not phrase.text():
+            raise ValueError("无法读取本机保存的同步口令，请重新填写。")
         token = self.token_input.text().strip()
         if not token and self.mode != "custom_http":
             raise ValueError("请填写此通道的应用密码或令牌。")
         cfg = self._config()
         validate_cloud_config(cfg, token)
-        return (self._persist(cfg, token) if persist else cfg), token
+        return (self._persist(cfg, token, save_passphrase=False) if persist else cfg), token
 
     def set_busy(self, busy):
         for btn in (self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn, self.preview_btn, self.mode_choice, *self.inputs.values()):
@@ -448,13 +468,12 @@ class CloudSyncDialog(BackgroundDialog):
 
     def _pulled(self, cfg, token, remote):
         try:
-            if remote.get("gist_id"):
-                self._persist(cfg, token, gist_id=remote["gist_id"])
             payload = remote.get("payload")
-            if not payload:
+            stats = apply_remote_payload(self.window, payload) if payload else None
+            self._persist(cfg, token, gist_id=remote.get("gist_id"))
+            if stats is None:
                 self.status.setText("云端尚无同步文件，可点击「双向同步」或「仅上传本机」初始化云端数据。")
                 return
-            stats = apply_remote_payload(self.window, payload)
         except Exception as error:
             self.status.setText(f"无法合并云端学习记录。{error}")
             return
@@ -477,8 +496,7 @@ class CloudSyncDialog(BackgroundDialog):
         self.run_job(lambda progress, stop: push_remote(cfg, token, payload), lambda res: self._pushed(cfg, token, res))
 
     def _pushed(self, cfg, token, result):
-        if result.get("gist_id"):
-            self._persist(cfg, token, gist_id=result["gist_id"])
+        self._persist(cfg, token, gist_id=result.get("gist_id"))
         target = self.mode_choice.currentText()
         self.status.setText(f"已将本机最新记录上传至{target}。")
 
@@ -532,7 +550,7 @@ class CloudSyncDialog(BackgroundDialog):
                 if current != remote or baseline != sync_digest(build_sync_payload(self.window)):
                     self.status.setText("同步记录已变化，请重新预览。")
                     return
-                stored = self._persist(cfg, token)
+                stored = self._persist(cfg, token, save_passphrase=False)
             except (ValueError, OSError, RuntimeError) as error:
                 self.status.setText(str(error))
                 return
@@ -550,7 +568,7 @@ class CloudSyncDialog(BackgroundDialog):
     def _finish_two_way(self, cfg, token, remote):
         try:
             if remote.get("gist_id"):
-                cfg = self._persist(cfg, token, gist_id=remote["gist_id"])
+                cfg = {**cfg, "gist_id": remote["gist_id"]}
             remote_payload = remote.get("payload")
             stats = apply_remote_payload(self.window, remote_payload)
             merged_payload = build_sync_payload(self.window, user_login=cfg.get("user", ""), existing_remote=remote_payload)
@@ -564,8 +582,7 @@ class CloudSyncDialog(BackgroundDialog):
         )
 
     def _two_way_done(self, cfg, token, stats, result, digest):
-        if result.get("gist_id"):
-            cfg = self._persist(cfg, token, gist_id=result["gist_id"])
+        cfg = self._persist(cfg, token, gist_id=result.get("gist_id") or cfg.get("gist_id") or None)
         self.window.mark_cloud_synced(cfg, digest)
         target = self.mode_choice.currentText()
         if stats.get("merged"):

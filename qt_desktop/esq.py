@@ -315,13 +315,24 @@ class ESQPackage:
 
 
 class JsonPaperPackage(ESQPackage):
-    """Install the shared JSON format through the existing custom paper tables."""
+    """Install the shared JSON format or UTF-8 text through the existing custom paper tables."""
     @classmethod
-    def read(cls, path):
-        from study_tools import normalize_paper, read_json_document
+    def read(cls, path, *, level="cet6"):
+        from study_tools import normalize_paper, parse_paper_text, read_json_document
 
         path = Path(path)
-        data = normalize_paper(read_json_document(path, 4 * MIB))
+        if path.suffix.lower() == ".txt":
+            with path.open("rb") as stream:
+                raw = stream.read(4 * MIB + 1)
+            require(len(raw) <= 4 * MIB, "试卷文件超过 4 MiB。")
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeError as error:
+                raise ValueError("试卷文本须使用 UTF-8。") from error
+            data = parse_paper_text(text, {"id": "text-" + hashlib.sha256(raw).hexdigest()[:24],
+                                           "title": path.stem[:160], "level": level})
+        else:
+            data = normalize_paper(read_json_document(path, 4 * MIB))
         passage = data["passage"]
         if data["transcript"]:
             passage = "\n\n".join(filter(None, (passage, "听力原文", data["transcript"])))

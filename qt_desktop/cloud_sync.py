@@ -3,12 +3,15 @@ import base64
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from datetime import datetime
 from urllib.parse import quote, urlsplit
 
 import httpx
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from lan import FORMAT as LAN_FORMAT, current_snapshot, merge_snapshot, unpack
 from runtime import read_json, write_json
@@ -114,6 +117,68 @@ def _serialize_payload(payload):
     return text
 
 
+ENCRYPTED_FORMAT = "verba-folio-encrypted-1"
+KDF = "PBKDF2-SHA256"
+ITERATIONS = 210000
+CIPHER = "AES-256-GCM"
+
+
+def _sync_key(passphrase, salt):
+    return hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, ITERATIONS, dklen=32)
+
+
+def encrypt_payload(payload, passphrase):
+    if not passphrase:
+        return payload
+    clear = _serialize_payload(payload).encode("utf-8")
+    salt, iv = os.urandom(16), os.urandom(12)
+    ciphertext = AESGCM(_sync_key(passphrase, salt)).encrypt(iv, clear, None)
+    envelope = {"format": ENCRYPTED_FORMAT, "version": 1, "kdf": KDF, "iterations": ITERATIONS,
+                "salt": base64.b64encode(salt).decode("ascii"), "cipher": CIPHER,
+                "iv": base64.b64encode(iv).decode("ascii"), "ciphertext": base64.b64encode(ciphertext).decode("ascii")}
+    _serialize_payload(envelope)
+    return envelope
+
+
+def decrypt_payload(payload, passphrase):
+    if not isinstance(payload, dict) or payload.get("format") != ENCRYPTED_FORMAT:
+        return payload
+    if not passphrase:
+        raise ValueError("云端档案已加密，请填写同步口令。")
+    invalid = "云端加密信封格式无效或版本不受支持。"
+    version, iterations = payload.get("version"), payload.get("iterations")
+    if (type(version) not in (int, float) or version != 1 or payload.get("kdf") != KDF
+            or type(iterations) not in (int, float) or iterations != ITERATIONS or payload.get("cipher") != CIPHER):
+        raise ValueError(invalid)
+
+    def decode(name, maximum):
+        value = payload.get(name)
+        if not isinstance(value, str) or len(value) > maximum:
+            raise ValueError(invalid)
+        try:
+            data = base64.b64decode(value, validate=True)
+        except ValueError:
+            raise ValueError(invalid) from None
+        if base64.b64encode(data).decode("ascii") != value:
+            raise ValueError(invalid)
+        return data
+
+    salt, iv, ciphertext = decode("salt", 24), decode("iv", 16), decode("ciphertext", MAX_CLOUD_BYTES)
+    if len(salt) != 16 or len(iv) != 12 or len(ciphertext) < 16:
+        raise ValueError(invalid)
+    try:
+        clear = AESGCM(_sync_key(passphrase, salt)).decrypt(iv, ciphertext, None)
+    except InvalidTag:
+        raise ValueError("同步口令错误，或云端加密档案已损坏。") from None
+    try:
+        decoded = _parse_sync_json(clear.decode("utf-8"))
+    except ValueError:
+        raise ValueError(invalid) from None
+    if not decoded or decoded.get("format") == ENCRYPTED_FORMAT:
+        raise ValueError(invalid)
+    return decoded
+
+
 def _read_gist_content(gist_obj, filename, headers, session):
     files = gist_obj.get("files") or {}
     entry = files.get(filename)
@@ -170,7 +235,7 @@ def pull_gist(token, *, gist_id="", filename=DEFAULT_GIST_FILE, api_base=GITHUB_
             session.close()
 
 
-def push_gist(token, payload, *, gist_id="", filename=DEFAULT_GIST_FILE, api_base=GITHUB_API, client=None):
+def push_gist(token, payload, *, gist_id="", filename=DEFAULT_GIST_FILE, prechecked=False, api_base=GITHUB_API, client=None):
     """Create or update a private Gist holding the sync payload."""
     headers = _headers(token)
     base = api_base.rstrip("/")
@@ -178,14 +243,15 @@ def push_gist(token, payload, *, gist_id="", filename=DEFAULT_GIST_FILE, api_bas
     owns = client is None
     session = client or httpx.Client(timeout=30.0)
     try:
-        existing = find_sync_gist(token, gist_id=gist_id, filename=filename, api_base=api_base, client=session)
+        if not prechecked:
+            existing = find_sync_gist(token, gist_id=gist_id, filename=filename, api_base=api_base, client=session)
+            gist_id = str(existing["id"]) if existing else ""
         body = {
             "description": DEFAULT_GIST_DESC,
             "files": {filename: {"content": serialized}},
         }
-        if existing:
-            gid = str(existing["id"])
-            resp = session.patch(f"{base}/gists/{quote(gid, safe='')}", headers=headers, json=body)
+        if gist_id:
+            resp = session.patch(f"{base}/gists/{quote(gist_id, safe='')}", headers=headers, json=body)
             _raise_api_error(resp, "更新私密 Gist")
         else:
             body["public"] = False
@@ -235,7 +301,7 @@ def pull_repo(token, repo, *, branch="main", path=DEFAULT_REPO_PATH, api_base=GI
             session.close()
 
 
-def push_repo(token, repo, payload, *, branch="main", path=DEFAULT_REPO_PATH, sha=None, api_base=GITHUB_API, client=None):
+def push_repo(token, repo, payload, *, branch="main", path=DEFAULT_REPO_PATH, sha=None, prechecked=False, api_base=GITHUB_API, client=None):
     """Create or update the sync JSON file inside a private GitHub repository."""
     headers = _headers(token)
     slug = _validate_repo(repo)
@@ -246,7 +312,7 @@ def push_repo(token, repo, payload, *, branch="main", path=DEFAULT_REPO_PATH, sh
     session = client or httpx.Client(timeout=30.0)
     try:
         current_sha = sha
-        if current_sha is None:
+        if current_sha is None and not prechecked:
             current_sha, _ = pull_repo(token, slug, branch=branch_name, path=path, api_base=api_base, client=session)
         serialized = _serialize_payload(payload)
         body = {
@@ -447,7 +513,8 @@ def _push_storage(config, token, payload, remote, *, gitee_api, client):
 def cloud_profile(prefs):
     stored = prefs.get("cloud_sync") or {}
     mode = stored.get("mode", "gist")
-    return {**(stored.get("profiles", {}).get(mode, {}) if mode in ADDITIONAL_MODES else stored), "mode": mode}
+    return {**(stored.get("profiles", {}).get(mode, {}) if mode in ADDITIONAL_MODES else stored),
+            "mode": mode, "passphrase_enc": stored.get("passphrases", {}).get(mode, "")}
 
 
 def cloud_target(cfg):
@@ -480,6 +547,11 @@ def sync_digest(payload):
 
 
 def pull_remote(config, token, *, api_base=GITHUB_API, gitee_api=GITEE_API, client=None):
+    remote = _pull_wire(config, token, api_base=api_base, gitee_api=gitee_api, client=client)
+    return {**remote, "payload": decrypt_payload(remote["payload"], (config or {}).get("passphrase", ""))}
+
+
+def _pull_wire(config, token, *, api_base, gitee_api, client):
     """Pull remote payload according to cloud sync config dict."""
     mode = (config or {}).get("mode", "gist")
     if mode in ADDITIONAL_MODES:
@@ -504,8 +576,11 @@ def pull_remote(config, token, *, api_base=GITHUB_API, gitee_api=GITEE_API, clie
 
 
 def push_remote(config, token, payload, *, sha=None, remote=None, api_base=GITHUB_API, gitee_api=GITEE_API, client=None):
-    """Push sync payload according to cloud sync config dict."""
+    """Authenticate any existing archive before upload, including upload-only mode."""
     mode = (config or {}).get("mode", "gist")
+    payload = encrypt_payload(payload, (config or {}).get("passphrase", ""))
+    if remote is None:
+        remote = pull_remote(config, token, api_base=api_base, gitee_api=gitee_api, client=client)
     if mode in ADDITIONAL_MODES:
         return _push_storage(config, token, payload, remote, gitee_api=gitee_api, client=client)
     if mode == "repo":
@@ -515,14 +590,16 @@ def push_remote(config, token, payload, *, sha=None, remote=None, api_base=GITHU
             payload,
             branch=config.get("branch", "main"),
             path=config.get("path", DEFAULT_REPO_PATH),
-            sha=sha,
+            sha=remote.get("sha") if sha is None else sha,
+            prechecked=True,
             api_base=api_base,
             client=client,
         )
     return push_gist(
         token,
         payload,
-        gist_id=config.get("gist_id", ""),
+        gist_id=remote.get("gist_id", ""),
+        prechecked=True,
         api_base=api_base,
         client=client,
     )
@@ -866,7 +943,10 @@ def build_sync_payload(window, *, user_login="", existing_remote=None, include_m
 
 
 def _payload_snapshot(payload):
-    raw = payload.get("snapshot", payload) if isinstance(payload, dict) else {}
+    payload = payload if isinstance(payload, dict) else {}
+    if payload.get("format") == ENCRYPTED_FORMAT:
+        raise ValueError("请先解密云端档案。")
+    raw = payload.get("snapshot", payload)
     if isinstance(raw, dict) and "vocab_study" not in raw and "vocab_study" in payload:
         raw = {**raw, "vocab_study": payload["vocab_study"]}
     return normalize_snapshot(raw)

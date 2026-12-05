@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication
 
 from ambient_audio import AmbientAudio, synthesize
 from command_palette import Command, search_commands
-from cloud_sync import (apply_remote_payload, build_sync_payload, export_local_backup, import_local_backup,
+from cloud_sync import (apply_remote_payload, build_sync_payload, cloud_profile, decrypt_payload, encrypt_payload, export_local_backup, import_local_backup,
                         loaded_web_records, merge_web_records, normalize_web_records, pull_remote, push_remote, review_mastery, set_review_mastery,
                         sync_digest, cloud_profile, remote_endpoint, verify_remote, diff_sync_preview, SyncGate)
 from desktop_main import Window
@@ -34,15 +34,15 @@ from practice import Audio, Practice
 from prompts import VISIBLE_TASKS, build_system_prompt
 from runtime import read_json, write_json
 from study_plans import StudyReport, completed_practice, daily_checklist, exam_countdown, readiness
-from study_tools import composition_export, mistake_export, normalize_paper, word_counts, word_export
+from study_tools import composition_export, mistake_export, normalize_paper, parse_paper_text, period_report_markdown, word_counts, word_export
 from tools_dialogs import CloudSyncDialog
 from vocab_audio import AudioCache, KeySoundPlayer, Pronunciation
-from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words,
+from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words, similar_words,
                          local_book_id, normalize_tags, parse_mirror, source_urls, tags_from_input, tags_to_input)
 from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, cloze_parts, cloze_sentence, masked_letters, pronunciation_url,
                             score, speech_term, spelling_answer)
 from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, all_missed_letters, daily_summary, error_words,
-                         goal_calendar, merge_study, normalize_study, spelling_days, study_streak, top_missed_letters, word_mistakes)
+                         goal_calendar, merge_study, normalize_study, period_report, spelling_days, study_streak, top_missed_letters, word_mistakes)
 from vocab_widgets import ErrorBookDialog, VocabularyDirectory, WordListDialog
 from vocabulary import VocabularyPage, WordBook
 
@@ -62,6 +62,143 @@ class VocabChecks(TestCase):
         self.addCleanup(folder.cleanup)
         self.profile = Path(folder.name)
 
+    def run_web(self, script, values):
+        result = subprocess.run(["node", "-e", script], input=json.dumps(values, ensure_ascii=False), cwd=ROOT,
+                                text=True, encoding="utf-8", check=True, capture_output=True)
+        return json.loads(result.stdout)
+
+    def test_visual_paper_export_and_utf8_text_import(self):
+        raw = "\ufeffPassage: A busy office.\r\nTranscript: A bell rang.\nQuestions\n(1) What?\nA) A bell\nB、A clock\nAnswer: a.\nExplanation: Listen.\n2. Where?\nA. Office\nB) Library\n答案：A\n解析：原文。"
+        meta = {"id": "bridge", "title": "双端试卷", "level": "cet4",
+                "tasks": [{"q_no": 3, "type": "translation", "prompt": "请翻译。"}]}
+        web_paper, doc = self.run_web("""
+require("./web/vocab-core.js"); require("./web/study-tools.js"); require("./web/paper-builder.js");
+const [raw, meta] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const paper = VerbaPaperBuilder.parsePaperText(raw, meta);
+console.log(JSON.stringify([paper, VerbaPaperBuilder.paperDocument(paper)]));
+""", [raw, meta])
+        self.assertEqual(parse_paper_text(raw, meta), web_paper)
+        self.assertEqual(normalize_paper(doc), web_paper)
+        long = normalize_paper({**doc, "questions": [{**doc["questions"][0], "options": ["x" * 3000, "B"]}]})
+        self.assertEqual(normalize_paper(long), long)
+        document = self.profile / "bridge.json"
+        document.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(JsonPaperPackage.read(document).question_count, 3)
+        source = self.profile / "文本卷.txt"
+        source.write_text(raw, encoding="utf-8")
+        package = JsonPaperPackage.read(source, level="kaoyan")
+        self.assertEqual(package.question_count, 2)
+        self.assertIn("KAOYAN", package.title)
+        with self.assertRaisesRegex(ValueError, "选项"):
+            parse_paper_text(raw.replace("B、A clock", "C、A clock"), meta)
+
+    def test_similar_words_native_panel_uses_offline_cache_and_ai_group(self):
+        rows = [{"term": "form", "meaning": "形态"}, {"term": "foam", "meaning": "泡沫"}, {"term": "FORM"}, {"term": "from"},
+                *({"term": "zz" + "".join(chr(97 + n) for n in (i % 26, i // 26 % 26, i // 676))} for i in range(4300))]
+        web = self.run_web("""
+require("./web/vocab-core.js");
+const rows = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+console.log(JSON.stringify(VerbaVocabCore.similarWords("from", rows)));
+""", rows)
+        self.assertEqual(similar_words("from", rows), web)
+        self.assertEqual([row["term"] for row in web], ["form", "foam"])
+        book = WordBook(self.profile)
+        book.merge([{"term": "from", "meaning": "来自"}])
+        calls = Mock()
+        page = VocabularyPage(book, assistant=calls)
+        self.addCleanup(page.deleteLater)
+        cached = self.profile / "shapes.json"
+        cached.write_text(json.dumps(rows[:2]), encoding="utf-8")
+        page.cache.import_file(cached)
+        page.editor_similarity.update(book.items["from"])
+        self.assertFalse(page.editor_similarity.widget.isHidden())
+        page.editor_similarity.words.setCurrentIndex(1)
+        self.assertIn("形态", page.editor_similarity.detail.text())
+        page.editor_similarity.ask_group()
+        self.assertIn("form · 形态", calls.call_args.args[0])
+        self.assertEqual(calls.call_args.kwargs["task"], "vocabulary")
+
+    def test_period_report_and_missed_letters_match_web_and_export(self):
+        book = VocabStudy(self.profile)
+        book.record(PERSONAL_BOOK, {"term": "form"}, pair="f>d",
+                    delta={"words": 3, "reviews": 2, "keystrokes": 1, "errors": 1, "focus_minutes": 25})
+        self.assertEqual(book.data["daily_stats"][date.today().isoformat()][book.device]["missed_F"], 1)
+        row = book.data["daily_stats"][date.today().isoformat()]
+        past = {"past": {"missed_F": 2, "words": 1}}
+        study = normalize_study({"settings": {"daily_goal": {"value": 5, "at": 1}},
+                                "daily_stats": {"2025-01-01": row, "2024-12-29": past}}, strict=True)
+        first = merge_study(merge_study({}, study), study)
+        stamp = datetime(2025, 1, 2, 11).timestamp()
+        mastery = [{"uid": "done", "resolved": True, "updated_at": stamp}]
+        compositions = [{"paper_key": "p", "uid": "q", "completed_at": stamp}]
+        native = period_report(first, 7, date(2025, 1, 5), mastery=mastery, compositions=compositions)
+        web, text = self.run_web(r"""
+require("./web/vocab-core.js"); require("./web/study-tools.js"); require("./web/vocab-study.js");
+const [study, mastery, compositions] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const report = VerbaVocabStudy.periodReport(VerbaVocabStudy.normalize(study, true), 7, new Date(2025, 0, 5), {mastery, compositions});
+console.log(JSON.stringify([report, VerbaStudyTools.periodReportMarkdown(report, "<标题>\n#章")]));
+""", [first, mastery, compositions])
+        self.assertEqual(native, web)
+        self.assertEqual(period_report_markdown(native, "<标题>\n#章"), text)
+        self.assertEqual(native["delta"]["top_letters"], [["F", -1]])
+        self.assertEqual(native["current"]["goal_days"], 1)
+        self.assertEqual(native["current"]["resolved_questions"], 1)
+        self.assertEqual(native["current"]["compositions"], 1)
+        self.assertEqual(period_report(study, 30, date(2025, 1, 5))["current"]["words"], 4)
+        with self.assertRaises(ValueError):
+            normalize_study({"daily_stats": {"2025-01-01": {"one": {"missed_X": -1}}}}, strict=True)
+
+    def test_encrypted_cloud_byte_level_interop_and_backup_isolation(self):
+        window = SimpleNamespace(book=WordBook(self.profile), api=SimpleNamespace(client=None))
+        window.book.merge([{"term": "folio", "meaning": "线装书 📚"}])
+        phrase = "  学习数据🔑é "
+        payload = build_sync_payload(window)
+        envelope = encrypt_payload(payload, phrase)
+        self.assertNotEqual(envelope["salt"], encrypt_payload(payload, phrase)["salt"])
+        remote, clear = self.run_web("""
+global.window = globalThis;
+for (const name of ["vocab-core", "vocab-study", "sync"]) require("./web/" + name + ".js");
+const [encrypted, phrase] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+(async () => {
+  const clear = await VerbaSync.decryptPayload(encrypted, phrase);
+  console.log(JSON.stringify([await VerbaSync.encryptPayload(clear, phrase), clear]));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""", [envelope, phrase])
+        self.assertEqual(clear, payload)
+        self.assertEqual(decrypt_payload(remote, phrase), payload)
+        for invalid in ("", phrase.strip(), "different"):
+            with self.assertRaisesRegex(ValueError, "口令"):
+                decrypt_payload(remote, invalid)
+        with self.assertRaisesRegex(ValueError, "信封"):
+            decrypt_payload({**remote, "salt": "AA=="}, phrase)
+        with self.assertRaisesRegex(ValueError, "先解密"):
+            apply_remote_payload(window, envelope)
+        filename = self.profile / "backup.json"
+        export_local_backup(window, filename)
+        backup = filename.read_text(encoding="utf-8")
+        self.assertNotIn("passphrase", backup)
+        self.assertIn("线装书", backup)
+
+    def test_sync_passphrase_is_device_only_and_unsuccessful_attempt_keeps_saved_value(self):
+        from assistant import protect
+        import os
+
+        def fixture_protect(value, decrypt=False):
+            return value.removeprefix("protected:")[::-1] if decrypt else "protected:" + value[::-1]
+
+        window = SimpleNamespace(prefs={}, save_prefs=Mock(), refresh_cloud_badge=Mock())
+        dialog = SimpleNamespace(window=window)
+        config = {"mode": "custom_http", "url": "https://sync.example.test/folio", "passphrase": " 同步口令🌿 "}
+        implementation = protect if os.name == "nt" else fixture_protect
+        with patch("tools_dialogs.protect", side_effect=implementation):
+            CloudSyncDialog._persist(dialog, config, "")
+            encrypted = cloud_profile(window.prefs)["passphrase_enc"]
+            self.assertNotIn(config["passphrase"], json.dumps(window.prefs, ensure_ascii=False))
+            self.assertNotIn("passphrase", window.prefs["cloud_sync"]["profiles"]["custom_http"])
+            self.assertEqual(implementation(encrypted, decrypt=True), config["passphrase"])
+            CloudSyncDialog._persist(dialog, {**config, "passphrase": "错误"}, "", save_passphrase=False)
+            self.assertEqual(cloud_profile(window.prefs)["passphrase_enc"], encrypted)
+
     def test_sync_preview_matches_web_and_is_read_only(self):
         local = {"snapshot": {"vocabulary": [{"term": "apple", "meaning": "旧", "updated_at": 10}, {"term": "pear"}]},
                  "web_records": {"mastery": [{"uid": "q", "resolved": False, "updated_at": 3}]}}
@@ -73,6 +210,7 @@ class VocabChecks(TestCase):
                                                     "rubric_checks": [], "ai_feedback": "", "updated_at": 4}]}}
         before = json.dumps([local, remote], ensure_ascii=False)
         result = diff_sync_preview(local, remote)
+        self.assertEqual(diff_sync_preview(local, None)["outgoing"]["vocabulary"]["added"], 2)
         script = """
 global.window = globalThis;
 for (const part of ["vocab-core", "vocab-study", "sync"]) require("./web/" + part + ".js");
@@ -289,11 +427,19 @@ console.log(JSON.stringify(VerbaSync.buildPayload({vocabulary: [{term:"landing",
                     with self.assertRaisesRegex(RuntimeError, str(code)):
                         push_remote(cfg, secret, payload, remote=copied, **provider)
                 forced.clear()
+                encrypted = {**cfg, "passphrase": "云端口令🔐"}
+                push_remote(encrypted, secret, payload, **provider)
+                self.assertEqual(pull_remote(encrypted, secret, **provider)["payload"], payload)
+                with self.assertRaisesRegex(ValueError, "填写同步口令"):
+                    push_remote(cfg, secret, updated, **provider)
+                with self.assertRaisesRegex(ValueError, "口令错误"):
+                    push_remote({**encrypted, "passphrase": "错"}, secret, updated, **provider)
+                self.assertEqual(pull_remote(encrypted, secret, **provider)["payload"], payload)
         self.assertIn(("dav", "PROPFIND"), calls)
         self.assertIn(("gitee", "POST"), calls)
         self.assertIn(("gitee", "PUT"), calls)
         gitee_value = files["/api/v5/repos/alice/private/contents/dir/sync.json"]
-        self.assertEqual(json.loads(base64.b64decode(gitee_value))["format"], "verba-folio-sync-1")
+        self.assertEqual(json.loads(base64.b64decode(gitee_value))["format"], "verba-folio-encrypted-1")
         for url in ("http://example.org/", "http://127.1/", "https://u:p@example.org/", "https://example.org/#x"):
             with self.assertRaises(ValueError):
                 remote_endpoint({"mode": "custom_http", "url": url})
@@ -1596,6 +1742,8 @@ VerbaDicts.localBookId(rows, null).then((id) => process.stdout.write(JSON.string
                 remote["repo"] = json.loads(request.content)
                 return httpx.Response(201, json={"content": {"sha": "next"}})
             if request.url.path.startswith("/repos/"):
+                if "repo" not in remote:
+                    return httpx.Response(404)
                 if request.headers["Accept"] == "application/vnd.github.raw+json":
                     import base64
                     return httpx.Response(200, content=base64.b64decode(remote["repo"]["content"]))
@@ -1603,15 +1751,20 @@ VerbaDicts.localBookId(rows, null).then((id) => process.stdout.write(JSON.string
             return httpx.Response(404)
 
         fake = httpx.MockTransport(github)
-        repo = {"mode": "repo", "repo": "qa/data"}
+        repo = {"mode": "repo", "repo": "qa/data", "passphrase": "双端归档"}
+        gist = {"mode": "gist", "passphrase": "双端归档"}
         with httpx.Client(transport=fake) as client:
-            push_remote({"mode": "gist"}, "fake-token", interop["upload"], client=client)
-            pulled = pull_remote({"mode": "gist", "gist_id": "qa"}, "fake-token", client=client)["payload"]
+            push_remote(gist, "fake-token", interop["upload"], client=client)
+            self.assertEqual(json.loads(remote["gist"]["files"]["verba-folio-sync.json"]["content"])["format"],
+                             "verba-folio-encrypted-1")
+            pulled = pull_remote({**gist, "gist_id": "qa"}, "fake-token", client=client)["payload"]
             self.assertTrue(apply_remote_payload(window, pulled)["study_pending"])
             self.assertEqual(apply_remote_payload(window, pulled)["vocab_changed"], 0)
             upload = build_sync_payload(window, existing_remote=pulled)
-            push_remote(repo, "fake-token", upload, sha="next", client=client)
+            push_remote(repo, "fake-token", upload, client=client)
             final = pull_remote(repo, "fake-token", client=client)["payload"]
+            with self.assertRaisesRegex(ValueError, "口令错误"):
+                push_remote({**repo, "passphrase": "错误"}, "fake-token", upload, client=client)
         entry = final["snapshot"]["vocab_study"]
         self.assertEqual(entry["book_progress"]["CET6_T"]["chapter"], 4)
         self.assertEqual(entry["book_progress"]["CET6_T"]["learned"], ["aside", "echo"])

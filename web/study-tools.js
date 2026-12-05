@@ -35,6 +35,23 @@
     ].filter(Boolean).join("\n\n")).join("\n\n") + "\n";
   }
 
+  const REPORT_LABELS = { words: "词汇练习量", reviews: "复习次数", goal_days: "目标达标天数",
+    focus_minutes: "专注分钟数", resolved_questions: "错题攻克数", compositions: "写译完成篇数" };
+  const reportChange = (delta) => delta > 0 ? "↑ +" + delta : delta < 0 ? "↓ " + delta : "持平";
+
+  function periodReportMarkdown(report, title = report.days === 7 ? "本周复盘" : "本月复盘") {
+    const { current, previous, delta } = report;
+    const lines = ["# 素笺研习 · " + markdown(title), "",
+      "本期 " + markdown(current.start) + " 至 " + markdown(current.end),
+      "上期 " + markdown(previous.start) + " 至 " + markdown(previous.end), "",
+      "| 指标 | 本期 | 上期 | 环比 |", "| --- | ---: | ---: | --- |",
+      ...Object.entries(REPORT_LABELS).map(([key, label]) => `| ${label} | ${current[key]} | ${previous[key]} | ${reportChange(delta[key])} |`),
+      "", "## 本期易错字母", "",
+      ...(current.top_letters.length ? current.top_letters.map(([letter, count], index) =>
+        "- " + markdown(letter) + " · " + count + " 次 · " + reportChange(delta.top_letters[index][1])) : ["暂无记录。"])];
+    return lines.join("\n") + "\n";
+  }
+
   function download(text, name, type = "text/plain;charset=utf-8") {
     const url = URL.createObjectURL(new Blob([text], { type }));
     const link = document.createElement("a");
@@ -143,8 +160,8 @@
       if (!Array.isArray(row.options) || row.options.length < 2 || row.options.length > 8) fail(field + ".options", "请输入 2–8 项选项。");
       const options = row.options.map((value, i) => {
         const key = String.fromCharCode(65 + i);
-        const text = string(value, field + ".options[" + i + "]", 3000);
-        return key + ". " + text.replace(new RegExp("^" + key + "[.)、]\\s*"), "");
+        const choice = typeof value === "string" ? value.trim().replace(new RegExp("^" + key + "[.)、]\\s*"), "") : value;
+        return key + ". " + string(choice, field + ".options[" + i + "]", 3000);
       });
       const answer = row.answer;
       if (typeof answer !== "string" || !options.some((option) => option[0] === answer)) fail(field + ".answer", "请输入对应的大写选项字母。");
@@ -235,6 +252,6 @@
     }).sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, limit).map(({ row }) => row);
   }
 
-  root.VerbaStudyTools = { wordExport, mistakeExport, download, mistakeRows, gradeRound, selectionSentence, normalizePaper, taskTitle, taskRubric, wordCounts, compositionExport,
+  root.VerbaStudyTools = { wordExport, mistakeExport, REPORT_LABELS, reportChange, periodReportMarkdown, download, mistakeRows, gradeRound, selectionSentence, normalizePaper, taskTitle, taskRubric, wordCounts, compositionExport,
     EXAMS, countdown, checklist, readiness, activityTime, completedPractice, searchCommands };
 })(typeof window === "undefined" ? globalThis : window);

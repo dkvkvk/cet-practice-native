@@ -1,16 +1,18 @@
 """Daily review, recent results and user-configured mock sessions."""
 from datetime import date, datetime, timedelta
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractSpinBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractSpinBox, QDialog, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
                                QLineEdit, QSpinBox, QVBoxLayout, QWidget)
 
 from runtime import EXAMS, exam_of, paper_title, section_title
 from ui import ChoiceBox, SegmentedOptions, metric_strip, box, button, divider, label, progress_bar, scroll_body, set_rows, table, theme_colors, toolbar
-from vocab_study import all_missed_letters, daily_summary, error_words, goal_calendar, spelling_days, study_streak, top_missed_letters, valid_exam_date
-from cloud_sync import loaded_web_records, review_mastery
+from vocab_study import all_missed_letters, daily_summary, error_words, goal_calendar, period_report, spelling_days, study_streak, top_missed_letters, valid_exam_date
+from cloud_sync import loaded_web_records, merge_web_records, native_mastery, review_mastery
+from study_tools import REPORT_LABELS, period_report_markdown, report_change
 
 
 TARGETS = {"cet4": "大学英语四级", "cet6": "大学英语六级", "kaoyan1": "考研英语一", "kaoyan2": "考研英语二"}
@@ -357,6 +359,28 @@ class StudyReport(QWidget):
         self.focus_text = label("", "Muted")
         focus_body.addWidget(self.focus_text)
         layout.addWidget(focus_card)
+        review, review_body = box("Card", 18, 8)
+        self.review_period = SegmentedOptions((("本周复盘", 7), ("本月复盘", 30)))
+        self.review_period.setAccessibleName("复盘范围")
+        self.review_period.currentIndexChanged.connect(lambda _: self.refresh_period())
+        review_body.addLayout(toolbar(label("学习复盘", "Heading"), None, self.review_period))
+        self.review_dates = label("", "Muted")
+        review_body.addWidget(self.review_dates)
+        review_grid = QGridLayout()
+        self.review_values = {}
+        for index, (key, name) in enumerate(REPORT_LABELS.items()):
+            metric, metric_body = box("Flat", 8, 4)
+            metric_body.addWidget(label(name, "Muted"))
+            self.review_values[key] = label("", "RowTitle")
+            metric_body.addWidget(self.review_values[key])
+            review_grid.addWidget(metric, index // 3, index % 3)
+        review_body.addLayout(review_grid)
+        self.review_letters = label("", "Muted")
+        review_body.addWidget(self.review_letters)
+        review_body.addLayout(toolbar(button("导出复盘 Markdown", lambda: window.study_action(self.export_period)), None))
+        layout.addWidget(review)
+        self.period_records = {}
+        self.period_result = None
         calendar, calendar_body = box("Card", 18, 10)
         self.goal_period = SegmentedOptions((("近 14 天", 14), ("近 30 天", 30)))
         self.goal_period.setAccessibleName("目标统计时间范围")
@@ -520,6 +544,24 @@ class StudyReport(QWidget):
             tile.setToolTip(detail)
             paint(tile, status)
 
+    def refresh_period(self):
+        self.period_result = period_report(self.window.book.study.data, self.review_period.currentData(),
+                                           mastery=self.period_records.get("mastery", ()),
+                                           compositions=self.period_records.get("compositions", ()))
+        current, previous, delta = (self.period_result[key] for key in ("current", "previous", "delta"))
+        self.review_dates.setText(f"{current['start']} 至 {current['end']} · 对比上期 {previous['start']} 至 {previous['end']}")
+        for key, control in self.review_values.items():
+            control.setText(f"{current[key]} · {report_change(delta[key])}")
+        letters = " · ".join(f"{letter} {count} 次" for letter, count in current["top_letters"])
+        self.review_letters.setText("本期易错字母 · " + (letters or "暂无记录"))
+
+    def export_period(self):
+        self.refresh_period()
+        name = "学习周报.md" if self.period_result["days"] == 7 else "学习月报.md"
+        path, _ = QFileDialog.getSaveFileName(self, "导出复盘 Markdown", name, "Markdown (*.md)")
+        if path:
+            Path(path).write_text(period_report_markdown(self.period_result), encoding="utf-8")
+
     def refresh(self):
         self.refresh_spelling()
         self.focus_text.setText(focus_summary(self.window.book.study.data))
@@ -530,7 +572,9 @@ class StudyReport(QWidget):
 
         rows = report["sections"]
         records = loaded_web_records(self.window)
-        _, wrong = wrong_status(self.window, records)
+        native_wrong, wrong = wrong_status(self.window, records)
+        self.period_records = merge_web_records(records, {"mastery": native_mastery({"study": {"wrong_book": native_wrong}})})
+        self.refresh_period()
         boundary = date.today() - timedelta(days=29)
         attempts = [row for row in records["attempts"] if (record_day(row.get("submitted_at")) or date.min) >= boundary]
         recent = rows

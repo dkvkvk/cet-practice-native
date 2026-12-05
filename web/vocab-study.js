@@ -16,6 +16,8 @@
   const LETTER_PAIR = /^[ -~]>[ -~]$/;
   const LOCAL_BOOK = /^local-[0-9a-f]{64}$/;
   const DAILY_METRICS = [...core.METRICS, "reviews", "focus_minutes"];
+  const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const DAILY_COUNTERS = [...DAILY_METRICS, ...Array.from(LETTERS, (letter) => "missed_" + letter)];
   const SETTINGS = {
     accent: "us", auto_read: false, repeat_audio: false, key_sound: true, error_sound: false,
     peek: true, ignore_case: true, shuffle: false, mask: "hideAll", active_book: "",
@@ -109,7 +111,7 @@
       return count || Object.keys(letters).length ? { count, ...(Object.keys(letters).length ? { letters } : {}) } : null;
     }
     const counts = {};
-    for (const key of DAILY_METRICS) {
+    for (const key of DAILY_COUNTERS) {
       const count = integer(lookup(row, key, 0), MAX_COUNT, strict);
       if (count) counts[key] = count;
     }
@@ -227,7 +229,7 @@
   }
 
   function maxCounter(a = {}, b = {}, word) {
-    if (!word) return maxCounts(a, b, DAILY_METRICS.length);
+    if (!word) return maxCounts(a, b, DAILY_COUNTERS.length);
     const count = Math.max(a.count || 0, b.count || 0);
     const letters = maxCounts(a.letters, b.letters, MAX_PAIRS);
     return { count, ...(Object.keys(letters).length ? { letters } : {}) };
@@ -443,12 +445,13 @@
       }
       study.book_progress[id] = progress;
     }
-    if (delta && DAILY_METRICS.some((key) => delta[key])) {
+    const missedLetter = pair && /^[A-Z]$/.test(pair[0].toUpperCase()) ? "missed_" + pair[0].toUpperCase() : "";
+    if (missedLetter || (delta && DAILY_METRICS.some((key) => delta[key]))) {
       const replicas = unfoldReplicas(lookup(study.daily_stats, day, {}));
       const existing = lookup(replicas, device, {});
       const current = {};
-      for (const key of DAILY_METRICS) {
-        const count = Math.min(MAX_COUNT, (existing[key] || 0) + (delta[key] || 0));
+      for (const key of DAILY_COUNTERS) {
+        const count = Math.min(MAX_COUNT, (existing[key] || 0) + (delta?.[key] || 0) + Number(key === missedLetter));
         if (count) current[key] = count;
       }
       replicas[device] = current;
@@ -484,6 +487,58 @@
       }
     }
     return { ...total, ...core.score(total) };
+  }
+
+  const REPORT_METRICS = ["words", "reviews", "goal_days", "focus_minutes", "resolved_questions", "compositions"];
+
+  function periodReport(study, days = 7, today = new Date(), { mastery = [], compositions = [] } = {}) {
+    if (![7, 30].includes(days)) throw new RangeError("请选择近 7 天或近 30 天。");
+    const shift = (offset) => {
+      const day = new Date(today);
+      day.setDate(day.getDate() + offset);
+      return day;
+    };
+    const dayFor = (stamp) => {
+      if (!stamp) return "";
+      const day = new Date(typeof stamp === "number" ? stamp * 1000 : stamp.replace(" ", "T"));
+      return Number.isFinite(+day) ? localDay(day) : "";
+    };
+    const latest = (rows, key, stamp, tie = () => false) => {
+      const map = new Map();
+      for (const row of rows) {
+        const id = key(row), previous = map.get(id);
+        if (!previous || stamp(row) > stamp(previous) || (stamp(row) === stamp(previous) && tie(row, previous))) map.set(id, row);
+      }
+      return [...map.values()];
+    };
+    const resolutions = latest(mastery, (row) => row.uid, (row) => row.updated_at, (row) => row.resolved);
+    const submitted = latest(compositions, (row) => JSON.stringify([row.paper_key, row.uid]), (row) => row.completed_at || 0);
+    const collect = (end) => {
+      const start = localDay(shift(end - days + 1)), finish = localDay(shift(end));
+      const inside = (day) => day >= start && day <= finish;
+      const output = Object.fromEntries(REPORT_METRICS.map((key) => [key, 0]));
+      const missed = {};
+      const goal = setting(study, "daily_goal");
+      for (const [day, replicas] of Object.entries(study.daily_stats)) {
+        if (!inside(day)) continue;
+        const counts = sumCounters(Object.values(unfoldReplicas(replicas)), false);
+        for (const metric of ["words", "reviews", "focus_minutes"]) output[metric] += counts[metric] || 0;
+        output.goal_days += Number((counts.words || 0) + (counts.reviews || 0) >= goal);
+        for (const letter of LETTERS) {
+          const count = counts["missed_" + letter];
+          if (count) missed[letter] = (missed[letter] || 0) + count;
+        }
+      }
+      output.resolved_questions = resolutions.filter((row) => row.resolved && inside(dayFor(row.updated_at))).length;
+      output.compositions = submitted.filter((row) => inside(dayFor(row.completed_at))).length;
+      const top_letters = Object.entries(missed).sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).slice(0, 5);
+      return { start, end: finish, ...output, top_letters, missed };
+    };
+    const { missed, ...current } = collect(0);
+    const { missed: previousMissed, ...previous } = collect(-days);
+    const delta = Object.fromEntries(REPORT_METRICS.map((key) => [key, current[key] - previous[key]]));
+    delta.top_letters = current.top_letters.map(([letter, count]) => [letter, count - (previousMissed[letter] || 0)]);
+    return { days, current, previous, delta };
   }
 
   function spellingDays(study, days, today = new Date()) {
@@ -601,7 +656,7 @@
 
   root.VerbaVocabStudy = {
     PERSONAL_BOOK, normalize, merge, checkSyncStudy, cardMistakes, mergeCardMistakes, projectWord,
-    book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, spellingDays,
+    book, setting, setSetting, setChapter, registerLocal, record, wordMistakes, dailySummary, periodReport, spellingDays,
     allMissedLetters, topMissedLetters, errorWords, setCleared, studyStreak, goalCalendar, localDay, validExamDate,
   };
 })(typeof window !== "undefined" ? window : globalThis);

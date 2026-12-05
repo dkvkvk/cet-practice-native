@@ -1329,7 +1329,7 @@ async function checkVersion32(browser, base, site, viewport, useMobile) {
       await find("#cloud-status-line").filter({ hasText: "双向互通完成" }).waitFor();
       const target = mode === "webdav" ? path + "verba-folio-sync.json" : path;
       const uploaded = site.syncFiles.get(target).data;
-      assert.equal(uploaded.version, "3.3.0");
+      assert.equal(uploaded.version, "3.4.0");
       assert.doesNotMatch(JSON.stringify(uploaded), /dav-password|gitee-secret|http-secret/);
 
       await nav("书斋设置");
@@ -1556,6 +1556,120 @@ async function checkVersion33(browser, base, viewport, useMobile) {
   }
 }
 
+async function checkVersion34(browser, base, viewport, useMobile) {
+  const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile, serviceWorkers: "block" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8500);
+  const nav = (name) => navigate(page, name, useMobile);
+  const find = (selector) => page.locator(selector);
+  const errors = [];
+  const phrase = "  研习口令🔒";
+  let wire, writes = 0;
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    await context.route(base + "mock-sync/v34", (route) => {
+      if (route.request().method() === "GET") {
+        return wire ? route.fulfill({ json: wire, headers: { ETag: '"v34"' } }) : route.fulfill({ status: 404 });
+      }
+      assert.equal(route.request().method(), "PUT");
+      if (wire) assert.equal(route.request().headers()["if-match"], '"v34"');
+      wire = route.request().postDataJSON();
+      writes++;
+      return route.fulfill({ status: 204 });
+    });
+    await page.addInitScript(() => {
+      const key = "verba_folio_web_state_v1";
+      const day = new Date(), pad = (value) => String(value).padStart(2, "0");
+      const date = day.getFullYear() + "-" + pad(day.getMonth() + 1) + "-" + pad(day.getDate());
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+        onboardingVersion: 99, starterVocabLoaded: true, starterPhonesVersion: 1,
+        snapshot: { vocabulary: [{ term: "from", meaning: "来自" }], vocab_study: {
+          daily_stats: { [date]: { e2e: { words: 8, reviews: 4, focus_minutes: 25, missed_F: 2 } } },
+        } },
+      }));
+    });
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.goto(base + "?page=workbench");
+    await find("#build-paper-btn").click();
+    const builder = find(".paper-builder");
+    assert.equal(await builder.locator("[data-save]").isDisabled(), true);
+    await builder.locator('[name="title"]').fill("研习 <试卷>");
+    await builder.locator('[name="level"]').selectOption("cet4");
+    await builder.locator("summary").click();
+    await builder.locator('[name="source"]').fill("Passage: We heard a bell.\nTranscript: The bell woke us.\n1. What was heard?\nA) A bell\nB、A phone\n答案：A\n解析：听力原文。");
+    await builder.locator("[data-parse]").click();
+    assert.equal(await builder.locator('textarea[name="stem"]').inputValue(), "What was heard?");
+    assert.equal(await builder.locator('textarea[name="transcript"]').inputValue(), "The bell woke us.");
+    await builder.locator('[data-add="writing"]').click();
+    await builder.locator('[data-kind="writing"] [name="prompt"]').fill("Write a note.");
+    await builder.locator('[data-add="translation"]').click();
+    await builder.locator('[data-kind="translation"] [data-remove]').click();
+    await checkLayout(page, [".paper-builder"]);
+    const [json] = await Promise.all([page.waitForEvent("download"), builder.locator("[data-export]").click()]);
+    const exported = JSON.parse(await readFile(await json.path(), "utf8"));
+    assert.equal(exported.questions[0].answer, "A");
+    assert.equal(exported.tasks[0].type, "writing");
+    await builder.locator("[data-save]").click();
+    await builder.waitFor({ state: "detached" });
+    assert.equal(await find("#paper-picker").inputValue(), "custom-" + exported.id);
+    await find(".option-btn").filter({ hasText: "A bell" }).click();
+    await page.reload();
+    assert.equal(await find("#paper-picker").inputValue(), "custom-" + exported.id);
+
+    await page.evaluate(async () => VerbaDicts.importFile(new File([JSON.stringify([{ term: "form", meaning: "形态" }])], "shape-book.json")));
+    await nav("拾词温故");
+    await find("#vocab-library-open").click();
+    await find('[data-action="edit"][data-vocab-card="from"]').click();
+    const similar = find("#vocab-editor-similar");
+    await similar.getByRole("button", { name: "form · 形态" }).click();
+    assert.match(await similar.innerText(), /from · 来自\s+form · 形态/);
+    await checkLayout(page, ["#vocab-editor-similar"]);
+    await similar.getByRole("button", { name: "AI 辨析这组词" }).click();
+    assert.match(await page.getByRole("textbox").last().inputValue(), /from · 来自\nform · 形态/);
+
+    await nav("学情析微");
+    assert.match(await find(".period-report-grid").innerText(), /词汇练习量\s+8\s+↑ \+8/);
+    await find('[data-review-days="30"]').click();
+    assert.equal(await find('[data-review-days="30"]').getAttribute("aria-pressed"), "true");
+    const [markdown] = await Promise.all([page.waitForEvent("download"), find("#period-report-export").click()]);
+    const report = await readFile(await markdown.path(), "utf8");
+    assert.match(report, /本月复盘/);
+    assert.match(report, /F · 2 次/);
+    await checkLayout(page, [".period-report-grid", "#period-report-export"]);
+
+    await nav("云端互通");
+    await find("#cloud-mode").selectOption("custom_http");
+    await find("#cloud-url").fill(base + "mock-sync/v34");
+    await find("#cloud-passphrase").fill(phrase);
+    await find("#cloud-sync-btn").click();
+    await find("#cloud-status-line").filter({ hasText: "双向互通完成" }).waitFor();
+    assert.equal(wire.format, "verba-folio-encrypted-1");
+    assert.doesNotMatch(JSON.stringify(wire), /"from"|来自|研习口令/);
+    await page.goto(base + "?page=sync");
+    assert.equal(await find("#cloud-passphrase").inputValue(), phrase);
+    const localBefore = await page.evaluate(() => JSON.parse(localStorage.verba_folio_web_state_v1).snapshot);
+    await find("#cloud-preview-btn").click();
+    await find("#cloud-preview-summary").filter({ hasText: "合并到本地" }).waitFor();
+    assert.equal(writes, 1);
+    await find("#cloud-cancel-btn").click();
+    await find("#cloud-passphrase").fill("wrong");
+    await find("#cloud-push-btn").click();
+    await find("#cloud-status-line").filter({ hasText: "同步口令错误" }).waitFor();
+    assert.equal(writes, 1);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.verba_folio_web_state_v1));
+    assert.deepEqual(saved.snapshot, localBefore);
+    assert.equal(saved.cloud.passphrases.custom_http, phrase);
+    const [backup] = await Promise.all([page.waitForEvent("download"), find("#export-json-btn").click()]);
+    assert.doesNotMatch(await readFile(await backup.path(), "utf8"), /passphrase|研习口令/);
+    await checkLayout(page, ["#cloud-passphrase"]);
+    assert.deepEqual(errors, []);
+    console.log(viewport.width + "×" + viewport.height + ": paper builder, cached similar terms, period Markdown and encrypted sync passed");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -1584,6 +1698,8 @@ async function main() {
     await checkVersion32(browser, base, site, { width: 360, height: 780 }, true);
     await checkVersion33(browser, base, { width: 1366, height: 850 }, false);
     await checkVersion33(browser, base, { width: 360, height: 780 }, true);
+    await checkVersion34(browser, base, { width: 1366, height: 850 }, false);
+    await checkVersion34(browser, base, { width: 360, height: 780 }, true);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

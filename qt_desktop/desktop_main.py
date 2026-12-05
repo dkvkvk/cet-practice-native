@@ -87,7 +87,7 @@ class Papers(QWidget):
         self.download = button("下载题库", self.window.prepare, "Primary")
         self.local_archive = button("选择本地素材包", self.window.choose_archive)
         gate_body.addLayout(toolbar(self.download, self.local_archive, button("导入 ESQ", self.window.choose_esq),
-                                    button("导入试卷 JSON", self.window.choose_json_paper), None))
+                                    button("导入试卷 JSON / TXT", self.window.choose_json_paper), None))
         body.addWidget(self.gate)
 
         self.library, sheet = box("Flat", 0, 12)
@@ -108,7 +108,7 @@ class Papers(QWidget):
         self.hits = label("", "Muted")
         self.hits.setWordWrap(False)
         self.passage = button("随机篇目", self.open_passage, "Primary")
-        self.import_menu = menu_button("导入试卷", (("导入 ESQ 题库", window.choose_esq), ("导入试卷 JSON", window.choose_json_paper),
+        self.import_menu = menu_button("导入试卷", (("导入 ESQ 题库", window.choose_esq), ("导入试卷 JSON / TXT", window.choose_json_paper),
                                                     ("选择本地素材包", window.choose_archive)))
         filters = toolbar(self.year, self.variant, self.progress_filter, self.search, self.passage, self.import_menu)
         filters.setStretch(3, 1)
@@ -1247,6 +1247,7 @@ class Window(QMainWindow):
         self.auto_sync_requested = False
         try:
             token = protect(cfg.get("token_enc", ""), decrypt=True)
+            cfg["passphrase"] = protect(cfg.get("passphrase_enc", ""), decrypt=True)
             validate_cloud_config(cfg, token)
         except (ValueError, OSError):
             self.end_auto_sync(target, failed=True)
@@ -1269,7 +1270,9 @@ class Window(QMainWindow):
         QThreadPool.globalInstance().start(job)
 
     def upload_auto_sync(self, cfg, token, target, remote):
-        if not self.prefs.get("auto_sync") or target != cloud_target(cloud_profile(self.prefs)):
+        current = cloud_profile(self.prefs)
+        if (not self.prefs.get("auto_sync") or target != cloud_target(current)
+                or current.get("passphrase_enc") != cfg.get("passphrase_enc")):
             self.end_auto_sync(target)
             return
         try:
@@ -1703,10 +1706,10 @@ class Window(QMainWindow):
     def choose_json_paper(self):
         if self.job or self.esq_job:
             raise ValueError("请等待当前题库任务结束。")
-        filename, _ = QFileDialog.getOpenFileName(self, "导入自定义试卷", "", "试卷 JSON (*.json)")
+        filename, _ = QFileDialog.getOpenFileName(self, "导入自定义试卷", "", "试卷文件 (*.json *.txt)")
         if not filename:
             return
-        package = JsonPaperPackage.read(filename)
+        package = JsonPaperPackage.read(filename, level=self.exam if self.exam != "esq" else "cet6")
         self.run_esq_job(lambda progress, stop: self.api.import_esq(package, stop), self.finish_esq)
 
     def run_esq_job(self, work, done):

@@ -223,6 +223,11 @@ class SyncHelp(QDialog):
             "自定义 HTTP 使用 HTTPS GET / PUT 接口，可填写 Bearer Token。",
             "网页端连不上时，请检查服务端 CORS，也可从桌面版直连。",
         ]))
+        layout.addWidget(tips_card("可选端到端加密", [
+            "在同步口令一栏填写口令后，五种通道上传的档案均使用 AES-256-GCM 加密。",
+            "请将参与同步的设备升级到 3.4.0 或以上，并填写完全相同的口令。Windows 使用 DPAPI 保存本机口令。",
+            "云端档案需要口令才能读取。请妥善保存口令。导出的本地 JSON 仍可直接导入。",
+        ]))
         c1 = step_card(1, "准备 GitHub 账号", "没有账号的话，先在 github.com 免费注册并登录。")
         c1.layout().addLayout(toolbar(
             button("登录 GitHub ↗", lambda: open_url(GITHUB_LOGIN_URL), "Quiet"),

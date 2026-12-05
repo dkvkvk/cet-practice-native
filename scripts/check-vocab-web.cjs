@@ -5,7 +5,7 @@ const path = require("node:path");
 const { createHash, webcrypto } = require("node:crypto");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "study-tools", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "sync", "dicts-store", "listening", "vocab-library", "vocab-quick", "vocab-sheets", "vocab-page"]) require("../web/" + file + ".js");
+for (const file of ["vocab-core", "study-tools", "paper-builder", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "sync", "dicts-store", "listening", "vocab-library", "vocab-quick", "vocab-sheets", "vocab-page"]) require("../web/" + file + ".js");
 const core = VerbaVocabCore;
 const study = VerbaVocabStudy;
 const sync = VerbaSync;
@@ -858,7 +858,7 @@ test("Completion markers preserve legacy data and survive a newer edit and repla
   const attempt = { uid: "q", chosen: "A", submitted_at: 7, is_correct: 1, round_finished: true };
   const payload = sync.buildPayload(snapshot, { compositions: [old], attempts: [attempt] });
   const newer = sync.buildPayload(snapshot, { compositions: [next] });
-  assert.equal(payload.version, "3.3.0");
+  assert.equal(payload.version, "3.4.0");
   const result = sync.mergeState(snapshot, payload.web_records, sync.parseBackup(JSON.stringify(newer)));
   assert.deepEqual(result.web_records.compositions, [{ ...next, completed_at: 8 }]);
   assert.deepEqual(result.web_records.attempts, [attempt]);
@@ -1256,4 +1256,138 @@ test("word tags normalize and roundtrip with LWW updates, legacy defaults, and s
   assert.match(tools.wordExport([{ term: "word", tags: ["<x>*"] }], "md"), /&lt;x&gt;\\\*/);
   const cleared = sync.buildPayload({ vocabulary: [{ term: "word", tags: [], updated_at: 3 }] }, {});
   assert.deepEqual(sync.mergeState(merged.snapshot, {}, cleared).snapshot.vocabulary[0].tags, []);
+});
+
+test("paper workshop parses bilingual layouts, rejects malformed rows and exports schema fields", () => {
+  const builder = VerbaPaperBuilder;
+  const text = "\uFEFF阅读短文：Our class met early.\r\n\r\n听力原文: We heard a bell.\r\nQuestions\r\n1. When?\r\nA. Early\r\nB) Late\r\nAnswer: a.\r\nExplanation: It was early.\r\n(2) What?\r\nA、 A bell\r\nB. A phone\r\n答案：A\r\n3) Where?\r\nA. In class\r\nB. Outside\r\n答案: A";
+  const meta = { id: "built-paper", title: "<练习>", level: "cet4", tasks: [{ q_no: 4, type: "writing", prompt: "Write a note." }] };
+  const paper = builder.parsePaperText(text, meta);
+  assert.equal(paper.passage, "Our class met early.");
+  assert.equal(paper.transcript, "We heard a bell.");
+  assert.deepEqual(paper.questions.map((row) => row.q_no), [1, 2, 3]);
+  assert.equal(paper.questions[0].explanation, "It was early.");
+  const doc = builder.paperDocument(paper);
+  assert.deepEqual(tools.normalizePaper(doc), paper);
+  const long = tools.normalizePaper({ ...doc, questions: [{ ...doc.questions[0], options: ["x".repeat(3000), "B"] }] });
+  assert.deepEqual(tools.normalizePaper(long), long);
+  assert.equal(builder.paperDocument(long).questions[0].options[0].length, 3000);
+  assert.equal(Object.hasOwn(doc, "paper_key"), false);
+  assert.deepEqual(doc.questions[1].options, ["A bell", "A phone"]);
+  assert.throws(() => builder.parsePaperText(text.replace("答案：A", "答案：Z"), meta), /答案/);
+  assert.throws(() => builder.parsePaperText(text.replace("B) Late", "C) Late"), meta), /选项/);
+  assert.throws(() => builder.parsePaperText(text.replace("(2)", "(1)"), meta), /不重复/);
+});
+
+test("shape lookup ranks transpositions, deduplicates terms and stays bounded on a large deck", () => {
+  const rows = [
+    { term: "form", meaning: "形态" }, { term: " FROM " }, { term: "foam" }, { term: "four" },
+    { term: "fOrm", meaning: "重复" }, { term: "formal" }, { term: "fo" },
+    ...Array.from({ length: 4300 }, (_, i) => ({ term: "zz" + [i % 26, Math.floor(i / 26) % 26, Math.floor(i / 676)].map((n) => String.fromCharCode(97 + n)).join("") })),
+  ];
+  assert.deepEqual(core.similarWords("from", rows).map((row) => row.term), ["form", "foam", "fo"]);
+  assert.deepEqual(core.similarWords("cat", [{ term: "acts" }, { term: "act" }, { term: "cats" }, { term: "bat" }], 2).map((row) => row.term), ["cats", "bat"]);
+  assert.ok(core.similarWords("cat", [{ term: "act" }]).length);
+  assert.deepEqual(core.similarWords("ab", rows), []);
+});
+
+test("weekly and monthly review use adjacent local days and merge per-replica missed letters", () => {
+  const left = study.normalize({ settings: { daily_goal: { value: 5, at: 1 } } });
+  const right = study.normalize({});
+  for (const [data, device] of [[left, "one"], [right, "two"]]) {
+    study.record(data, device, "wordbook", { term: "form" }, false, "f>d", { words: 2, reviews: 1, errors: 1, keystrokes: 2, focus_minutes: 5 }, "2025-01-01");
+  }
+  study.record(left, "one", "wordbook", null, false, "f>g", { words: 1, errors: 1, keystrokes: 1 }, "2024-12-29");
+  study.record(left, "one", "wordbook", null, false, "b>g", { errors: 1, keystrokes: 1 }, "2025-01-04");
+  const merged = study.merge(study.merge(left, right), right);
+  assert.equal(study.normalize(merged, true).daily_stats["2025-01-01"].one.missed_F, 1);
+  assert.throws(() => study.normalize({ daily_stats: { "2025-01-01": { one: { missed_F: -1 } } } }, true), /数值/);
+  const stamp = (y, m, d) => +new Date(y, m, d, 11) / 1000;
+  const mastery = [{ uid: "done", resolved: true, updated_at: stamp(2025, 0, 2) },
+    { uid: "reopened", resolved: true, updated_at: stamp(2024, 11, 31) },
+    { uid: "reopened", resolved: false, updated_at: stamp(2025, 0, 1) }];
+  const compositions = [{ paper_key: "p", uid: "q", completed_at: stamp(2024, 11, 29) },
+    { paper_key: "p", uid: "q2" }];
+  const report = study.periodReport(merged, 7, new Date(2025, 0, 5), { mastery, compositions });
+  assert.deepEqual([report.current.start, report.current.end, report.previous.start, report.previous.end],
+    ["2024-12-30", "2025-01-05", "2024-12-23", "2024-12-29"]);
+  assert.deepEqual([report.current.words, report.current.reviews, report.current.goal_days, report.current.focus_minutes,
+    report.current.resolved_questions, report.delta.words, report.delta.compositions], [4, 2, 1, 10, 1, 3, -1]);
+  assert.deepEqual(report.current.top_letters, [["F", 2], ["B", 1]]);
+  assert.deepEqual(report.delta.top_letters, [["F", 1], ["B", 1]]);
+  assert.equal(study.periodReport(merged, 30, new Date(2025, 0, 5), { compositions }).current.compositions, 1);
+  assert.match(tools.periodReportMarkdown(report, "<img>\n# heading"), /&lt;img&gt; \\# heading/);
+});
+
+test("encrypted envelopes are randomized, authenticated and reject insecure contexts", async (t) => {
+  const payload = sync.buildPayload({ vocabulary: [{ term: "serene", meaning: "静谧 🌧" }] }, {});
+  const phrase = "  口令 🔐 é ";
+  assert.equal(await sync.encryptPayload(payload, ""), payload);
+  const [first, second] = await Promise.all([sync.encryptPayload(payload, phrase), sync.encryptPayload(payload, phrase)]);
+  assert.equal(first.format, "verba-folio-encrypted-1");
+  assert.equal(first.iterations, 210000);
+  assert.equal(Buffer.from(first.salt, "base64").length, 16);
+  assert.equal(Buffer.from(first.iv, "base64").length, 12);
+  assert.notEqual(first.ciphertext, second.ciphertext);
+  assert.notEqual(first.salt, second.salt);
+  assert.notEqual(first.iv, second.iv);
+  assert.doesNotMatch(JSON.stringify(first), /口令|静谧|serene/);
+  assert.deepEqual(await sync.decryptPayload(first, phrase), payload);
+  await assert.rejects(sync.decryptPayload(first, ""), /填写同步口令/);
+  await assert.rejects(sync.decryptPayload(first, phrase.trim()), /同步口令错误/);
+  await assert.rejects(sync.decryptPayload({ ...first, iterations: 210001 }, phrase), /信封格式无效/);
+  const corrupt = Buffer.from(first.ciphertext, "base64");
+  corrupt[0] ^= 1;
+  await assert.rejects(sync.decryptPayload({ ...first, ciphertext: corrupt.toString("base64") }, phrase), /已损坏/);
+  assert.throws(() => sync.mergeState({}, {}, first), /先解密/);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true });
+  try {
+    const request = t.mock.method(globalThis, "fetch", async () => { throw new Error("should not request"); });
+    await assert.rejects(sync.pushRemote({ mode: "custom_http", url: "https://private.test/sync", passphrase: phrase }, payload), /Web Crypto/);
+    assert.equal(request.mock.callCount(), 0);
+    assert.equal(await sync.encryptPayload(payload, ""), payload);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", descriptor);
+  }
+});
+
+test("five providers store encrypted archives and wrong or missing phrases stop upload before writes", async (t) => {
+  const payload = sync.buildPayload({ vocabulary: [{ term: "folio", meaning: "书页" }] }, {});
+  const phrase = "密码 and spaces ";
+  for (const config of [
+    { mode: "gist", token: "fake" }, { mode: "repo", token: "fake", repo: "owner/private" },
+    { mode: "webdav", url: "https://example.test/dav", token: "fake", username: "reader" },
+    { mode: "gitee_repo", token: "fake", repo: "owner/private" },
+    { mode: "custom_http", url: "https://example.test/sync" },
+  ]) {
+    let wire, writes = 0;
+    const fetch = t.mock.method(globalThis, "fetch", async (href, req) => {
+      const method = req.method || "GET";
+      const pathname = new URL(href).pathname;
+      if (method === "GET") {
+        if (pathname === "/gists") return Response.json(wire ? [{ id: "gist1", files: { "verba-folio-sync.json": {} } }] : []);
+        if (!wire) return new Response(null, { status: 404 });
+        if (pathname === "/gists/gist1") return Response.json({ id: "gist1", files: { "verba-folio-sync.json": { content: wire } } });
+        if (pathname.includes("/repos/")) return Response.json({ sha: "sha", content: Buffer.from(wire).toString("base64") });
+        return new Response(wire, { headers: { ETag: '"wire"' } });
+      }
+      writes++;
+      const value = JSON.parse(req.body);
+      wire = pathname.startsWith("/gists") ? value.files["verba-folio-sync.json"].content
+        : pathname.includes("/repos/") ? Buffer.from(value.content, "base64").toString() : req.body;
+      return Response.json({ id: "gist1", content: { sha: "sha" } });
+    });
+    const encrypted = { ...config, passphrase: phrase };
+    await sync.pushRemote(encrypted, payload);
+    assert.equal(JSON.parse(wire).format, "verba-folio-encrypted-1");
+    assert.doesNotMatch(wire, /书页|密码 and spaces |"term"/);
+    const remote = await sync.pullRemote(encrypted);
+    assert.deepEqual(remote.payload, payload);
+    assert.equal(sync.diffSyncPreview({}, {}, remote.payload).incoming.vocabulary.added, 1);
+    await assert.rejects(sync.pushRemote(config, payload), /填写同步口令/);
+    await assert.rejects(sync.pushRemote({ ...config, passphrase: "wrong" }, payload), /同步口令错误/);
+    assert.equal(writes, 1);
+    fetch.mock.restore();
+  }
 });

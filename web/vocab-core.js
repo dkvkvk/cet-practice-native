@@ -22,6 +22,50 @@
   const validBookId = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value);
   const wordKey = (word) => word.trim().toLowerCase();
 
+  function damerauDistance(a, b) {
+    const size = a.length + b.length;
+    const rows = [[size, ...Array(b.length + 1).fill(size)]];
+    for (let i = 0; i <= a.length; i++) rows.push([size, i]);
+    for (let j = 0; j <= b.length; j++) rows[1][j + 1] = j;
+    const last = new Map();
+    for (let i = 1; i <= a.length; i++) {
+      let match = 0;
+      for (let j = 1; j <= b.length; j++) {
+        const priorI = last.get(b[j - 1]) || 0, priorJ = match;
+        const cost = Number(a[i - 1] !== b[j - 1]);
+        if (!cost) match = j;
+        rows[i + 1][j + 1] = Math.min(rows[i][j] + cost, rows[i + 1][j] + 1, rows[i][j + 1] + 1,
+          rows[priorI][priorJ] + (i - priorI - 1) + 1 + (j - priorJ - 1));
+      }
+      last.set(a[i - 1], i);
+    }
+    return rows[a.length + 1][b.length + 1];
+  }
+
+  function similarWords(term, pool, limit = 5) {
+    const key = wordKey(term);
+    if (!/^[a-z]{3,}$/.test(key) || limit <= 0) return [];
+    const maxDistance = key.length === 3 ? 1 : 2;
+    const ranked = new Map();
+    for (const row of pool) {
+      if (typeof row?.term !== "string") continue;
+      const candidate = wordKey(row.term);
+      if (candidate === key || !/^[a-z]+$/.test(candidate) || Math.abs(candidate.length - key.length) > maxDistance) continue;
+      const previous = ranked.get(candidate);
+      if (previous) {
+        if (!previous.row.meaning && row.meaning) previous.row = row;
+        continue;
+      }
+      let prefix = 0, suffix = 0;
+      while (prefix < Math.min(candidate.length, key.length) && candidate[prefix] === key[prefix]) prefix++;
+      while (suffix < Math.min(candidate.length, key.length) - prefix && candidate.at(-1 - suffix) === key.at(-1 - suffix)) suffix++;
+      const distance = damerauDistance(key.slice(prefix, key.length - suffix), candidate.slice(prefix, candidate.length - suffix));
+      if (distance <= maxDistance) ranked.set(candidate, { row, distance, affinity: prefix * 2 + suffix });
+    }
+    return [...ranked].sort(([a, x], [b, y]) => x.distance - y.distance || y.affinity - x.affinity || (a < b ? -1 : 1))
+      .slice(0, limit).map(([, item]) => item.row);
+  }
+
   function textField(value, limit) {
     if (typeof value !== "string") return "";
     return Array.from(value.trim().replace(/[\uD800-\uDFFF]/gu, "")).slice(0, limit).join("");
@@ -461,7 +505,7 @@
   }
 
   root.VerbaVocabCore = {
-    meaningChoices, rateQuick, CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
+    similarWords, meaningChoices, rateQuick, CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
     isObject, validBookId, wordKey, textField, normalizeTags, mergeTags, tagsFromInput, tagsToInput, filterByTag, normalizeWord, dictionaryWords, parseWordList, wordListTsv,
     chapterCount, chapterWords, parseMirror, sourceUrls, canonicalBook, speechTerm, pronunciationUrl, spellingAnswer, maskedLetters,
     clozeParts, clozeSentence, emptyMetrics, score, rateSpelling, SpellingRound,

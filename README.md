@@ -16,6 +16,13 @@
 | 大学英语六级 | 76 套，最新收录 2026 年 6 月 |
 | 考研英语 | 46 套，涵盖英语一、英语二和早年统考 |
 
+## v3.4.0
+
+- 研习案台新增「制作试卷」，可粘贴试卷文本识别题目和答案，编辑单选题与写译题后立即练习，或导出双端互通的 JSON。桌面版也可直接导入 UTF-8 TXT。
+- 双端从本机生词本与已缓存词书联想形近词，可查看释义对比或交给 AI 助教辨析。
+- 学情析微新增近 7 天和 30 天复盘，显示与上一周期的差值并支持导出 Markdown。周期易错字母自本版开始按日记录。
+- 五条云同步通道均可启用端到端加密。在参与同步的设备上更新至本版并填写相同口令即可，口令只保存在本机。网页版须在 HTTPS 或本机安全页面使用加密同步。
+
 ## v3.3.0
 - Web 研习案台的内置样卷提供逐句听写，可使用本地英语语音和词级核对，并把漏词或拼错词连同原句收进生词本。样卷原文是合成练习稿，使用原卷或自有音频时可手动设 A–B 区间。
 - 双端云端互通支持先预览新增与更新，再确认合并。可在当前设备开启自动静默同步。
@@ -73,7 +80,7 @@
 
 ### 多通道云端互通
 
-两端选择同一个存储目标，点击「双向同步」即可拉取、合并并回传 `verba-folio-sync.json`。侧栏出现「有未同步变更」时，可点击「立即同步」。凭据仅保存在设备上，Windows 使用 DPAPI 加密。
+两端选择同一个存储目标，点击「双向同步」即可拉取、合并并回传 `verba-folio-sync.json`。侧栏出现「有未同步变更」时，可点击「立即同步」。凭据仅保存在设备上，Windows 使用 DPAPI 加密。填写可选「同步口令」后，上传内容使用 AES-256-GCM 加密。同步口令与通道令牌分别填写，口令不会写入备份 JSON。
 
 | 通道 | 配置 |
 | --- | --- |
@@ -105,7 +112,10 @@ export default { async fetch(req, env) {
   if (match && match !== headers.ETag) return reply(412);
   const bytes = await req.arrayBuffer();
   if (bytes.byteLength > 9 * 1024 * 1024) return reply(413);
-  try { if (JSON.parse(new TextDecoder().decode(bytes))?.format !== "verba-folio-sync-1") return reply(400); }
+  try {
+    const format = JSON.parse(new TextDecoder().decode(bytes))?.format;
+    if (!["verba-folio-sync-1", "verba-folio-encrypted-1"].includes(format)) return reply(400);
+  }
   catch { return reply(400); }
   headers.ETag = `"${crypto.randomUUID()}"`;
   await env.SYNC.put("folio", bytes, { metadata: { etag: headers.ETag } });
@@ -137,7 +147,7 @@ export default { async fetch(req, env) {
 
 ### 自定义试卷 JSON
 
-在网页版「研习案台」或桌面版「真题文库」选择「导入试卷 JSON」。UTF-8 文件上限为 4 MiB，试卷包含 1–200 道单选题，可选填篇目、听力原文及 HTTPS 音频地址。同一试卷在各设备使用相同的 `id`，以便关联词卡来源和作答记录。桌面版从「我的 ESQ 题库」打开已导入试卷。 [JSON Schema](web/paper.schema.json)
+在网页版「研习案台」选择「制作试卷」或「导入试卷 JSON」，桌面版「真题文库」可导入 JSON 或 UTF-8 TXT。文件上限为 4 MiB，试卷支持至多 200 道单选题、50 道写译题，可选填篇目、听力原文及 HTTPS 音频地址。同一试卷在各设备使用相同的 `id`，以便关联词卡来源和作答记录。桌面版从「我的 ESQ 题库」打开已导入试卷。 [JSON Schema](web/paper.schema.json)
 
 ```json
 {

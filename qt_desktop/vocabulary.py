@@ -20,10 +20,10 @@ from study_tools import word_export
 from ui import ChoiceBox, box, button, choose, divider, label, menu_button, progress_bar, reader, set_rows, table, toolbar
 from vocab_audio import KeySoundPlayer, Pronunciation
 from vocab_dicts import (CHAPTER_SIZE, MAX_DICT_BYTES, WORD_FIELDS, DictionaryCache, catalog, chapter_count,
-                         chapter_words, delimited_words, dictionary_words, normalize_tags, normalize_word, read_dictionary_bytes, tag_rank, tags_from_input, tags_to_input, word_key)
+                         chapter_words, delimited_words, dictionary_words, normalize_tags, normalize_word, read_dictionary_bytes, similar_words, tag_rank, tags_from_input, tags_to_input, word_key)
 from vocab_practice import CORRECT_DELAY, MASKS, SRS_INTERVALS, SRS_RESET_ERRORS, WRONG_DELAY, SpellingRound, meaning_choices, quick_schedule, score
 from vocab_study import PERSONAL_BOOK, VocabStudy, card_mistakes, error_words, merge_card_mistakes, project_word
-from vocab_widgets import ErrorBookDialog, QuickReviewPanel, SpellingPanel, VocabularyDirectory, WordListDialog, open_settings, phonetics
+from vocab_widgets import ErrorBookDialog, QuickReviewPanel, SimilarityPanel, SpellingPanel, VocabularyDirectory, WordListDialog, open_settings, phonetics
 
 
 def word_contexts(*groups):
@@ -200,6 +200,7 @@ class VocabularyPage(QWidget):
         self.book = book
         self.study = book.study
         self.cache = DictionaryCache(book.path.parent)
+        self.similar_cache = {}
         self.chapter_source = None
         self.dictionary = []
         self.chapter = 1
@@ -416,6 +417,8 @@ class VocabularyPage(QWidget):
         self.edit_tags = QLineEdit(placeholderText="标签用逗号分隔", accessibleName="词条标签")
         library_body.addLayout(toolbar(self.edit_tags, *(button(tag, lambda item=tag: self.toggle_editor_tag(item), "Quiet")
                                                        for tag in ("高频", "熟词僻义", "写作亮点", "易混"))))
+        self.editor_similarity = SimilarityPanel(self)
+        library_body.addWidget(self.editor_similarity.widget)
         self.clear_practice_tag = button("取消标签筛选", self.clear_tag_practice, "Quiet")
         self.clear_practice_tag.hide()
         panel.insertWidget(2, self.clear_practice_tag)
@@ -756,6 +759,7 @@ class VocabularyPage(QWidget):
         self.quick_index = 0
         self.quick_wrong = []
         self.quick_panel.feedback.clear()
+        self.quick_panel.similarity.update(None)
         self.show_quick()
 
     def continue_quick(self):
@@ -807,6 +811,7 @@ class VocabularyPage(QWidget):
                                                else "已记入错词 · " + (card.get("meaning") or card["term"]))
             self.refresh_chapter()
             self.show_quick()
+            self.quick_panel.similarity.update(card if grade == "forgot" else None)
 
     def advance(self):
         if self.practice_mode != "flash":
@@ -886,6 +891,30 @@ class VocabularyPage(QWidget):
         )
         self.assistant(draft, parent=parent, task="vocabulary", thread_id=source.get("paper_key"),
                        thread_title=source.get("title") or "")
+
+    def similar_matches(self, card):
+        if not re.fullmatch(r"[a-z]{3,}", word_key(card["term"])):
+            return []
+        matches = similar_words(card["term"], (*self.book.items.values(), *self.dictionary))
+        cached = {}
+        for path in sorted(self.cache.root.glob("*.json")):
+            try:
+                stat = path.stat()
+                stamp = stat.st_mtime_ns, stat.st_size
+                previous = self.similar_cache.get(path.stem)
+                rows = previous[1] if previous and previous[0] == stamp else self.cache.load(path.stem)
+                cached[path.stem] = stamp, rows
+            except (OSError, ValueError):
+                continue
+            matches.extend(similar_words(card["term"], rows))
+        self.similar_cache = cached
+        return similar_words(card["term"], matches)
+
+    def ask_similar(self, card, rows, parent):
+        source = next(iter(self.card_contexts(card)), {})
+        words = "\n".join(f"{row['term']} · {row.get('meaning') or '暂无释义'}" for row in (card, *rows))
+        self.assistant("请辨析这组形近易混词，说明词义、拼写和典型用法。\n" + words, parent=parent,
+                       task="vocabulary", thread_id=source.get("paper_key"), thread_title=source.get("title") or "")
 
     def show_meaning(self):
         card = self.active_card()
@@ -1216,6 +1245,7 @@ class VocabularyPage(QWidget):
             speak=lambda term: self.audio.speak(term, self.study.setting("accent"), False),
             export=self.export_study_words,
             ask=(lambda row, parent: self.ask_card(row, parent=parent)) if self.assistant else None,
+            similarity=SimilarityPanel(self),
             parent=self,
         )
         try:
@@ -1230,6 +1260,7 @@ class VocabularyPage(QWidget):
             dialog.deleteLater()
 
     def new_typing_word(self, interactive=True):
+        self.workout.similarity.update(None)
         self.feedback = ""
         self.peeking = False
         self.context_index = 0
@@ -1350,6 +1381,8 @@ class VocabularyPage(QWidget):
             self.record_typing(outcome, pair)
             if pair:
                 self.refresh_chapter()
+                if self.practice_mode == "dictation":
+                    self.workout.similarity.update(self.round.current)
             self.round_timer.start(WRONG_DELAY if pair else CORRECT_DELAY)
 
     def backspace(self):
@@ -1435,12 +1468,14 @@ class VocabularyPage(QWidget):
         self.edit_term.setText(values["term"])
         self.edit_meaning.setText(values["meaning"])
         self.edit_tags.setText(tags_to_input(values.get("tags", [])))
+        self.editor_similarity.update(values)
 
     def clear_edit(self):
         self.editing = None
         self.edit_term.clear()
         self.edit_meaning.clear()
         self.edit_tags.clear()
+        self.editor_similarity.update(None)
 
     def add_word(self):
         if self.attempt(lambda: self.book.edit(self.edit_term.text(), self.edit_meaning.text(), self.editing,

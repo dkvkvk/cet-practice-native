@@ -115,6 +115,7 @@
                 .join("")}
             </select>
             <button id="import-paper-btn" class="btn-secondary">导入试卷 JSON</button>
+            <button id="build-paper-btn" class="btn-secondary">制作试卷</button>
             <input id="import-paper-input" type="file" accept=".json,application/json" hidden />
             ${paper.custom ? '<button id="delete-paper-btn" class="btn-quiet">删除本卷</button>' : ""}
             ${paper.tasks?.length ? `<button id="workshop-toggle" class="btn-secondary" aria-pressed="${workshopOpen || !paper.questions.length}">写作 / 翻译</button>` : ""}
@@ -258,6 +259,22 @@
       });
       const input = document.getElementById("import-paper-input");
       document.getElementById("import-paper-btn").onclick = () => input.click();
+      const saveCustomPaper = (imported) => {
+        if (state.customPapers.some((entry) => entry.id === imported.id)) throw new Error("id：本机已有此试卷。");
+        const prior = state.activePaperKey;
+        state.customPapers.push(imported);
+        state.activePaperKey = imported.paper_key;
+        try { saveState(); } catch (error) {
+          state.customPapers.pop();
+          state.activePaperKey = prior;
+          throw error;
+        }
+        workshopOpen = false;
+        if (state.page === "workbench") renderPage();
+        showToast("已保存试卷 · " + (imported.questions.length + (imported.tasks?.length || 0)) + " 道题");
+      };
+      const builder = document.getElementById("build-paper-btn");
+      builder.onclick = () => window.VerbaPaperBuilder.openBuilder(builder, saveCustomPaper, paper.exam);
       input.onchange = async () => {
         const file = input.files[0];
         input.value = "";
@@ -267,18 +284,7 @@
           let raw;
           try { raw = JSON.parse((await file.text()).replace(/^\uFEFF/, "")); }
           catch { throw new Error("文件不是有效的 JSON。"); }
-          const imported = tools.normalizePaper(raw);
-          if (state.customPapers.some((entry) => entry.id === imported.id)) throw new Error("id：本机已有此试卷。");
-          const prior = state.activePaperKey;
-          state.customPapers.push(imported);
-          state.activePaperKey = imported.paper_key;
-          try { saveState(); } catch (error) {
-            state.customPapers.pop();
-            state.activePaperKey = prior;
-            throw error;
-          }
-          if (state.page === "workbench") renderPage();
-          showToast("已导入试卷 · " + (imported.questions.length + (imported.tasks?.length || 0)) + " 道题");
+          saveCustomPaper(tools.normalizePaper(raw));
         } catch (error) { showToast("导入失败 · " + error.message); }
       };
       const deletePaper = document.getElementById("delete-paper-btn");

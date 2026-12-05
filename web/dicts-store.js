@@ -139,6 +139,15 @@
     return result;
   }
 
+  async function similarCachedTerms(term) {
+    const ids = await access("readonly", (books) => books.getAllKeys());
+    const matches = await Promise.all(ids.filter(core.validBookId).map(async (id) => {
+      try { return core.similarWords(term, (await loadCached(id))?.words || []); }
+      catch { return []; }
+    }));
+    return core.similarWords(term, matches.flat());
+  }
+
   async function lookupCachedTerm(term, result = { term }) {
     const key = core.wordKey(term);
     const ids = await access("readonly", (books) => books.getAllKeys());
@@ -260,5 +269,5 @@
     return access("readonly", (books) => books.getAllKeys()).catch(() => []);
   }
 
-  window.VerbaDicts = { catalog, cachedCatalog, openBook, loadCached, importFile, cachedIds, localBookId, lookupCachedTerm, lookupLocalTerm };
+  window.VerbaDicts = { catalog, cachedCatalog, openBook, loadCached, importFile, cachedIds, localBookId, similarCachedTerms, lookupCachedTerm, lookupLocalTerm };
 })();
