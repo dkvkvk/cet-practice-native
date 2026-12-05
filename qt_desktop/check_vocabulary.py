@@ -78,6 +78,8 @@ class VocabChecks(TestCase):
                     self.wfile.write(json.dumps(data, ensure_ascii=False).encode())
 
             def store(self):
+                # Drain the body before early replies so closing the socket does not reset it on Windows.
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 url = urlparse(self.path)
                 path = url.path
                 kind = "gitee" if path.startswith("/api/v5/") else "dav" if path.startswith("/dav") else "custom"
@@ -112,7 +114,7 @@ class VocabChecks(TestCase):
                 if forced.get(kind):
                     self.reply(forced[kind])
                     return
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = json.loads(raw)
                 if kind == "gitee":
                     if body.get("branch") != "review" or body.get("access_token") != "gitee":
                         self.reply(403)
