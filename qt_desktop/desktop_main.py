@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl, Slot
+from PySide6.QtCore import QEvent, QLockFile, QSize, QThreadPool, QTimer, Qt, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence, QRawFont, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QSlider, QTextEdit,
@@ -17,13 +17,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication
 from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage, JsonPaperPackage
 from cloud_sync import (build_sync_payload, cloud_profile, cloud_target, export_local_backup, import_local_backup,
-                        loaded_web_records, review_mastery, set_review_mastery, sync_digest, web_records_path)
+                        loaded_web_records, review_mastery, set_review_mastery, sync_digest, web_records_path,
+                        apply_remote_payload, pull_remote, push_remote, SyncGate, validate_cloud_config)
 from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
 from sync_help import SyncHelp, WEB_SYNC_URL
 from ambient_audio import AmbientAudio, PRESETS as AMBIENT_PRESETS
 from command_palette import Command, CommandPalette
 from focus_timer import FocusDialog
-from assistant import AssistantMiniPopup, AssistantPanel, ChatStore
+from assistant import AssistantMiniPopup, AssistantPanel, ChatStore, protect
 from runtime import ASSETS, Content, EXAMS, StudyAPI, exam_of, paper_title, profile_path, read_json, section_title, write_json
 from ui import (AppStyle, ChoiceBox, reading_scale_choice, FONT_OPTIONS, Job, THEME_PRESETS, box, button, choose, divider, highlight_column,
                 label, menu_button, metric_strip, navigation_icon, opened_file, reader, resolved_fonts, scroll_body,
@@ -1034,9 +1035,15 @@ class Window(QMainWindow):
         sidebar_body.addWidget(self.cloud_quick)
         self._cloud_fingerprint = None
         self._cloud_digest = ""
+        self.cloud_gate = SyncGate()
+        self.cloud_job = None
+        self.cloud_closing = False
+        self.cloud_auto_error = ""
+        self.auto_sync_requested = True
+        self.auto_sync_after = time.monotonic() + .75
         sync_timer = QTimer(self)
         sync_timer.setInterval(1800)
-        sync_timer.timeout.connect(self.refresh_cloud_badge)
+        sync_timer.timeout.connect(self.poll_cloud_sync)
         sync_timer.start()
         sidebar_body.addWidget(label(f"本地学习 · v{VERSION}", "Muted"))
         shell.addWidget(sidebar)
@@ -1171,11 +1178,17 @@ class Window(QMainWindow):
         self.go(self.current)
 
     def show_cloud_sync(self, *, quick=False):
-        dialog = CloudSyncDialog(self, quick=quick)
+        if not self.cloud_gate.begin():
+            self.status.setText("正在同步，请稍候。")
+            return
         try:
-            dialog.exec()
+            dialog = CloudSyncDialog(self, quick=quick)
+            try:
+                dialog.exec()
+            finally:
+                dialog.deleteLater()
         finally:
-            dialog.deleteLater()
+            self.cloud_gate.finish()
         self.go(self.current)
         self.refresh_cloud_badge()
 
@@ -1202,16 +1215,99 @@ class Window(QMainWindow):
                 except (OSError, RuntimeError, ValueError):
                     pass
             pending = bool(self._cloud_digest and self._cloud_digest != (checkpoint or {}).get("digest"))
-        self.cloud_badge.setText("● 有未同步变更" if pending else "云端同步完成" if checkpoint else "")
-        self.cloud_quick.setVisible(pending)
+        failed = bool(target and self.cloud_auto_error == target and self.prefs.get("auto_sync"))
+        self.cloud_badge.setText("● 自动同步未完成" if failed else "● 有未同步变更" if pending else "云端同步完成" if checkpoint else "")
+        self.cloud_badge.setStyleSheet("color: #b2625f;" if failed else "")
+        self.cloud_quick.setVisible(pending or failed)
 
     def mark_cloud_synced(self, cfg, digest):
+        self.cloud_auto_error = ""
         target = cloud_target(cfg)
         if target:
             self.prefs.setdefault("cloud_checkpoints", {})[target] = {"digest": digest, "at": int(time.time())}
             self.save_prefs()
         self._cloud_fingerprint = None
         self.refresh_cloud_badge()
+
+    def poll_cloud_sync(self):
+        old_digest = self._cloud_digest
+        self.refresh_cloud_badge()
+        if old_digest != self._cloud_digest:
+            self.auto_sync_requested = True
+            self.auto_sync_after = time.monotonic() + .75
+        if (self.auto_sync_requested and time.monotonic() >= self.auto_sync_after and self.prefs.get("auto_sync")
+                and self.isVisible() and not self.isMinimized() and QApplication.activeModalWidget() is None):
+            self.start_auto_sync()
+
+    def start_auto_sync(self):
+        cfg = cloud_profile(self.prefs)
+        target = cloud_target(cfg)
+        if not target or not self.cloud_gate.begin(automatic=True):
+            return
+        self.auto_sync_requested = False
+        try:
+            token = protect(cfg.get("token_enc", ""), decrypt=True)
+            validate_cloud_config(cfg, token)
+        except (ValueError, OSError):
+            self.end_auto_sync(target, failed=True)
+            return
+        self.run_cloud_job(lambda progress, stop: pull_remote(cfg, token),
+                           lambda remote: self.upload_auto_sync(cfg, token, target, remote), target)
+
+    def run_cloud_job(self, work, completed, target):
+        job = self.cloud_job = Job(work)
+        def done(value):
+            self.cloud_job = None
+            if not job.stop.is_set() and not self.cloud_closing:
+                completed(value)
+        def failed(_message):
+            self.cloud_job = None
+            if not job.stop.is_set() and not self.cloud_closing:
+                self.end_auto_sync(target, failed=True)
+        job.signals.succeeded.connect(done, Qt.ConnectionType.QueuedConnection)
+        job.signals.failed.connect(failed, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(job)
+
+    def upload_auto_sync(self, cfg, token, target, remote):
+        if not self.prefs.get("auto_sync") or target != cloud_target(cloud_profile(self.prefs)):
+            self.end_auto_sync(target)
+            return
+        try:
+            original = remote.get("payload")
+            apply_remote_payload(self, original)
+            merged = build_sync_payload(self, user_login=cfg.get("user", ""), existing_remote=original)
+            digest = sync_digest(build_sync_payload(self))
+        except (ValueError, OSError, RuntimeError):
+            self.end_auto_sync(target, failed=True)
+            return
+        if remote.get("gist_id"):
+            cfg = {**cfg, "gist_id": remote["gist_id"]}
+        self.run_cloud_job(lambda progress, stop: push_remote(cfg, token, merged, sha=remote.get("sha"), remote=remote),
+                           lambda saved: self.finish_auto_sync(cfg, target, saved, digest), target)
+
+    def finish_auto_sync(self, cfg, target, saved, digest):
+        gid = saved.get("gist_id") or cfg.get("gist_id")
+        if gid and cfg["mode"] == "gist" and target == cloud_target(cloud_profile(self.prefs)):
+            self.prefs["cloud_sync"]["gist_id"] = gid
+            cfg = {**cfg, "gist_id": gid}
+        try:
+            self.mark_cloud_synced(cfg, digest)
+        except (OSError, ValueError, RuntimeError):
+            self.end_auto_sync(target, failed=True)
+        else:
+            self.end_auto_sync(target)
+
+    def end_auto_sync(self, target, *, failed=False):
+        self.cloud_gate.finish()
+        self.cloud_auto_error = target if failed else ""
+        self.refresh_cloud_badge()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange) and self.isActiveWindow():
+            if hasattr(self, "cloud_gate"):
+                self.auto_sync_requested = True
+                self.auto_sync_after = time.monotonic() + .75
 
     def apply_zen(self):
         active = self.zen and self.current == "words"
@@ -1457,7 +1553,8 @@ class Window(QMainWindow):
         self.words.tabs.setCurrentIndex(1)
         self.words.library_paper.setCurrentIndex(0)
         self.words.search.setText(self.book.items[key]["term"])
-        self.words.refresh()
+        self.words.tag_filter.setCurrentIndex(0)
+        self.words.locate_library_word(key)
         index = self.words.rows.index(key)
         self.words.list.setCurrentCell(index, 0)
         self.words.load_for_edit(index, 0)
@@ -1702,6 +1799,9 @@ class Window(QMainWindow):
         self.go(self.current)
 
     def closeEvent(self, event):
+        self.cloud_closing = True
+        if self.cloud_job:
+            self.cloud_job.stop.set()
         self.ambient.close()
         if self.job:
             self.job.stop.set()

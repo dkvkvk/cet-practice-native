@@ -10,9 +10,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDialog, QFileDialog,
-                               QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox,
-                               QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
+                               QHBoxLayout, QHeaderView, QInputDialog, QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox,
+                               QStackedWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
 from prompts import build_word_prompt
 from runtime import ASSETS, read_json, write_json
@@ -20,7 +20,7 @@ from study_tools import word_export
 from ui import ChoiceBox, box, button, choose, divider, label, menu_button, progress_bar, reader, set_rows, table, toolbar
 from vocab_audio import KeySoundPlayer, Pronunciation
 from vocab_dicts import (CHAPTER_SIZE, MAX_DICT_BYTES, WORD_FIELDS, DictionaryCache, catalog, chapter_count,
-                         chapter_words, delimited_words, dictionary_words, normalize_word, read_dictionary_bytes, word_key)
+                         chapter_words, delimited_words, dictionary_words, normalize_tags, normalize_word, read_dictionary_bytes, tag_rank, tags_from_input, tags_to_input, word_key)
 from vocab_practice import CORRECT_DELAY, MASKS, SRS_INTERVALS, SRS_RESET_ERRORS, WRONG_DELAY, SpellingRound, meaning_choices, quick_schedule, score
 from vocab_study import PERSONAL_BOOK, VocabStudy, card_mistakes, error_words, merge_card_mistakes, project_word
 from vocab_widgets import ErrorBookDialog, QuickReviewPanel, SpellingPanel, VocabularyDirectory, WordListDialog, open_settings, phonetics
@@ -103,6 +103,7 @@ class WordBook:
             due = row.get("due", 0)
             if "DueUtc" in row:
                 due = number(row["DueUtc"]) / 10000000 - 62135596800
+            entry.setdefault("tags", [])
             entry.update(stage=min(4, max(0, int(number(row.get("stage", row.get("Stage", 0)))))),
                          due=min(4102444800, max(0, number(due))),
                          updated_at=min(4102444800, max(0, number(row.get("updated_at")))),
@@ -111,6 +112,9 @@ class WordBook:
             new_wins = not prior or (synchronize and rank(entry) > rank(prior))
             winning, other = (entry, prior) if new_wins else (prior, entry)
             merged = dict(winning, **merge_card_mistakes(prior, entry))
+            if synchronize and ("tags" in prior or "tags" in entry):
+                tagged = max((prior, entry), key=lambda word: (word.get("updated_at", 0), tag_rank(word.get("tags"))))
+                merged["tags"] = normalize_tags(tagged.get("tags"))
             for field in ("usphone", "ukphone", "book_id", *(() if synchronize else ("meaning",))):
                 if not merged.get(field) and other.get(field):
                     merged[field] = other[field]
@@ -132,7 +136,7 @@ class WordBook:
         write_json(self.path, list(fresh.values()))
         self.items = fresh
 
-    def edit(self, term, meaning, previous=None):
+    def edit(self, term, meaning, previous=None, *, tags=None):
         row = normalize_word({"term": term, "meaning": meaning})
         if row is None:
             raise ValueError("请输入英文单词或短语。")
@@ -141,7 +145,9 @@ class WordBook:
         if previous and previous != key and key in fresh:
             raise ValueError("单词本已存在这个词，请先选择它再修改。")
         old = fresh.pop(previous, None) if previous else fresh.get(key)
-        fresh[key] = dict(old or {"stage": 0, "due": 0}, **row, updated_at=time.time())
+        if tags is not None:
+            row["tags"] = normalize_tags(tags, strict=True)
+        fresh[key] = dict(old or {"stage": 0, "due": 0, "tags": []}, **row, updated_at=max(time.time(), (old or {}).get("updated_at", 0) + .001))
         self._commit(fresh)
         return key
 
@@ -168,13 +174,27 @@ class WordBook:
         elif outcome == "wrong":
             self._commit(dict(self.items, **{key: project_word(self.study.data, self.items[key])}))
 
-    def remove(self, key):
+    def batch_tag(self, keys, tags):
         fresh = dict(self.items)
-        fresh.pop(key, None)
+        for key in keys:
+            row = fresh.get(key)
+            if row is None:
+                continue
+            combined = normalize_tags([*row.get("tags", []), *tags], strict=True)
+            if combined != row.get("tags", []):
+                fresh[key] = {**row, "tags": combined, "updated_at": max(time.time(), row["updated_at"] + .001)}
         self._commit(fresh)
+
+    def remove_many(self, keys):
+        keys = set(keys)
+        self._commit({key: row for key, row in self.items.items() if key not in keys})
+
+    def remove(self, key):
+        self.remove_many([key])
 
 
 class VocabularyPage(QWidget):
+    LIBRARY_PAGE_SIZE = 50
     def __init__(self, book, open_context=None, assistant=None):
         super().__init__()
         self.book = book
@@ -205,6 +225,10 @@ class VocabularyPage(QWidget):
         self.current = None
         self.editing = None
         self.rows = []
+        self.library_matches = []
+        self.library_page = 0
+        self.selected_words = set()
+        self.practice_tag = ""
         self.queue = deque()
         self.total = 0
         self.finished = 0
@@ -354,20 +378,47 @@ class VocabularyPage(QWidget):
         library_body.setContentsMargins(0, 13, 0, 0)
         self.search = QLineEdit(placeholderText="搜索英文或中文释义")
         self.search.setAccessibleName("搜索单词本")
-        self.search.textChanged.connect(lambda _: self.refresh())
+        self.search_timer = QTimer(self, singleShot=True, interval=170)
+        self.search_timer.timeout.connect(self.reset_library_page)
+        self.search.textChanged.connect(lambda _: self.search_timer.start())
+        self.tag_filter = ChoiceBox()
+        self.tag_filter.setAccessibleName("按标签筛选")
+        self.tag_filter.currentIndexChanged.connect(self.reset_library_page)
         self.library_paper = self.paper_choice()
-        self.library_paper.currentIndexChanged.connect(lambda _: self.refresh())
+        self.library_paper.currentIndexChanged.connect(self.reset_library_page)
         self.library_paper_button = button("专练本卷生词", lambda: self.practice_from_paper(self.library_paper))
-        library_body.addLayout(toolbar(self.search, self.library_paper, self.library_paper_button))
-        self.list = table(["单词或短语", "中文释义", "错次", "下次复习"])
+        library_body.addLayout(toolbar(self.search, self.tag_filter, self.library_paper, self.library_paper_button))
+        self.select_filtered = QCheckBox("全选筛选结果")
+        self.select_filtered.clicked.connect(self.select_all_filtered)
+        self.batch_label = label("已选 0", "Muted")
+        self.batch_tag_button = button("批量打标", self.batch_tag_words)
+        self.batch_export_button = button("批量导出 Anki TSV", self.batch_export)
+        self.batch_delete_button = button("批量删除", self.batch_delete, "Quiet")
+        library_body.addLayout(toolbar(self.select_filtered, self.batch_label, None,
+                                       self.batch_tag_button, self.batch_export_button, self.batch_delete_button))
+        self.list = table(["单词或短语", "中文释义", "错次", "下次复习", "选中"])
         self.list.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.list.cellDoubleClicked.connect(self.load_for_edit)
+        self.list.itemChanged.connect(self.selection_changed)
         library_body.addWidget(self.list, 1)
+        self.library_count = label("", "Muted")
+        self.library_prev = button("上一页", lambda: self.move_library(-1), "Quiet")
+        self.library_next = button("下一页", lambda: self.move_library(1), "Quiet")
+        self.tag_dictation = button("专练标签 · 听写", lambda: self.practice_filtered_tag("dictation"))
+        self.tag_quick = button("专练标签 · 速刷", lambda: self.practice_filtered_tag("quick-flash"))
+        library_body.addLayout(toolbar(self.library_count, self.library_prev, self.library_next, None,
+                                       self.tag_dictation, self.tag_quick))
         library_body.addWidget(divider())
         self.edit_term = QLineEdit(placeholderText="英文单词或短语", accessibleName="英文单词或短语")
         self.edit_meaning = QLineEdit(placeholderText="中文释义", accessibleName="中文释义")
         library_body.addLayout(toolbar(self.edit_term, self.edit_meaning, button("保存", self.add_word, "Primary"),
                                        button("新建", self.clear_edit), button("删除选中", self.delete_word)))
+        self.edit_tags = QLineEdit(placeholderText="标签用逗号分隔", accessibleName="词条标签")
+        library_body.addLayout(toolbar(self.edit_tags, *(button(tag, lambda item=tag: self.toggle_editor_tag(item), "Quiet")
+                                                       for tag in ("高频", "熟词僻义", "写作亮点", "易混"))))
+        self.clear_practice_tag = button("取消标签筛选", self.clear_tag_practice, "Quiet")
+        self.clear_practice_tag.hide()
+        panel.insertWidget(2, self.clear_practice_tag)
         self.tabs.addWidget(library)
         self.tabs.currentChanged.connect(self.switch_view)
         self.study_mode.currentIndexChanged.connect(self.change_mode)
@@ -434,17 +485,138 @@ class VocabularyPage(QWidget):
             self.resume_typing()
         self.refresh()
 
+    def reset_library_page(self):
+        self.library_page = 0
+        self.refresh()
+
     def refresh(self):
         self.refresh_papers()
+        tags = sorted({tag for word in self.book.items.values() for tag in word.get("tags", [])})
+        tag = self.tag_filter.currentData()
+        options = [("", "全部标签"), *((tag, tag) for tag in tags)]
+        if options != [(self.tag_filter.itemData(i), self.tag_filter.itemText(i)) for i in range(self.tag_filter.count())]:
+            with QSignalBlocker(self.tag_filter):
+                self.tag_filter.clear()
+                for value, name in options:
+                    self.tag_filter.addItem(name, value)
+                self.tag_filter.setCurrentIndex(max(0, self.tag_filter.findData(tag)))
+        tag = self.tag_filter.currentData()
         text = self.search.text().strip().casefold()
         paper = self.library_paper.currentData()
-        self.rows = sorted(key for key, word in self.book.items.items() if self.from_paper(word, paper)
-                           and (not text or text in key or text in word["meaning"].casefold()))
-        set_rows(self.list, [(self.book.items[key]["term"], self.book.items[key]["meaning"] or "待补释义",
-                              project_word(self.study.data, self.book.items[key]).get("wrong_count", 0),
-                              datetime.fromtimestamp(self.book.items[key]["due"]).strftime("%m/%d %H:%M")
-                              if self.book.items[key]["due"] > time.time() else "可以复习")
-                             for key in self.rows])
+        self.library_matches = sorted(key for key, word in self.book.items.items() if self.from_paper(word, paper)
+                                      and (not tag or tag in word.get("tags", []))
+                                      and (not text or text in key or text in word["meaning"].casefold()))
+        self.selected_words.intersection_update(self.library_matches)
+        self.paint_library()
+
+    def paint_library(self):
+        total = len(self.library_matches)
+        pages = max(1, (total + self.LIBRARY_PAGE_SIZE - 1) // self.LIBRARY_PAGE_SIZE)
+        self.library_page = min(self.library_page, pages - 1)
+        offset = self.library_page * self.LIBRARY_PAGE_SIZE
+        self.rows = self.library_matches[offset:offset + self.LIBRARY_PAGE_SIZE]
+        now = time.time()
+        rendered = []
+        for key in self.rows:
+            row = self.book.items[key]
+            meaning = row["meaning"] or "待补释义"
+            if row.get("tags"):
+                meaning += "  ·  " + " / ".join(row["tags"])
+            rendered.append((row["term"], meaning, project_word(self.study.data, row).get("wrong_count", 0),
+                             datetime.fromtimestamp(row["due"]).strftime("%m/%d %H:%M") if row["due"] > now else "可以复习", ""))
+        with QSignalBlocker(self.list):
+            set_rows(self.list, rendered)
+            for index, key in enumerate(self.rows):
+                cell = QTableWidgetItem()
+                cell.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+                cell.setCheckState(Qt.CheckState.Checked if key in self.selected_words else Qt.CheckState.Unchecked)
+                self.list.setItem(index, 4, cell)
+        self.library_count.setText(f"共 {total} 词 · 第 {self.library_page + 1} / {pages} 页")
+        self.library_prev.setEnabled(self.library_page > 0)
+        self.library_next.setEnabled(self.library_page + 1 < pages)
+        self.update_batch_controls()
+
+    def locate_library_word(self, key):
+        self.search_timer.stop()
+        self.refresh()
+        if key in self.library_matches:
+            self.library_page = self.library_matches.index(key) // self.LIBRARY_PAGE_SIZE
+            self.paint_library()
+
+    def move_library(self, delta):
+        self.library_page = max(0, self.library_page + delta)
+        self.paint_library()
+
+    def selection_changed(self, item):
+        if item.column() == 4 and 0 <= item.row() < len(self.rows):
+            key = self.rows[item.row()]
+            if item.checkState() == Qt.CheckState.Checked:
+                self.selected_words.add(key)
+            else:
+                self.selected_words.discard(key)
+            self.update_batch_controls()
+
+    def select_all_filtered(self, checked):
+        self.selected_words = set(self.library_matches) if checked else set()
+        self.paint_library()
+
+    def update_batch_controls(self):
+        count = len(self.selected_words)
+        with QSignalBlocker(self.select_filtered):
+            self.select_filtered.setChecked(bool(count and count == len(self.library_matches)))
+        self.select_filtered.setEnabled(bool(self.library_matches))
+        self.batch_label.setText(f"已选 {count}")
+        for control in (self.batch_tag_button, self.batch_export_button, self.batch_delete_button):
+            control.setEnabled(bool(count))
+        for control in (self.tag_dictation, self.tag_quick):
+            control.setEnabled(bool(self.library_matches and self.tag_filter.currentData()))
+
+    def toggle_editor_tag(self, tag):
+        def update():
+            tags = tags_from_input(self.edit_tags.text())
+            values = [value for value in tags if value != tag] if tag in tags else [*tags, tag]
+            self.edit_tags.setText(tags_to_input(normalize_tags(values, strict=True)))
+        self.attempt(update)
+
+    def batch_tag_words(self):
+        if not self.selected_words:
+            return
+        text, accepted = QInputDialog.getText(self, "批量打标", "标签用逗号分隔")
+        if accepted and text.strip() and self.attempt(lambda: self.book.batch_tag(self.selected_words, tags_from_input(text))):
+            self.refresh_wordbook()
+
+    def batch_export(self):
+        rows = [project_word(self.study.data, self.book.items[key]) for key in self.library_matches if key in self.selected_words]
+        if not rows:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "导出 Anki TSV", "verba-folio-words.tsv", "Anki TSV (*.tsv)")
+        if path:
+            self.attempt(lambda: Path(path).write_text(word_export(rows, "tsv", self.library_paper.currentData()), encoding="utf-8"))
+
+    def batch_delete(self):
+        count = len(self.selected_words)
+        if count and choose(self, f"删除选中的 {count} 张词卡？", "批量删除"):
+            if self.attempt(lambda: self.book.remove_many(self.selected_words)):
+                self.selected_words.clear()
+                self.clear_edit()
+                self.refresh_wordbook()
+
+    def practice_filtered_tag(self, mode):
+        self.practice_tag = self.tag_filter.currentData() or ""
+        if not self.practice_tag:
+            return
+        rows = [self.book.items[key] for key in self.library_matches[:CHAPTER_SIZE]]
+        self.chapter_source, self.dictionary = None, []
+        with QSignalBlocker(self.practice_paper):
+            self.practice_paper.setCurrentIndex(self.practice_paper.findData(self.library_paper.currentData()))
+        self.mode.setCurrentIndex(self.mode.findData("all"))
+        self.tabs.setCurrentIndex(0)
+        self.set_mode(mode)
+        self.start(practice_rows=rows)
+
+    def clear_tag_practice(self):
+        self.practice_tag = ""
+        self.start()
 
     @staticmethod
     def paper_choice():
@@ -488,6 +660,7 @@ class VocabularyPage(QWidget):
             return
         with QSignalBlocker(self.practice_paper):
             self.practice_paper.setCurrentIndex(self.practice_paper.findData(paper))
+        self.practice_tag = ""
         self.mode.setCurrentIndex(self.mode.findData("all"))
         if self.practice_mode == "flash":
             self.set_mode("spelling")
@@ -503,6 +676,7 @@ class VocabularyPage(QWidget):
         self.finish_pending()
         if limit is not None:
             self.chapter_source, self.dictionary = None, []
+            self.practice_tag = ""
             self.restore_notice.hide()
             self.set_mode("flash")
             self.mode.setCurrentIndex(self.mode.findData("due"))
@@ -522,6 +696,7 @@ class VocabularyPage(QWidget):
                 control.hide()
         self.mode.setVisible(self.tabs.currentIndex() == 0 and not self.chapter_source)
         self.refresh_chapter()
+        self.clear_practice_tag.setVisible(bool(self.practice_tag and not self.chapter_source and self.tabs.currentIndex() == 0))
         self.refresh_papers()
         if self.chapter_source:
             rows = chapter_words(self.dictionary, self.chapter)
@@ -532,7 +707,8 @@ class VocabularyPage(QWidget):
         if self.is_quick():
             if not rows and not self.chapter_source:
                 rows = [row for row in self.book.items.values()
-                        if self.from_paper(row, self.practice_paper.currentData())]
+                        if self.from_paper(row, self.practice_paper.currentData())
+                        and (not self.practice_tag or self.practice_tag in row.get("tags", []))]
             self.round = None
             self.begin_quick(rows if practice_rows is None else practice_rows)
             return
@@ -551,6 +727,7 @@ class VocabularyPage(QWidget):
         now = time.time()
         return [key for key, word in sorted(self.book.items.items(), key=lambda item: item[1]["due"])
                 if self.from_paper(word, paper)
+                and (not self.practice_tag or self.practice_tag in word.get("tags", []))
                 and (mode == "all" or (mode == "due" and word["due"] <= now) or (mode == "new" and word["stage"] == 0))]
 
     def restart_round(self):
@@ -1257,14 +1434,17 @@ class VocabularyPage(QWidget):
         values = self.book.items[self.editing]
         self.edit_term.setText(values["term"])
         self.edit_meaning.setText(values["meaning"])
+        self.edit_tags.setText(tags_to_input(values.get("tags", [])))
 
     def clear_edit(self):
         self.editing = None
         self.edit_term.clear()
         self.edit_meaning.clear()
+        self.edit_tags.clear()
 
     def add_word(self):
-        if self.attempt(lambda: self.book.edit(self.edit_term.text(), self.edit_meaning.text(), self.editing)):
+        if self.attempt(lambda: self.book.edit(self.edit_term.text(), self.edit_meaning.text(), self.editing,
+                                               tags=tags_from_input(self.edit_tags.text()))):
             self.refresh_wordbook()
             self.clear_edit()
 

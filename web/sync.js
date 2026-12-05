@@ -14,6 +14,7 @@
   function serializeForCloud(payload) {
     const study = payload.snapshot && payload.snapshot.vocab_study;
     if (study) skills.checkSyncStudy(study);
+    for (const row of payload.snapshot?.vocabulary || []) if (Object.hasOwn(row, "tags")) core.normalizeTags(row.tags, true);
     const text = JSON.stringify(payload);
     if (new TextEncoder().encode(text).byteLength > MAX_CLOUD_BYTES) {
       throw new Error("云端同步文件超过 9 MiB，请使用文件备份。");
@@ -417,17 +418,18 @@
       format: LAN_FORMAT,
       study,
       vocabulary: vocabulary.filter((w) => core.isObject(w) && typeof w.term === "string" && w.term.trim())
-        .map((row) => normalizeCard(row)),
+        .map((row) => normalizeCard(row, strict)),
       ...(Object.values(progress).some((part) => Object.keys(part).length) ? { vocab_study: progress } : {}),
     };
   }
 
-  function normalizeCard(row) {
+  function normalizeCard(row, strict = false) {
     const { usphone, ukphone, book_id, wrong_count, letter_mistakes, ...card } = row;
     const optional = core.normalizeWord(row) || {};
     for (const key of ["usphone", "ukphone", "book_id"]) {
       if (optional[key]) card[key] = optional[key];
     }
+    card.tags = Object.hasOwn(row, "tags") ? core.normalizeTags(row.tags, strict) : [];
     return { ...card, reviewed_at: Number(card.reviewed_at) || 0, ...skills.cardMistakes({ ...(wrong_count === undefined ? {} : { wrong_count }),
       ...(letter_mistakes === undefined ? {} : { letter_mistakes }) }) };
   }
@@ -474,6 +476,7 @@
       const next = difference !== -1 && a[difference] > b[difference] ? card : previous;
       const other = next === card ? previous : card;
       const result = { ...other, ...next, ...skills.mergeCardMistakes(previous, card) };
+      if (previous.tags || card.tags) result.tags = core.mergeTags(previous, card);
       const contexts = wordContexts(next.contexts, other.contexts);
       if (contexts.length) result.contexts = contexts;
       result.reviewed_at = Math.max(Number(previous.reviewed_at) || 0, Number(card.reviewed_at) || 0);
@@ -726,6 +729,58 @@
     };
   }
 
+  function createSyncGate(clock = () => Date.now(), cooldown = 30000) {
+    let busy = false, last = -Infinity;
+    return {
+      get busy() { return busy; },
+      delay: () => Math.max(0, cooldown - (clock() - last)),
+      begin(automatic = false) {
+        if (busy || (automatic && clock() - last < cooldown)) return false;
+        busy = true;
+        last = clock();
+        return true;
+      },
+      finish() { busy = false; },
+    };
+  }
+
+  const previewFields = {
+    vocabulary: (row) => core.wordKey(row.term),
+    highlights: (row) => JSON.stringify([row.paper_key, row.id]),
+    compositions: (row) => JSON.stringify([row.paper_key, row.uid]),
+    mastery: (row) => row.uid,
+  };
+
+  function stableRecord(value) {
+    if (Array.isArray(value)) return value.map(stableRecord);
+    if (!core.isObject(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableRecord(value[key])]));
+  }
+
+  function diffSyncPreview(snapshot, records, remote) {
+    const merged = mergeState(snapshot, records, remote);
+    const summarize = (snap, web) => Object.fromEntries(Object.entries(previewFields).map(([field, key]) => {
+      const vocab = field === "vocabulary";
+      const rows = vocab ? merged.snapshot.vocabulary : merged.web_records[field];
+      const previous = new Map((vocab ? snap.vocabulary : web[field]).map((row) => [key(row), row]));
+      const comparable = (row) => vocab ? { ...row, tags: row.tags || [],
+        stage: Number(row.stage) || 0, due: Number(row.due) || 0, updated_at: Number(row.updated_at) || 0,
+        meaning: row.meaning || "", contexts: wordContexts(row.contexts).map((item) => JSON.stringify(stableRecord(item))).sort(),
+      } : row;
+      const counts = { added: 0, updated: 0 };
+      for (const row of rows) {
+        const prior = previous.get(key(row));
+        if (!prior) counts.added++;
+        else if (JSON.stringify(stableRecord(comparable(prior))) !== JSON.stringify(stableRecord(comparable(row)))) counts.updated++;
+      }
+      return [field, counts];
+    }));
+    return {
+      incoming: summarize(normalizeSnapshot(snapshot), normalizeWebRecords(records)),
+      outgoing: summarize(normalizeSnapshot(remote?.snapshot || remote), normalizeWebRecords(remote?.web_records)),
+    };
+  }
+
   function buildPayload(snapshot, webRecords, userLogin) {
     return {
       format: SYNC_FORMAT,
@@ -733,7 +788,7 @@
       updated_at: Math.floor(Date.now() / 1000),
       client: "web",
       user: userLogin || "",
-      version: "3.2.0",
+      version: "3.3.0",
       snapshot: normalizeSnapshot(snapshot),
       web_records: normalizeWebRecords(webRecords),
     };
@@ -742,6 +797,7 @@
   window.VerbaSync = {
     SYNC_FORMAT,
     LAN_FORMAT,
+    diffSyncPreview, createSyncGate,
     remoteEndpoint, validateCloudConfig, verifyRemote, pullRemote, pushRemote, cloudConfig, cloudTarget,
     trackChanges, markSynced, hasUnsynced,
     verifyToken,

@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from vocab_dicts import valid_book_id
+from vocab_dicts import normalize_tags, valid_book_id
 from vocab_study import card_mistakes, check_sync_study, merge_study, normalize_study, project_word
 
 
@@ -112,6 +112,9 @@ def certificate(host):
 def pack(snapshot):
     if "vocab_study" in snapshot:
         check_sync_study(snapshot["vocab_study"])
+    for word in snapshot["vocabulary"]:
+        if "tags" in word:
+            normalize_tags(word["tags"], strict=True)
     data = json.dumps(snapshot, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(data) > MAX_BYTES:
         raise ValueError("学习记录超过 16 MiB，请使用文件备份传输。")
@@ -138,6 +141,8 @@ def unpack(data, *, max_bytes=MAX_BYTES):
             if "book_id" in word and not valid_book_id(word["book_id"]):
                 raise ValueError()
             card_mistakes(word, strict=True)
+            if "tags" in word:
+                word["tags"] = normalize_tags(word["tags"], strict=True)
         if "vocab_study" in snapshot:
             check_sync_study(snapshot["vocab_study"])
             snapshot["vocab_study"] = normalize_study(snapshot["vocab_study"], strict=True)

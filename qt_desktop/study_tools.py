@@ -3,6 +3,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from vocab_dicts import normalize_tags, TEXT_EDGES
 from vocab_practice import cloze_sentence
 
 
@@ -20,6 +21,7 @@ def word_fields(row, paper_key):
     source = next((entry for entry in contexts if entry["paper_key"] == paper_key), contexts[0] if contexts else {})
     phones = " ".join(f"{label} /{row[key]}/" for label, key in (("US", "usphone"), ("UK", "ukphone")) if row.get(key))
     tags = "verba-folio mastered" if row.get("cleared") else "verba-folio mistakes" if row.get("wrong_count") else "verba-folio"
+    tags = " ".join([tags, *("".join("_" if char in TEXT_EDGES else char for char in tag) for tag in normalize_tags(row.get("tags")))])
     return (row["term"], phones, row.get("meaning"), cloze_sentence(source["sentence"], row["term"]) if source else "",
             source.get("title") or source.get("paper_key"), tags)
 
@@ -33,8 +35,9 @@ def word_export(rows, format_name, paper_key=""):
         word, phones, meaning, sentence, source, _ = map(markdown, word_fields(row, paper_key))
         wrong_count = row.get("wrong_count", 0)
         status = f"错 {wrong_count} 次" + (" · 已攻克" if row.get("cleared") else "") if wrong_count else ""
+        tags = "、".join(map(markdown, normalize_tags(row.get("tags"))))
         sections.append("\n\n".join(filter(None, ("## " + word, phones, meaning,
-            "> " + sentence if sentence else "", "来源：" + source if source else "", status))))
+            "> " + sentence if sentence else "", "来源：" + source if source else "", "标签：" + tags if tags else "", status))))
     return "# 素笺研习 · 词汇速记单\n\n" + "\n\n".join(sections) + "\n"
 
 

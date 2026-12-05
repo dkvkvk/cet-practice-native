@@ -14,6 +14,7 @@ from lan import FORMAT as LAN_FORMAT, current_snapshot, merge_snapshot, unpack
 from runtime import read_json, write_json
 from study_tools import read_json_document
 from updater import VERSION
+from vocab_dicts import normalize_tags
 from vocab_study import check_sync_study, merge_study, normalize_study
 
 GITHUB_API = "https://api.github.com"
@@ -104,6 +105,9 @@ def _serialize_payload(payload):
     study = payload.get("snapshot", {}).get("vocab_study")
     if study is not None:
         check_sync_study(study)
+    for row in payload.get("snapshot", {}).get("vocabulary", []):
+        if "tags" in row:
+            normalize_tags(row["tags"], strict=True)
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     if len(text.encode("utf-8")) > MAX_CLOUD_BYTES:
         raise ValueError("云端同步文件超过 9 MiB，请使用文件备份。")
@@ -524,6 +528,83 @@ def push_remote(config, token, payload, *, sha=None, remote=None, api_base=GITHU
     )
 
 
+class SyncGate:
+    def __init__(self, clock=time.monotonic, cooldown=30):
+        self.clock = clock
+        self.cooldown = cooldown
+        self.busy = False
+        self.last = -math.inf
+
+    def delay(self):
+        return max(0, self.cooldown - (self.clock() - self.last))
+
+    def begin(self, automatic=False):
+        if self.busy or (automatic and self.delay()):
+            return False
+        self.busy = True
+        self.last = self.clock()
+        return True
+
+    def finish(self):
+        self.busy = False
+
+
+def diff_sync_preview(local, remote):
+    """Count both directions using the same word and record mergers without saving."""
+    from vocabulary import WordBook
+
+    left, right = _payload_snapshot(local), _payload_snapshot(remote)
+    left_web = normalize_web_records((local or {}).get("web_records"))
+    raw_web = (remote or {}).get("web_records")
+    if isinstance(raw_web, dict) and "highlights" in raw_web:
+        normalize_web_records({"highlights": raw_web["highlights"]}, strict=True)
+    right_web = normalize_web_records(raw_web)
+    merged_web = merge_web_records(left_web, right_web)
+    progress = merge_study(left.get("vocab_study", {}), right.get("vocab_study", {}))
+
+    def in_memory(rows):
+        book = WordBook.__new__(WordBook)
+        book.items = {}
+        book.merge(rows, save=False, synchronize=True)
+        return book
+
+    left_book, right_book = in_memory(left["vocabulary"]), in_memory(right["vocabulary"])
+    merged_book = in_memory(left["vocabulary"])
+    merged_book.merge(right["vocabulary"], save=False, synchronize=True)
+    from vocab_study import project_word
+    merged_words = {key: project_word(progress, row) for key, row in merged_book.items.items()}
+
+    def comparable_word(row):
+        contexts = sorted(json.dumps(item, sort_keys=True, ensure_ascii=False) for item in row.get("contexts", []))
+        return {**row, "tags": row.get("tags", []), "contexts": contexts}
+
+    def summarize(book, records):
+        def compare(prior, merged):
+            return {"added": len(merged.keys() - prior.keys()),
+                    "updated": sum(prior[key] != merged[key] for key in merged.keys() & prior.keys())}
+        changes = {"vocabulary": compare(
+            {key: comparable_word(row) for key, row in book.items.items()},
+            {key: comparable_word(row) for key, row in merged_words.items()},
+        )}
+        for field, key in (("highlights", lambda row: (row["paper_key"], row["id"])),
+                           ("compositions", lambda row: (row["paper_key"], row["uid"])),
+                           ("mastery", lambda row: row["uid"])):
+            changes[field] = compare({key(row): row for row in records[field]},
+                                     {key(row): row for row in merged_web[field]})
+        return changes
+
+    return {"incoming": summarize(left_book, left_web), "outgoing": summarize(right_book, right_web)}
+
+
+def sync_preview_text(changes):
+    names = {"vocabulary": "词卡", "highlights": "标注", "compositions": "写译草稿", "mastery": "错题掌握"}
+    blocks = []
+    for direction, title in (("incoming", "合并到本地"), ("outgoing", "推送至远端")):
+        blocks.append(title + "\n" + "\n".join(f"{name} · 新增 {changes[direction][key]['added']} · 更新 {changes[direction][key]['updated']}"
+                                             for key, name in names.items()))
+    return "\n\n".join(blocks)
+
+
 def normalize_snapshot(raw_snapshot):
     """Normalize a snapshot object from Web or Desktop into lan.merge_snapshot schema."""
     snap = raw_snapshot if isinstance(raw_snapshot, dict) else {}
@@ -536,7 +617,9 @@ def normalize_snapshot(raw_snapshot):
     result = {
         "format": LAN_FORMAT,
         "study": study,
-        "vocabulary": vocab,
+        "vocabulary": [{**row, "tags": (normalize_tags(row["tags"], strict=True) if "tags" in row else [])}
+                       if isinstance(row, dict) else row
+                       for row in vocab],
     }
     if "vocab_study" in snap:
         check_sync_study(snap["vocab_study"])

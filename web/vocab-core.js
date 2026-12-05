@@ -27,6 +27,43 @@
     return Array.from(value.trim().replace(/[\uD800-\uDFFF]/gu, "")).slice(0, limit).join("");
   }
 
+  function normalizeTags(values, strict = false) {
+    const fail = () => { if (strict) throw new Error("标签须为 1–24 字符的文字，每词最多 12 个标签。"); };
+    if (!Array.isArray(values)) { fail(); return []; }
+    const tags = new Set();
+    for (const value of values) {
+      const tag = typeof value === "string" ? value.trim() : "";
+      if (!tag || Array.from(tag).length > 24 || /[\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(tag)) fail();
+      else tags.add(tag);
+    }
+    if (tags.size > 12) fail();
+    return [...tags].sort().slice(0, 12);
+  }
+
+  function mergeTags(left, right) {
+    const a = normalizeTags(left.tags);
+    const b = normalizeTags(right.tags);
+    const time = (row) => Math.min(4102444800, Math.max(0, Number(row.updated_at) || 0));
+    const leftAt = time(left), rightAt = time(right);
+    if (leftAt !== rightAt) return leftAt > rightAt ? a : b;
+    // Deterministic tie breaking, including explicit empty arrays.
+    const index = a.findIndex((tag, i) => tag !== b[i]);
+    return (index < 0 ? a.length >= b.length : b[index] === undefined || a[index] > b[index]) ? a : b;
+  }
+
+  function tagsFromInput(text) {
+    const parts = text.match(/(?:\\[,，、\\]|[^,，、])+/g) || [];
+    return normalizeTags(parts.map((tag) => tag.replace(/\\([,，、\\])/g, "$1").trim()).filter(Boolean), true);
+  }
+
+  function tagsToInput(tags) {
+    return (tags || []).map((tag) => tag.replace(/[\\,，、]/g, "\\$&")).join("，");
+  }
+
+  function filterByTag(rows, tag) {
+    return tag ? rows.filter((row) => (row.tags || []).includes(tag)) : rows;
+  }
+
   function normalizeWord(row, bookId) {
     if (!isObject(row)) return null;
     const term = [row.term, row.name, row.Term].find((value) => typeof value === "string" && value.trim());
@@ -40,6 +77,7 @@
       const value = textField(row[key], 160);
       if (value) entry[key] = value;
     }
+    if (Object.hasOwn(row, "tags")) entry.tags = normalizeTags(row.tags);
     if (validBookId(bookId || row.book_id)) entry.book_id = bookId || row.book_id;
     return entry;
   }
@@ -424,7 +462,7 @@
 
   root.VerbaVocabCore = {
     meaningChoices, rateQuick, CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
-    isObject, validBookId, wordKey, textField, normalizeWord, dictionaryWords, parseWordList, wordListTsv,
+    isObject, validBookId, wordKey, textField, normalizeTags, mergeTags, tagsFromInput, tagsToInput, filterByTag, normalizeWord, dictionaryWords, parseWordList, wordListTsv,
     chapterCount, chapterWords, parseMirror, sourceUrls, canonicalBook, speechTerm, pronunciationUrl, spellingAnswer, maskedLetters,
     clozeParts, clozeSentence, emptyMetrics, score, rateSpelling, SpellingRound,
   };

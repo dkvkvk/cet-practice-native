@@ -5,7 +5,7 @@
   #define InstallerOut "installer"
 #endif
 #define ProductName "素笺研习 · Verba Folio"
-#define ProductVersion "3.2.0"
+#define ProductVersion "3.3.0"
 
 [Setup]
 AppId={{7D267019-C64B-4C6B-ABB7-1AF8DDBFFC3E}

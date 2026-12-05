@@ -5,7 +5,7 @@ const path = require("node:path");
 const { createHash, webcrypto } = require("node:crypto");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "study-tools", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "sync", "dicts-store", "vocab-page"]) require("../web/" + file + ".js");
+for (const file of ["vocab-core", "study-tools", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "sync", "dicts-store", "listening", "vocab-library", "vocab-quick", "vocab-sheets", "vocab-page"]) require("../web/" + file + ".js");
 const core = VerbaVocabCore;
 const study = VerbaVocabStudy;
 const sync = VerbaSync;
@@ -858,7 +858,7 @@ test("Completion markers preserve legacy data and survive a newer edit and repla
   const attempt = { uid: "q", chosen: "A", submitted_at: 7, is_correct: 1, round_finished: true };
   const payload = sync.buildPayload(snapshot, { compositions: [old], attempts: [attempt] });
   const newer = sync.buildPayload(snapshot, { compositions: [next] });
-  assert.equal(payload.version, "3.2.0");
+  assert.equal(payload.version, "3.3.0");
   const result = sync.mergeState(snapshot, payload.web_records, sync.parseBackup(JSON.stringify(newer)));
   assert.deepEqual(result.web_records.compositions, [{ ...next, completed_at: 8 }]);
   assert.deepEqual(result.web_records.attempts, [attempt]);
@@ -1191,4 +1191,69 @@ test("reading scale defaults on legacy data and validates and merges in the unch
   const merged = sync.mergeState({ vocab_study: local }, {}, newer);
   assert.equal(study.setting(merged.snapshot.vocab_study, "reading_scale"), "large");
   assert.deepEqual(sync.mergeState(merged.snapshot, merged.web_records, newer), merged);
+});
+
+test("dictation aligns punctuation, case, missing, extra, and misspelled words", () => {
+  const listening = window.VerbaListening;
+  assert.deepEqual(listening.transcriptSentences("Good morning! Bring a map. Then wait."), ["Good morning!", "Bring a map.", "Then wait."]);
+  assert.equal(listening.diffTranscript("Don't leave, Alex!", "DON’T leave alex").accuracy, 100);
+  const result = listening.diffTranscript("Please bring your blue notebook.", "Please brng your notebook today");
+  assert.deepEqual(result.rows.filter((row) => row.kind !== "match"), [
+    { kind: "spelling", expected: "bring", typed: "brng" },
+    { kind: "missing", expected: "blue" },
+    { kind: "extra", typed: "today" },
+  ]);
+  assert.equal(result.accuracy, 40);
+  assert.equal(listening.diffTranscript("one two", "").accuracy, 0);
+});
+
+test("sync preview counts both directions and never mutates its inputs", () => {
+  const local = { vocabulary: [{ term: "apple", meaning: "苹果", updated_at: 10 }, { term: "pear", updated_at: 1 }] };
+  const localRecords = { mastery: [{ uid: "q", resolved: false, updated_at: 3 }] };
+  const remote = sync.buildPayload({ vocabulary: [{ term: "apple", meaning: "新", updated_at: 20 }, { term: "grape", updated_at: 1 }] }, {
+    mastery: [{ uid: "q", resolved: true, updated_at: 4 }],
+    compositions: [{ paper_key: "p", uid: "d", type: "writing", draft: "A draft", rubric_checks: [], ai_feedback: "", updated_at: 4 }],
+    highlights: [{ paper_key: "p", id: "h", target: "passage", start: 0, end: 1, text: "A", color: "yellow", note: "", deleted: false, updated_at: 4 }],
+  });
+  const before = JSON.stringify([local, localRecords, remote]);
+  const preview = sync.diffSyncPreview(local, localRecords, remote);
+  assert.deepEqual(preview.incoming, { vocabulary: { added: 1, updated: 1 }, highlights: { added: 1, updated: 0 },
+    compositions: { added: 1, updated: 0 }, mastery: { added: 0, updated: 1 } });
+  assert.deepEqual(preview.outgoing.vocabulary, { added: 1, updated: 0 });
+  assert.equal(JSON.stringify([local, localRecords, remote]), before);
+});
+
+test("the auto-sync gate suppresses overlapping work and enforces cooldown", () => {
+  let now = 0;
+  const gate = sync.createSyncGate(() => now, 30000);
+  assert.equal(gate.begin(true), true);
+  now = 32000;
+  assert.equal(gate.begin(true), false);
+  assert.equal(gate.begin(), false);
+  gate.finish();
+  assert.equal(gate.begin(true), true);
+  gate.finish();
+  now = 33000;
+  assert.equal(gate.delay(), 29000);
+  assert.equal(gate.begin(true), false);
+  assert.equal(gate.begin(), true);
+});
+
+test("word tags normalize and roundtrip with LWW updates, legacy defaults, and safe exports", () => {
+  assert.deepEqual(core.normalizeTags([" 高频 ", "a b", "高频"], true), ["a b", "高频"]);
+  assert.deepEqual(core.tagsFromInput(core.tagsToInput(["with,comma", "with\\slash"])), ["with,comma", "with\\slash"]);
+  for (const tags of ["high", [null], [""], ["x".repeat(25)], Array.from({ length: 13 }, (_, i) => "t" + i), ["line\tbreak"]]) {
+    assert.throws(() => core.normalizeTags(tags, true), /标签/);
+    assert.throws(() => sync.normalizeSnapshot({ vocabulary: [{ term: "word", tags }] }, true), /标签/);
+  }
+  const local = { vocabulary: [{ term: "word", tags: ["older"], updated_at: 1 }, { term: "legacy" }] };
+  const cloud = sync.buildPayload({ vocabulary: [{ term: "WORD", tags: ["new phrase", "高频"], updated_at: 2 }] }, {});
+  const merged = sync.mergeState(local, {}, cloud);
+  assert.deepEqual(merged.snapshot.vocabulary.map((row) => row.tags), [["new phrase", "高频"], []]);
+  assert.deepEqual(sync.mergeState(merged.snapshot, merged.web_records, cloud), merged);
+  assert.deepEqual(page.searchWords(merged.snapshot.vocabulary, "word", "高频").map((row) => row.term), ["WORD"]);
+  assert.equal(tools.wordExport(merged.snapshot.vocabulary, "tsv").split("\n")[1].split("\t").at(-1), "verba-folio new_phrase 高频");
+  assert.match(tools.wordExport([{ term: "word", tags: ["<x>*"] }], "md"), /&lt;x&gt;\\\*/);
+  const cleared = sync.buildPayload({ vocabulary: [{ term: "word", tags: [], updated_at: 3 }] }, {});
+  assert.deepEqual(sync.mergeState(merged.snapshot, {}, cleared).snapshot.vocabulary[0].tags, []);
 });

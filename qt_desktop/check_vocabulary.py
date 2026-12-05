@@ -26,7 +26,7 @@ from ambient_audio import AmbientAudio, synthesize
 from command_palette import Command, search_commands
 from cloud_sync import (apply_remote_payload, build_sync_payload, export_local_backup, import_local_backup,
                         loaded_web_records, merge_web_records, normalize_web_records, pull_remote, push_remote, review_mastery, set_review_mastery,
-                        sync_digest, cloud_profile, remote_endpoint, verify_remote)
+                        sync_digest, cloud_profile, remote_endpoint, verify_remote, diff_sync_preview, SyncGate)
 from desktop_main import Window
 from lan import FORMAT, current_snapshot, merge_snapshot, pack, unpack
 from esq import JsonPaperPackage
@@ -38,7 +38,7 @@ from study_tools import composition_export, mistake_export, normalize_paper, wor
 from tools_dialogs import CloudSyncDialog
 from vocab_audio import AudioCache, KeySoundPlayer, Pronunciation
 from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words,
-                         local_book_id, parse_mirror, source_urls)
+                         local_book_id, normalize_tags, parse_mirror, source_urls, tags_from_input, tags_to_input)
 from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, cloze_parts, cloze_sentence, masked_letters, pronunciation_url,
                             score, speech_term, spelling_answer)
 from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, all_missed_letters, daily_summary, error_words,
@@ -61,6 +61,114 @@ class VocabChecks(TestCase):
         folder = TemporaryDirectory(prefix="verba-vocab-check-")
         self.addCleanup(folder.cleanup)
         self.profile = Path(folder.name)
+
+    def test_sync_preview_matches_web_and_is_read_only(self):
+        local = {"snapshot": {"vocabulary": [{"term": "apple", "meaning": "旧", "updated_at": 10}, {"term": "pear"}]},
+                 "web_records": {"mastery": [{"uid": "q", "resolved": False, "updated_at": 3}]}}
+        remote = {"snapshot": {"vocabulary": [{"term": "apple", "meaning": "新", "updated_at": 20}, {"term": "grape"}]},
+                  "web_records": {"mastery": [{"uid": "q", "resolved": True, "updated_at": 4}],
+                                  "highlights": [{"paper_key": "p", "id": "h", "target": "passage", "start": 0,
+                                                  "end": 1, "text": "A", "color": "yellow", "note": "", "deleted": False, "updated_at": 4}],
+                                  "compositions": [{"paper_key": "p", "uid": "d", "type": "writing", "draft": "A draft",
+                                                    "rubric_checks": [], "ai_feedback": "", "updated_at": 4}]}}
+        before = json.dumps([local, remote], ensure_ascii=False)
+        result = diff_sync_preview(local, remote)
+        script = """
+global.window = globalThis;
+for (const part of ["vocab-core", "vocab-study", "sync"]) require("./web/" + part + ".js");
+const [local, remote] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+console.log(JSON.stringify(VerbaSync.diffSyncPreview(local.snapshot, local.web_records, remote)));
+"""
+        web = subprocess.run(["node", "-e", script], cwd=ROOT, input=before, encoding="utf-8", capture_output=True, check=True)
+        self.assertEqual(result, json.loads(web.stdout))
+        self.assertEqual(result["incoming"]["vocabulary"], {"added": 1, "updated": 1})
+        self.assertEqual(result["outgoing"]["vocabulary"], {"added": 1, "updated": 0})
+        self.assertEqual(result["incoming"]["mastery"], {"added": 0, "updated": 1})
+        self.assertEqual(before, json.dumps([local, remote], ensure_ascii=False))
+        self.assertEqual(list(self.profile.iterdir()), [])
+
+    def test_silent_sync_gate_blocks_concurrency_and_applies_cooldown(self):
+        clock = Mock(return_value=0)
+        gate = SyncGate(clock)
+        self.assertTrue(gate.begin(automatic=True))
+        clock.return_value = 31
+        self.assertFalse(gate.begin(automatic=True))
+        self.assertFalse(gate.begin())
+        gate.finish()
+        self.assertTrue(gate.begin(automatic=True))
+        gate.finish()
+        clock.return_value = 32
+        self.assertEqual(gate.delay(), 29)
+        self.assertFalse(gate.begin(automatic=True))
+        self.assertTrue(gate.begin())
+
+    def test_tags_lww_through_web_and_qt_backups_and_anki_exports(self):
+        self.assertEqual(normalize_tags([" 高频 ", "two words", "高频"], strict=True), ["two words", "高频"])
+        self.assertEqual(tags_from_input(tags_to_input(["with,comma", "with\\slash"])), ["with,comma", "with\\slash"])
+        for invalid in ("tags", [False], [""], ["x" * 25], [str(i) for i in range(13)], ["a\tb"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                normalize_tags(invalid, strict=True)
+        book = WordBook(self.profile)
+        book.edit("tagword", "示例", tags=["two words", "高频"])
+        wrapper = SimpleNamespace(book=book, api=SimpleNamespace(client=None), refresh_synced_theme=lambda: None)
+        path = self.profile / "archive.json"
+        export_local_backup(wrapper, path)
+        backup = path.read_text(encoding="utf-8")
+        script = """
+global.window = globalThis;
+for (const part of ["vocab-core", "vocab-study", "sync"]) require("./web/" + part + ".js");
+const backup = VerbaSync.parseBackup(require("node:fs").readFileSync(0, "utf8"));
+const before = backup.snapshot.vocabulary.find((word) => word.term === "tagword");
+const right = VerbaSync.buildPayload({ vocabulary: [{ ...before, tags: ["new phrase"], updated_at: before.updated_at + 1 }] }, {});
+const merged = VerbaSync.mergeState(backup.snapshot, backup.web_records, right);
+console.log(JSON.stringify(VerbaSync.buildPayload(merged.snapshot, merged.web_records)));
+"""
+        web = subprocess.run(["node", "-e", script], cwd=ROOT, input=backup, encoding="utf-8", capture_output=True, check=True)
+        path.write_text(web.stdout, encoding="utf-8")
+        import_local_backup(wrapper, path)
+        row = book.items["tagword"]
+        self.assertEqual(row["tags"], ["new phrase"])
+        self.assertEqual(word_export([row], "tsv").splitlines()[1].split("\t")[-1], "verba-folio new_phrase")
+        self.assertIn("标签：new phrase", word_export([row], "md"))
+        book.merge([{"term": "tagword", "tags": ["old"], "updated_at": 1}], synchronize=True)
+        self.assertEqual(book.items["tagword"]["tags"], ["new phrase"])
+        self.assertEqual(book.items["schedule"]["tags"], [])
+
+    def test_large_library_search_paginates_and_batch_actions_cover_filtered_pages(self):
+        entries = [{"term": f"example{index:04}", "meaning": "普通词", "tags": ["目标"] if index < 121 else []}
+                   for index in range(4200)]
+        write_json(self.profile / "vocabulary.json", entries)
+        page = VocabularyPage(WordBook(self.profile))
+        self.addCleanup(page.close)
+        page.show()
+        page.tabs.setCurrentIndex(1)
+        self.assertEqual(len(page.library_matches), 4200)
+        self.assertEqual(page.list.rowCount(), page.LIBRARY_PAGE_SIZE)
+        page.move_library(1)
+        self.assertEqual(page.rows[0], "example0050")
+        page.search.setText("example419")
+        self.assertTrue(page.search_timer.isActive())
+        self.assertEqual(len(page.library_matches), 4200)
+        QTest.qWait(300)
+        self.assertEqual(len(page.library_matches), 10)
+        self.assertEqual(page.list.rowCount(), 10)
+        page.search.clear()
+        page.tag_filter.setCurrentIndex(page.tag_filter.findData("目标"))
+        self.assertEqual(len(page.library_matches), 121)
+        self.assertEqual(page.list.rowCount(), page.LIBRARY_PAGE_SIZE)
+        page.select_all_filtered(True)
+        self.assertEqual(len(page.selected_words), 121)
+        with patch("vocabulary.QInputDialog.getText", return_value=("批量", True)):
+            page.batch_tag_words()
+        self.assertEqual(page.book.items["example0120"]["tags"], ["批量", "目标"])
+        with patch("vocabulary.choose", return_value=False):
+            page.batch_delete()
+        self.assertEqual(len(page.book.items), 4200)
+        with patch("vocabulary.choose", return_value=True):
+            page.batch_delete()
+        self.assertEqual(len(page.book.items), 4079)
+        self.assertNotIn("example0120", page.book.items)
+        self.assertEqual(len(page.selected_words), 0)
 
     def test_storage_backends_roundtrip_with_web_envelope_and_conditional_updates(self):
         files, calls, forced = {}, [], {}

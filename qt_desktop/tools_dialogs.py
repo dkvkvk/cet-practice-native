@@ -5,11 +5,11 @@ import subprocess
 
 from PySide6.QtCore import QThreadPool, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QDialog, QFormLayout, QLineEdit, QProgressBar, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QFormLayout, QLineEdit, QProgressBar, QVBoxLayout
 
 from assistant import protect
 from cloud_sync import (ADDITIONAL_MODES, DEFAULT_REPO_PATH, PAGES_URL, apply_remote_payload,
-                        build_sync_payload, cloud_profile, pull_remote, push_remote, sync_digest,
+                        build_sync_payload, cloud_profile, diff_sync_preview, pull_remote, push_remote, sync_digest, sync_preview_text,
                         validate_cloud_config, verify_remote)
 from lan import Pairing, Share, addresses, current_snapshot, exchange, merge_snapshot
 from sync_help import NEW_REPO_URL, SyncHelp, TOKENS_MANAGE_URL, WEB_SYNC_URL, open_token_page, open_url
@@ -317,15 +317,21 @@ class CloudSyncDialog(BackgroundDialog):
             "Muted",
         )
         layout.addWidget(self.account_label)
+        self.auto_sync = QCheckBox("自动静默同步（仅此设备）")
+        self.auto_sync.setChecked(bool(window.prefs.get("auto_sync")))
+        self.auto_sync.toggled.connect(self.save_auto_sync)
+        layout.addWidget(self.auto_sync)
         self.status = label("就绪。", "Muted")
         layout.addWidget(self.status)
 
         self.verify_btn = button("验证并保存", self.verify_and_save)
         self.sync_btn = button("双向同步（推荐）", self.two_way_sync, "Primary")
+        self.preview_btn = button("预览合并差异", self.preview_sync)
         self.pull_btn = button("仅拉取并合并", self.pull_only)
         self.push_btn = button("仅上传本机", self.push_only)
         self.web_btn = button("打开网页版「云端互通」↗", lambda: open_url(WEB_SYNC_URL))
-        layout.addLayout(toolbar(self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn, self.web_btn, None))
+        layout.addLayout(toolbar(self.verify_btn, self.sync_btn, self.preview_btn, self.pull_btn, self.push_btn, None))
+        layout.addLayout(toolbar(self.web_btn, None))
         layout.addStretch(1)
 
         self._load_mode(saved)
@@ -406,16 +412,16 @@ class CloudSyncDialog(BackgroundDialog):
         self.window.refresh_cloud_badge()
         return config
 
-    def _prepare_connection(self):
+    def _prepare_connection(self, *, persist=True):
         token = self.token_input.text().strip()
         if not token and self.mode != "custom_http":
             raise ValueError("请填写此通道的应用密码或令牌。")
         cfg = self._config()
         validate_cloud_config(cfg, token)
-        return self._persist(cfg, token), token
+        return (self._persist(cfg, token) if persist else cfg), token
 
     def set_busy(self, busy):
-        for btn in (self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn, self.mode_choice, *self.inputs.values()):
+        for btn in (self.verify_btn, self.sync_btn, self.pull_btn, self.push_btn, self.preview_btn, self.mode_choice, *self.inputs.values()):
             btn.setEnabled(not busy)
 
     def verify_and_save(self):
@@ -475,6 +481,63 @@ class CloudSyncDialog(BackgroundDialog):
             self._persist(cfg, token, gist_id=result["gist_id"])
         target = self.mode_choice.currentText()
         self.status.setText(f"已将本机最新记录上传至{target}。")
+
+    def reject(self):
+        if self.job:
+            self.status.setText("正在处理同步请求，请稍候。")
+            return
+        super().reject()
+
+    def save_auto_sync(self, enabled):
+        self.window.prefs["auto_sync"] = enabled
+        self.window.save_prefs()
+        if enabled:
+            self.window.auto_sync_requested = True
+
+    def preview_sync(self):
+        try:
+            cfg, token = self._prepare_connection(persist=False)
+        except (ValueError, OSError) as error:
+            self.status.setText(str(error))
+            return
+        self.run_job(lambda progress, stop: pull_remote(cfg, token),
+                     lambda result: self._confirm_preview(cfg, token, result))
+
+    def _confirm_preview(self, cfg, token, remote):
+        try:
+            local = build_sync_payload(self.window)
+            baseline = sync_digest(local)
+            summary = sync_preview_text(diff_sync_preview(local, remote.get("payload")))
+            dialog = QDialog(self)
+            dialog.setWindowTitle("预览合并差异")
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(label(summary))
+            confirm = button("确认双向同步", dialog.accept, "Primary")
+            layout.addLayout(toolbar(confirm, button("取消", dialog.reject), None))
+            confirm.setFocus()
+            try:
+                accepted = dialog.exec()
+            finally:
+                dialog.deleteLater()
+            if not accepted:
+                return
+            if baseline != sync_digest(build_sync_payload(self.window)):
+                self.status.setText("本地记录已变化，请重新预览。")
+                return
+        except (ValueError, OSError, RuntimeError) as error:
+            self.status.setText(str(error))
+            return
+        def checked(current):
+            try:
+                if current != remote or baseline != sync_digest(build_sync_payload(self.window)):
+                    self.status.setText("同步记录已变化，请重新预览。")
+                    return
+                stored = self._persist(cfg, token)
+            except (ValueError, OSError, RuntimeError) as error:
+                self.status.setText(str(error))
+                return
+            self._finish_two_way(stored, token, current)
+        self.run_job(lambda progress, stop: pull_remote(cfg, token), checked)
 
     def two_way_sync(self):
         try:

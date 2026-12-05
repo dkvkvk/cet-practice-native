@@ -4,6 +4,7 @@ window.VERBA_SAMPLE_PAPERS = [
     paper_key: "cet6-2025-12-sample",
     exam: "cet6",
     title: "2025年12月 · 六级精读样卷（第1套）",
+    transcript: "Good evening. The public library will keep its shared study room open until nine this month. Volunteers will show visitors how to use the digital archive. Please reserve a desk at the entrance if you plan to join the workshop.",
     tasks: [{
       uid: "cet6-2025-12-sample::translation::1", q_no: 1, type: "translation", time_limit_minutes: 30,
       prompt: "请将以下段落译成英文：近年来，一些城市的公共图书馆把闲置阅览室改造成共享学习空间。为了让不熟悉数字设备的读者也能使用在线资源，图书馆开设了由志愿者带领的小班课程。这些举措不仅提高了空间利用率，也让图书馆成为邻里互助的场所。然而，管理者仍需在协作需求与安静阅读之间取得平衡。",
@@ -53,6 +54,7 @@ window.VERBA_SAMPLE_PAPERS = [
     paper_key: "cet4-2025-12-sample",
     exam: "cet4",
     title: "2025年12月 · 四级仔细阅读样卷（第1套）",
+    transcript: "Attention, students. The campus shuttle will leave from the east gate at half past eight. Bring your student card and a bottle of water. If it rains, the guide will meet you inside the museum entrance.",
     tasks: [{
       uid: "cet4-2025-12-sample::writing::1", q_no: 1, type: "writing", min_words: 120, max_words: 180, time_limit_minutes: 30,
       prompt: "Your university is inviting suggestions on how to reduce food waste in its dining halls. Write an essay of 120–180 words. Explain one reason why food is wasted, propose one practical change to the way meals are served, and describe how students could help.",
@@ -100,6 +102,7 @@ window.VERBA_SAMPLE_PAPERS = [
     paper_key: "kaoyan-2025-sample",
     exam: "kaoyan",
     title: "考研英语 · 学术短篇精读样卷",
+    transcript: "The lecturer distinguishes between a temporary improvement and a lasting change. She argues that a short experiment can reveal how people adapt to a new task. A longer study is needed to decide whether those habits persist outside the laboratory.",
     tasks: [{
       uid: "kaoyan-2025-sample::writing::1", q_no: 1, type: "writing", min_words: 90, max_words: 110, time_limit_minutes: 20,
       prompt: "Suppose your department is holding an exhibition about how research ideas change over time. Write an email of about 100 words to invite a visiting student, Alex, to the exhibition. Give the time and location, describe one exhibit, and explain why you think Alex would find it interesting. Sign your name as Li Ming.",

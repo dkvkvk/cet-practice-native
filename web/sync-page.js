@@ -4,9 +4,75 @@
 
   const modes = { gist: "GitHub 私密 Gist", repo: "GitHub 私有仓库", webdav: "WebDAV",
     gitee_repo: "Gitee 私有仓库", custom_http: "自定义 HTTP" };
-  let busy = false;
 
-  function render(root, { state, openSyncHelp, saveState, showToast, applyAppearance, exportBackup }) {
+  function createController(state, { saveState, applyAppearance, updateSyncBadge }) {
+    const sync = window.VerbaSync;
+    const c = state.cloud;
+    const gate = sync.createSyncGate();
+    let timer;
+
+    function applyRemote(remote) {
+      const merged = sync.mergeState(state.snapshot, state.webRecords, remote.payload);
+      const before = [state.snapshot, state.webRecords];
+      [state.snapshot, state.webRecords] = [merged.snapshot, merged.web_records];
+      try { saveState(); }
+      catch (error) {
+        [state.snapshot, state.webRecords] = before;
+        throw error;
+      }
+      applyAppearance();
+    }
+
+    async function synchronize(cfg, initialRemote, stillCurrent = () => true) {
+      if ((cfg.mode === "gist" || cfg.mode === "repo") && !cfg.user) cfg.user = (await sync.verifyRemote(cfg)).login;
+      const remote = initialRemote || await sync.pullRemote(cfg);
+      if (!stillCurrent()) return;
+      cfg.gistId = remote.gist_id || cfg.gistId;
+      applyRemote(remote);
+      const revision = c.revision || 0;
+      const payload = sync.buildPayload(state.snapshot, state.webRecords, cfg.user);
+      const saved = await sync.pushRemote(cfg, payload, remote);
+      cfg.gistId = saved.gist_id || cfg.gistId;
+      c.lastSyncAt = Math.floor(Date.now() / 1000);
+      sync.markSynced(c, sync.cloudTarget(cfg), revision, c.lastSyncAt);
+      c.autoError = "";
+      return true;
+    }
+
+    function schedule() {
+      clearTimeout(timer);
+      if (!c.autoSync || gate.busy || !navigator.onLine || document.hidden) return;
+      timer = setTimeout(automatic, Math.max(750, gate.delay()));
+    }
+
+    async function automatic() {
+      if (!c.autoSync || !navigator.onLine || document.hidden || document.querySelector("dialog[open], #cloud-preview:not([hidden])")) return;
+      const cfg = sync.cloudConfig(c);
+      const target = sync.cloudTarget(cfg);
+      if (!target || !gate.begin(true)) return;
+      let completed = false;
+      try {
+        const current = () => c.autoSync && sync.cloudTarget(sync.cloudConfig(c)) === target;
+        completed = await synchronize(cfg, undefined, current);
+        if (completed && current() && (cfg.mode === "gist" || cfg.mode === "repo")) {
+          c.gistId = cfg.gistId || "";
+          c.user = cfg.user || "";
+        }
+        if (completed) saveState();
+      } catch (error) {
+        if (sync.cloudTarget(sync.cloudConfig(c)) === target) {
+          c.autoError = target;
+          updateSyncBadge();
+        }
+      } finally {
+        gate.finish();
+      }
+      if (completed && sync.hasUnsynced(c, sync.cloudTarget(sync.cloudConfig(c)))) schedule();
+    }
+    return { gate, schedule, applyRemote, synchronize };
+  }
+
+  function render(root, { state, openSyncHelp, saveState, showToast, applyAppearance, exportBackup, syncController }) {
     const c = state.cloud;
     root.innerHTML = `
       <div class="page-header">
@@ -58,15 +124,26 @@
           <input data-cloud-modes="webdav gitee_repo" id="cloud-path" class="input-control" placeholder="verba-folio-sync.json" />
         </div>
 
+        <label><input id="cloud-auto-sync" type="checkbox"> 自动静默同步（仅此设备）</label>
         <p id="cloud-status-line" class="muted" role="status"></p>
 
         <div class="row" style="margin-top:12px;">
           <button id="cloud-verify-btn" class="btn-secondary">登录验证</button>
           <button id="cloud-sync-btn" class="btn-primary">双向同步（推荐）</button>
+          <button id="cloud-preview-btn" class="btn-secondary">预览合并差异</button>
           <button id="cloud-pull-btn" class="btn-secondary">仅拉取云端</button>
           <button id="cloud-push-btn" class="btn-secondary">仅上传网页端</button>
         </div>
       </div>
+
+      <section id="cloud-preview" class="card" aria-label="云同步差异" hidden>
+        <h2 class="card-title">合并差异</h2>
+        <div id="cloud-preview-summary" role="status"></div>
+        <div class="row">
+          <button id="cloud-confirm-btn" class="btn-primary" type="button">确认双向同步</button>
+          <button id="cloud-cancel-btn" class="btn-quiet" type="button">取消</button>
+        </div>
+      </section>
 
       <div class="card">
         <div class="row space-between" style="margin-bottom:8px;">
@@ -99,6 +176,16 @@
     const sync = window.VerbaSync;
     const github = (mode) => mode === "gist" || mode === "repo";
     const drafts = new Map();
+    const preview = find("cloud-preview");
+    let prepared;
+    const cancelPreview = () => { prepared = null; preview.hidden = true; };
+    find("cloud-cancel-btn").onclick = cancelPreview;
+    find("cloud-auto-sync").checked = c.autoSync === true;
+    find("cloud-auto-sync").onchange = (event) => {
+      c.autoSync = event.target.checked;
+      saveState();
+      syncController.schedule();
+    };
     const readInputs = () => {
       const cfg = sync.cloudConfig(c);
       for (const [key, id] of Object.entries(fields)) {
@@ -133,6 +220,7 @@
           : "凭据仅保存在当前浏览器。";
     };
     modeField.onchange = () => {
+      cancelPreview();
       drafts.set(c.mode, readInputs());
       c.mode = modeField.value;
       loadInputs();
@@ -144,33 +232,25 @@
       statusLine.textContent = msg;
       if (statusLine.isConnected) showToast(msg);
     };
-    const applyRemote = (remote) => {
-      const merged = sync.mergeState(state.snapshot, state.webRecords, remote.payload);
-      state.snapshot = merged.snapshot;
-      state.webRecords = merged.web_records;
-      saveState();
-      applyAppearance();
-    };
     const updateGist = (cfg, result) => {
       if (result.gist_id) {
         cfg.gistId = result.gist_id;
         find("cloud-gist-id").value = result.gist_id;
       }
     };
-    const controls = ["verify", "pull", "push", "sync"].map((id) => find(`cloud-${id}-btn`));
-    const run = (work) => async () => {
-      if (busy) { setStatus("正在同步，请稍候。"); return; }
-      busy = true;
+    const controls = ["verify", "pull", "push", "sync", "preview", "confirm"].map((id) => find(`cloud-${id}-btn`));
+    const run = (work, persistInputs = true) => async () => {
+      if (!syncController.gate.begin()) { setStatus("正在同步，请稍候。"); return; }
       [modeField, ...controls, ...Object.values(fields).map(find)].forEach((el) => { el.disabled = true; });
       try {
         const cfg = readInputs();
         sync.validateCloudConfig(cfg);
-        persist(cfg);
+        if (persistInputs) persist(cfg);
         await work(cfg);
       } catch (e) {
         setStatus(e.message);
       } finally {
-        busy = false;
+        syncController.gate.finish();
         [modeField, ...controls, ...Object.values(fields).map(find)].forEach((el) => { el.disabled = false; });
       }
     };
@@ -188,7 +268,7 @@
         setStatus("云端尚无同步文件，可通过「双向同步」首次创建。");
         return;
       }
-      applyRemote(res);
+      syncController.applyRemote(res);
       setStatus(`已拉取并合并 · 词卡 ${state.snapshot.vocabulary.length} 条。`);
     });
     find("cloud-push-btn").onclick = run(async (cfg) => {
@@ -197,19 +277,50 @@
       persist(cfg);
       setStatus(`已上传学习进度至${modes[cfg.mode]}。`);
     });
-    find("cloud-sync-btn").onclick = run(async (cfg) => {
-      if (github(cfg.mode) && !cfg.user) cfg.user = (await sync.verifyRemote(cfg)).login;
-      const remote = await sync.pullRemote(cfg);
-      updateGist(cfg, remote);
-      applyRemote(remote);
-      const revision = c.revision || 0;
-      const payload = sync.buildPayload(state.snapshot, state.webRecords, cfg.user);
-      updateGist(cfg, await sync.pushRemote(cfg, payload, remote));
-      c.lastSyncAt = Math.floor(Date.now() / 1000);
-      sync.markSynced(c, sync.cloudTarget(cfg), revision, c.lastSyncAt);
+    const commit = async (cfg, remote) => {
+      await syncController.synchronize(cfg, remote);
+      if (cfg.gistId) find("cloud-gist-id").value = cfg.gistId;
       persist(cfg);
-      setStatus(`双向互通完成 · 共 ${state.snapshot.vocabulary.length} 条词卡 · 网页作答 ${state.webRecords.attempts.length} 次。`);
-    });
+      setStatus("双向互通完成 · 共 " + state.snapshot.vocabulary.length + " 条词卡 · 网页作答 " + state.webRecords.attempts.length + " 次。");
+    };
+    find("cloud-sync-btn").onclick = run(async (cfg) => { cancelPreview(); await commit(cfg); });
+    find("cloud-preview-btn").onclick = run(async (cfg) => {
+      cancelPreview();
+      const revision = c.revision || 0;
+      const remote = await sync.pullRemote(cfg);
+      const changes = sync.diffSyncPreview(state.snapshot, state.webRecords, remote.payload);
+      const names = { vocabulary: "词卡", highlights: "标注", compositions: "写译草稿", mastery: "错题掌握" };
+      const summary = find("cloud-preview-summary");
+      summary.replaceChildren();
+      for (const [label, change] of [["合并到本地", changes.incoming], ["推送至远端", changes.outgoing]]) {
+        const heading = document.createElement("h3");
+        heading.textContent = label;
+        const list = document.createElement("ul");
+        for (const [field, count] of Object.entries(change)) {
+          const row = document.createElement("li");
+          row.textContent = names[field] + " · 新增 " + count.added + " · 更新 " + count.updated;
+          list.append(row);
+        }
+        summary.append(heading, list);
+      }
+      prepared = { cfg: JSON.stringify(cfg), revision, remote };
+      preview.hidden = false;
+      setTimeout(() => { if (!preview.hidden) find("cloud-confirm-btn").focus(); }, 0);
+    }, false);
+    find("cloud-confirm-btn").onclick = run(async (cfg) => {
+      const item = prepared;
+      cancelPreview();
+      if (!item || item.cfg !== JSON.stringify(cfg) || item.revision !== (c.revision || 0)) {
+        setStatus("同步配置或本地记录已变化，请重新预览。");
+        return;
+      }
+      const current = await sync.pullRemote(cfg);
+      if (JSON.stringify(current) !== JSON.stringify(item.remote) || item.revision !== (c.revision || 0)) {
+        setStatus("同步记录已变化，请重新预览。");
+        return;
+      }
+      await commit(cfg, current);
+    }, false);
 
     document.getElementById("export-json-btn").onclick = exportBackup;
 
@@ -240,5 +351,5 @@
     };
   }
 
-  root.VerbaSyncPage = { render };
+  root.VerbaSyncPage = { render, createController };
 })(window);

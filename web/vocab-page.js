@@ -84,9 +84,9 @@
     return additions.length;
   }
 
-  function searchWords(cards, query) {
+  function searchWords(cards, query, tag = "") {
     query = core.wordKey(query);
-    return cards.filter((card) => core.wordKey(card.term).includes(query) || core.wordKey(card.meaning || "").includes(query));
+    return core.filterByTag(cards, tag).filter((card) => core.wordKey(card.term).includes(query) || core.wordKey(card.meaning || "").includes(query));
   }
 
   function editWord(cards, previous, raw, now = Date.now() / 1000) {
@@ -99,7 +99,7 @@
     }
     if (previous !== null && index < 0) throw new Error("该词条已移除，请新建词条。");
     if (index < 0) cards.unshift({ ...row, stage: 0, due: 0, reviewed_at: 0, updated_at: now });
-    else cards[index] = { ...cards[index], ...row, updated_at: now };
+    else cards[index] = { ...cards[index], ...row, updated_at: Math.max(now, (cards[index].updated_at || 0) + .001) };
   }
 
   function deleteWord(cards, key) {
@@ -139,6 +139,9 @@
       this.libraryQuery = "";
       this.libraryPage = 0;
       this.libraryPaper = "";
+      this.libraryTag = "";
+      this.practiceTag = "";
+      this.selectedWords = new Set();
       this.practicePaper = "";
       this.editing = null;
       this.audio = new window.VerbaPronunciation((text) => {
@@ -270,7 +273,7 @@
     }
 
     personalPool() {
-      if (this.practicePaper) return this.paperRows(this.practicePaper);
+      if (this.practicePaper || this.practiceTag) return core.filterByTag(this.paperRows(this.practicePaper), this.practiceTag);
       const due = this.due();
       return due.length ? due : this.snapshot.vocabulary;
     }
@@ -336,6 +339,7 @@
       };
       action.onclick = () => {
         this.practicePaper = select.value;
+        this.practiceTag = "";
         this.library = false;
         this.flashIndex = 0;
         this.setMode(this.mode === "dictation" ? "dictation" : "spelling", this.paperRows(select.value).slice(0, core.CHAPTER_SIZE));
@@ -393,6 +397,7 @@
           </div>
           ${this.library ? this.libraryMarkup() : `
           <div class="card vocab-controls">
+            ${this.practiceTag && !this.source ? `<button type="button" class="btn-quiet" id="vocab-clear-tag">取消标签 · ${this.escape(this.practiceTag)}</button>` : ""}
             <div class="row space-between">
               <div class="row vocab-modes" role="group" aria-label="词汇练习模式">
                 ${MODES.map(([key, name]) => `<button class="${this.mode === key ? "btn-primary" : "btn-secondary"}" data-vocab-mode="${key}" aria-pressed="${this.mode === key}">${name}</button>`).join("")}
@@ -435,6 +440,11 @@
         </div>`;
       this.el("vocab-directory-open").onclick = () => this.openDirectory();
       this.el("vocab-errorbook-open").onclick = () => this.openErrorBook();
+      const clearTag = this.el("vocab-clear-tag");
+      if (clearTag) clearTag.onclick = () => {
+        this.practiceTag = "";
+        this.setMode(this.mode, this.personalPool().slice(0, core.CHAPTER_SIZE));
+      };
       const library = this.el("vocab-library-open");
       if (library) library.onclick = () => this.toggleLibrary();
       this.renderPaperFilter();
@@ -537,165 +547,6 @@
         <input id="new-meaning-input" class="input-control" aria-label="中文释义（可选）" maxlength="3000" placeholder="中文释义（可选）" />
         <button id="add-word-btn" type="submit" class="btn-secondary">收入生词本</button>
       </form>`;
-    }
-
-    toggleLibrary() {
-      this.restoreToken += 1;
-      if (!this.library) this.parkRound();
-      this.library = !this.library;
-      this.notification = "";
-      if (!this.library) this.resume();
-      this.render(this.root);
-      if (this.library) this.el("vocab-library-search").focus({ preventScroll: true });
-    }
-
-    libraryMarkup() {
-      return `<section class="card vocab-library" aria-labelledby="vocab-library-title">
-        <h2 class="card-title" id="vocab-library-title">生词本管理</h2>
-        <div class="row vocab-library-tools">
-          <input id="vocab-library-search" type="search" class="input-control" aria-label="搜索生词本" placeholder="搜索英文或中文释义" />
-          <button id="vocab-library-import" class="btn-secondary">导入词表</button>
-          <button id="vocab-library-export" class="btn-quiet">导出 TSV</button>
-          ${this.exportMenu("vocab-library-formats")}
-          <input type="file" id="vocab-library-file" accept=".txt,.tsv,.csv,.json" hidden />
-        </div>
-        <div id="vocab-paper-filter" class="row vocab-paper-filter" hidden></div>
-        <form id="vocab-library-edit" class="vocab-add">
-          <input id="vocab-edit-term" class="input-control" aria-label="编辑英文单词或短语" placeholder="英文单词或短语" required maxlength="160" />
-          <textarea id="vocab-edit-meaning" class="input-control" aria-label="编辑中文释义" placeholder="中文释义（可选）" rows="1" maxlength="3000"></textarea>
-          <div class="row">
-            <button id="vocab-edit-save" class="btn-primary" type="submit">新增词条</button>
-            <button id="vocab-edit-clear" class="btn-quiet" type="button" hidden>取消编辑</button>
-          </div>
-        </form>
-        <ul class="vocab-library-results" id="vocab-library-results"></ul>
-        <div class="row space-between" id="vocab-library-paging">
-          <span id="vocab-library-count" class="muted" role="status"></span>
-          <div class="row"><button class="btn-quiet" id="vocab-library-prev">上一页</button><button class="btn-quiet" id="vocab-library-next">下一页</button></div>
-        </div>
-      </section>`;
-    }
-
-    bindLibrary() {
-      const search = this.el("vocab-library-search");
-      search.value = this.libraryQuery;
-      search.oninput = () => {
-        this.libraryQuery = search.value;
-        this.libraryPage = 0;
-        this.renderLibraryRows();
-      };
-      this.el("vocab-library-prev").onclick = () => { this.libraryPage -= 1; this.renderLibraryRows(); };
-      this.el("vocab-library-next").onclick = () => { this.libraryPage += 1; this.renderLibraryRows(); };
-      this.el("vocab-edit-clear").onclick = () => this.loadEditor(null);
-      this.el("vocab-library-edit").onsubmit = (event) => {
-        event.preventDefault();
-        try {
-          editWord(this.snapshot.vocabulary, this.editing, {
-            term: this.el("vocab-edit-term").value, meaning: this.el("vocab-edit-meaning").value,
-          });
-          this.wordsChanged("已保存词条。");
-          this.loadEditor(null);
-        } catch (error) {
-          this.notice(error.message);
-        }
-      };
-      this.el("vocab-library-results").onclick = (event) => {
-        const button = event.target.closest("button[data-vocab-card]");
-        if (!button) return;
-        const key = button.dataset.vocabCard;
-        const card = this.snapshot.vocabulary.find((row) => core.wordKey(row.term) === key);
-        if (!card) return;
-        if (button.dataset.action === "edit") {
-          this.loadEditor(card);
-          this.el("vocab-edit-term").focus();
-        } else if (window.confirm("删除词卡「" + card.term + "」？")) {
-          deleteWord(this.snapshot.vocabulary, key);
-          if (this.editing === key) this.loadEditor(null);
-          this.wordsChanged("已删除词条。");
-        }
-      };
-      const fileInput = this.el("vocab-library-file");
-      this.el("vocab-library-import").onclick = () => fileInput.click();
-      fileInput.onchange = async () => {
-        const file = fileInput.files[0];
-        fileInput.value = "";
-        if (!file) return;
-        const library = this.el("vocab-library-edit");
-        try {
-          if (file.size > core.MAX_DICT_BYTES) throw new Error("词表文件超过 12 MiB。");
-          const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-          const rows = core.parseWordList(text, file.name.split(".").pop().toLowerCase());
-          if (!rows.some((row) => core.normalizeWord(row))) throw new Error("词表中没有可导入的英文词条。");
-          if (this.el("vocab-library-edit") !== library) return;
-          const count = addWords(this.snapshot.vocabulary, rows);
-          this.wordsChanged("新增 " + count + " 个词，已有词卡的复习进度保留。");
-        } catch (error) {
-          if (this.el("vocab-library-edit") === library) this.notice(error.message);
-        }
-      };
-      this.el("vocab-library-export").onclick = () => {
-        const url = URL.createObjectURL(new Blob(["\uFEFF", core.wordListTsv(this.snapshot.vocabulary)],
-          { type: "text/tab-separated-values;charset=utf-8" }));
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "单词本.tsv";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      };
-      this.bindExport(this.el("vocab-library-formats"),
-        () => searchWords(this.paperRows(this.libraryPaper), this.libraryQuery), () => this.libraryPaper);
-      this.loadEditor(this.snapshot.vocabulary.find((row) => core.wordKey(row.term) === this.editing));
-      this.renderLibraryRows();
-    }
-
-    exportMenu(id) {
-      return `<select class="select-control vocab-export-format" id="${id}" aria-label="导出词汇格式">
-        <option value="">导出词汇</option><option value="tsv">Anki TSV</option><option value="md">Markdown 速记单</option>
-        </select>`;
-    }
-
-    bindExport(select, rows, paper = () => "") {
-      select.onchange = () => {
-        const format = select.value;
-        select.value = "";
-        if (!format) return;
-        const chosen = rows().map((row) => scores.projectWord(this.study, row));
-        if (!chosen.length) { this.api.toast("当前筛选没有可导出的词。"); return; }
-        window.VerbaStudyTools.download(window.VerbaStudyTools.wordExport(chosen, format, paper()),
-          "verba-folio-words." + format);
-      };
-    }
-
-    loadEditor(card) {
-      this.editing = card ? core.wordKey(card.term) : null;
-      this.el("vocab-edit-term").value = card ? card.term : "";
-      this.el("vocab-edit-meaning").value = card ? card.meaning || "" : "";
-      this.el("vocab-edit-save").textContent = card ? "保存修改" : "新增词条";
-      this.el("vocab-edit-clear").hidden = !card;
-    }
-
-    renderLibraryRows() {
-      const rows = searchWords(this.paperRows(this.libraryPaper), this.libraryQuery);
-      const pages = Math.max(1, Math.ceil(rows.length / LIBRARY_PAGE_SIZE));
-      this.libraryPage = Math.max(0, Math.min(this.libraryPage, pages - 1));
-      const offset = this.libraryPage * LIBRARY_PAGE_SIZE;
-      const e = this.escape;
-      const now = Date.now();
-      this.el("vocab-library-results").innerHTML = rows.length ? rows.slice(offset, offset + LIBRARY_PAGE_SIZE).map((card) => {
-        const due = Number(card.due || 0) * 1000;
-        const when = due <= now ? "可复习" : new Date(due).toLocaleString("zh-CN", {
-          year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-        });
-        const wrong = scores.projectWord(this.study, card).wrong_count || 0;
-        const key = e(core.wordKey(card.term));
-        return `<li><div><strong>${e(card.term)}</strong><p>${e(card.meaning || "待补释义")}</p>
-          <span class="muted">错 ${wrong} 次 · 下次复习 ${e(when)}</span></div>
-          <div class="row"><button class="btn-quiet" data-action="edit" data-vocab-card="${key}">编辑</button>
-          <button class="btn-quiet" data-action="delete" data-vocab-card="${key}">删除</button></div></li>`;
-      }).join("") : '<li class="muted">没有匹配的词条。</li>';
-      this.el("vocab-library-count").textContent = `共 ${rows.length} 词 · 第 ${this.libraryPage + 1} / ${pages} 页`;
-      this.el("vocab-library-prev").disabled = this.libraryPage === 0;
-      this.el("vocab-library-next").disabled = this.libraryPage >= pages - 1;
     }
 
     wordsChanged(message) {
@@ -983,104 +834,6 @@
         } else if (!this.round || !this.round.cards.length) this.startTyping();
         else if (this.round.current) this.typingCard();
       }
-    }
-
-    isQuick(mode = this.mode) {
-      return mode === "meaning" || mode === "quick-flash";
-    }
-
-    resetQuick(rows) {
-      const source = rows || (this.source ? this.chapterRows() : this.personalPool().slice(0, core.CHAPTER_SIZE));
-      this.quick = {
-        rows: source.filter((row) => this.mode !== "meaning" || row.meaning?.trim()),
-        index: 0, revealed: false, choices: null, feedback: "", wrong: [],
-      };
-    }
-
-    renderQuick() {
-      if (!this.quick) this.resetQuick();
-      const round = this.quick;
-      const stage = this.el("vocab-exercise-page");
-      const card = this.current();
-      const choosing = this.mode === "meaning";
-      if (!card) {
-        const nextChapter = this.source && this.chapter < core.chapterCount(this.source.words);
-        const label = round.wrong.length ? "重练本轮错词" : nextChapter ? "继续下一章" : "继续下一轮";
-        stage.innerHTML = `<div class="vocab-card"><p>${round.rows.length ? "本轮速刷已完成" : "当前没有可用的词卡"}</p>
-          <p role="status">${this.escape(round.feedback)}</p>
-          ${round.rows.length ? `<button id="quick-restart" class="btn-primary" data-vocab-report-primary>${label}</button>` : ""}</div>`;
-        const primary = this.el("quick-restart");
-        if (primary) primary.onclick = () => {
-          if (!round.wrong.length && nextChapter) { this.changeChapter(this.chapter + 1); return; }
-          this.resetQuick(round.wrong.length ? round.wrong : this.source ? undefined : this.nextPersonalRows(round.rows));
-          this.renderQuick();
-          this.nextAudio();
-        };
-        return;
-      }
-      const pool = this.source?.words || this.paperRows(this.practicePaper);
-      if (choosing && !round.choices) round.choices = core.meaningChoices(card, pool);
-      const hidden = choosing && this.listenOnly;
-      const front = hidden ? "听发音，选择词义" : this.escape(card.term);
-      const choices = choosing ? round.choices : ["认识", "模糊", "忘记"];
-      const canGrade = choosing || round.revealed;
-      const context = !choosing && round.revealed ? this.cardContexts(card)[0] : null;
-      stage.innerHTML = `<section class="vocab-card quick-vocab" aria-label="${choosing ? "选义速刷" : "闪卡速刷"}">
-        <div class="muted">${round.index + 1} / ${round.rows.length}</div>
-        ${choosing ? `<label><input id="quick-listen" type="checkbox" ${hidden ? "checked" : ""}> 纯听音选义</label>` : ""}
-        ${choosing ? `<div class="vocab-word">${front}</div>` :
-          `<button id="quick-flip" class="quick-flip" aria-pressed="${round.revealed}">
-            <span class="vocab-word">${front}</span><span>${round.revealed ? this.escape(card.meaning || "暂无释义") : "翻看释义"}</span></button>`}
-        ${hidden ? "" : `<p class="muted vocab-phones">${this.phonetics(card)}</p>`}
-        <button id="vocab-speak" class="btn-secondary">朗读</button>
-        <div id="vocab-audio-status" class="muted" role="status"></div>
-        ${context ? `<blockquote class="vocab-cloze">${this.escape(context.sentence)}</blockquote>` : ""}
-        ${canGrade ? `<div class="quick-choices">${choices.map((text, index) => `<button class="btn-secondary" data-quick-grade="${index}">
-          <kbd>${index + 1}</kbd> <span>${this.escape(text)}</span></button>`).join("")}</div>` : ""}
-        <p class="quick-feedback" role="status">${this.escape(round.feedback)}</p>
-      </section>`;
-      const audio = this.el("quick-listen");
-      if (audio) audio.onchange = () => { this.listenOnly = audio.checked; this.renderQuick(); this.nextAudio(); };
-      const flip = this.el("quick-flip");
-      if (flip) flip.onclick = () => this.flipQuick();
-      for (const button of stage.querySelectorAll("[data-quick-grade]")) {
-        button.onclick = () => this.gradeQuick(Number(button.dataset.quickGrade));
-      }
-      this.bindCardActions(card);
-    }
-
-    flipQuick() {
-      if (this.mode !== "quick-flash" || !this.current()) return;
-      this.quick.revealed = !this.quick.revealed;
-      this.renderQuick();
-      this.el("quick-flip")?.focus({ preventScroll: true });
-    }
-
-    gradeQuick(index) {
-      const round = this.quick;
-      const card = this.current();
-      const choosing = this.mode === "meaning";
-      if (!card || (choosing ? !round.choices?.[index] : !round.revealed || index > 2)) return;
-      const grade = choosing ? (round.choices[index] === card.meaning.trim() ? "known" : "forgot")
-        : ["known", "fuzzy", "forgot"][index];
-      this.api.mergeSavedProgress();
-      scores.record(this.study, this.device, this.id, card, grade === "known", "",
-        { reviews: Number(grade === "known") }, undefined, grade === "forgot");
-      const personal = this.snapshot.vocabulary.find((row) => core.wordKey(row.term) === core.wordKey(card.term));
-      if (personal) {
-        core.rateQuick(personal, grade, Date.now() / 1000);
-        Object.assign(personal, scores.projectWord(this.study, personal));
-      }
-      if (grade === "forgot") round.wrong.push(card);
-      round.index += 1;
-      round.revealed = false;
-      round.choices = null;
-      round.feedback = grade === "forgot" ? "已记入错词 · " + (card.meaning || card.term) :
-        grade === "known" ? "已计入今日温故" : "稍后再温故";
-      this.save();
-      this.updateChapter();
-      this.renderQuick();
-      this.nextAudio();
     }
 
     renderFlash() {
@@ -1471,137 +1224,6 @@
       this.nextAudio();
     }
 
-    openWordList() {
-      const dialog = this.el("vocab-wordlist");
-      if (!dialog || !this.round) return;
-      const e = this.escape;
-      const dictation = this.mode === "dictation";
-      const rows = this.round.cards.map(({ row }, index) => {
-        const isCurrent = index === this.round.index;
-        const done = this.round.completed.has(index);
-        const mistakes = this.round.mistakes.get(index);
-        const wrongCount = mistakes ? Object.values(mistakes).reduce((sum, n) => sum + n, 0) : 0;
-        const masked = dictation && !done;
-        const badge = isCurrent ? '<span class="vocab-badge badge-active">当前</span>'
-          : done ? '<span class="vocab-badge badge-done">已拼</span>' : "";
-        const wrongBadge = wrongCount ? `<span class="vocab-badge badge-warn">错 ${wrongCount} 次</span>` : "";
-        const termText = masked ? "••••••" : e(row.term);
-        return `<li class="${isCurrent ? "is-current" : ""}">
-          <div class="vocab-sheet-main">
-            <div class="row vocab-sheet-title"><span class="mono muted">${index + 1}.</span><strong>${termText}</strong>${badge}${wrongBadge}</div>
-            ${!masked && (row.usphone || row.ukphone) ? `<div class="muted vocab-sheet-phone">${this.phonetics(row)}</div>` : ""}
-            <div class="muted">${e(row.meaning || "暂无释义")}</div>
-          </div>
-          <div class="row vocab-sheet-actions">
-            <button type="button" class="btn-quiet" data-wl-speak="${index}">朗读</button>
-            <button type="button" class="btn-secondary" data-wl-jump="${index}" ${isCurrent ? "disabled" : ""}>跳转</button>
-          </div>
-        </li>`;
-      }).join("");
-      dialog.innerHTML = `
-        <form method="dialog" class="row space-between">
-          <h2 class="card-title" id="vocab-wordlist-title">本轮词表（${this.round.cards.length} 词）</h2>
-          <button class="btn-quiet">关闭</button>
-        </form>
-        ${dictation ? '<p class="muted">未拼完的词条已隐藏英文。</p>' : ""}
-        <ul class="vocab-sheet-list">${rows}</ul>`;
-      dialog.onclick = (event) => {
-        const speakBtn = event.target.closest("[data-wl-speak]");
-        if (speakBtn) {
-          const item = this.round && this.round.cards[Number(speakBtn.dataset.wlSpeak)];
-          if (item) this.audio.speak(item.row.term, this.setting("accent"), false);
-          return;
-        }
-        const jumpBtn = event.target.closest("[data-wl-jump]");
-        if (jumpBtn) {
-          dialog.close();
-          this.jumpToWord(Number(jumpBtn.dataset.wlJump));
-        }
-      };
-      dialog.showModal();
-    }
-
-    openErrorBook(selected) {
-      const dialog = this.el("vocab-errorbook");
-      if (!dialog) return;
-      const e = this.escape;
-      const loaded = this.source ? { [this.id]: this.source.words } : {};
-      const list = scores.errorWords(this.study, this.snapshot.vocabulary, loaded);
-      const pending = list.filter((row) => !row.cleared);
-      const labelKey = (char) => char === " " ? "空格" : e(char);
-      const rows = list.length ? list.map((row, index) => {
-        const pairs = Object.entries(row.letter_mistakes || {}).slice(0, 4)
-          .map(([pair, hits]) => `${labelKey(pair[0])} → ${labelKey(pair[2])} ×${hits}`).join("，");
-        return `<li>
-          <div class="vocab-sheet-main">
-            <div class="row vocab-sheet-title"><span class="mono muted">${index + 1}.</span><strong>${e(row.term)}</strong>
-              <span class="vocab-badge ${row.cleared ? "" : "badge-warn"}">错 ${row.wrong_count} 次</span>
-              ${row.cleared ? '<span class="vocab-badge badge-active">已攻克</span>' : ""}</div>
-            <div class="muted">${e(row.meaning || "暂无释义")}</div>
-            ${pairs ? `<div class="muted vocab-sheet-pairs">${pairs}</div>` : ""}
-          </div>
-          <div class="row vocab-sheet-actions">
-            <button type="button" class="btn-quiet" data-eb-ai="${index}">AI 辨析</button>
-            <button type="button" class="btn-quiet" data-eb-speak="${index}">朗读</button>
-            <button type="button" class="btn-quiet" data-eb-toggle="${index}"
-              aria-label="${row.cleared ? "恢复" : "移出"} ${e(row.term)}">${row.cleared ? "恢复" : "移出"}</button>
-          </div>
-        </li>`;
-      }).join("") : '<li class="muted">目前没有错词记录，继续保持！</li>';
-      dialog.innerHTML = `
-        <form method="dialog" class="row space-between">
-          <h2 class="card-title" id="vocab-errorbook-title">错词集中营（${pending.length} 待攻克）</h2>
-          <button class="btn-quiet">关闭</button>
-        </form>
-        <div class="row space-between vocab-sheet-head">
-          <p class="muted vocab-sheet-rule">专练中连续两遍无错按即可攻克。</p>
-          ${this.exportMenu("vocab-errorbook-export")}
-          <button type="button" id="vocab-errorbook-start" class="btn-primary" ${pending.length ? "" : "disabled"}>开始专练错词</button>
-        </div>
-        <ul class="vocab-sheet-list">${rows}</ul>`;
-      const startBtn = dialog.querySelector("#vocab-errorbook-start");
-      this.bindExport(dialog.querySelector("#vocab-errorbook-export"), () => list);
-      dialog.querySelectorAll("[data-eb-ai]").forEach((button) => {
-        button.onclick = () => {
-          const row = list[Number(button.dataset.ebAi)];
-          dialog.close();
-          this.api.ask(row, this.cardContexts(row)[0]);
-        };
-      });
-      if (startBtn) {
-        startBtn.onclick = () => {
-          dialog.close();
-          const batch = pending.slice(0, core.CHAPTER_SIZE);
-          this.library = false;
-          this.setMode(this.mode === "dictation" ? "dictation" : "spelling", batch, true);
-        };
-      }
-      dialog.onclick = (event) => {
-        const speakBtn = event.target.closest("[data-eb-speak]");
-        if (speakBtn) {
-          const item = list[Number(speakBtn.dataset.ebSpeak)];
-          if (item) this.audio.speak(item.term, this.setting("accent"), false);
-        }
-        const toggle = event.target.closest("[data-eb-toggle]");
-        if (toggle) {
-          const item = list[Number(toggle.dataset.ebToggle)];
-          this.api.mergeSavedProgress();
-          try {
-            scores.setCleared(this.study, item.term, !item.cleared);
-            this.save();
-            this.openErrorBook(item.term);
-          } catch (error) {
-            this.api.toast(error.message);
-          }
-        }
-      };
-      if (!dialog.open) window.VerbaExperience.openDialog(dialog, "#vocab-errorbook-start:enabled, form button");
-      if (selected) {
-        const index = list.findIndex((row) => row.term === selected);
-        dialog.querySelector(`[data-eb-toggle="${index}"]`)?.focus();
-      }
-    }
-
     imeHint() {
       if (this.round && this.round.phase === "typing") this.refreshTyping("请切换至英文输入法");
     }
@@ -1808,6 +1430,11 @@
       if (this.root && !this.backgrounded && !this.library && (this.setting("auto_read") || this.mode === "meaning" && this.listenOnly)) this.speak();
     }
   }
+
+  Object.assign(VocabularyPage.prototype,
+    window.VerbaVocabLibrary.methods({ core, scores, addWords, searchWords, editWord, deleteWord, LIBRARY_PAGE_SIZE }),
+    window.VerbaVocabQuick.methods({ core, scores }),
+    window.VerbaVocabSheets.methods({ core, scores }));
 
   window.VerbaVocabPage = { VocabularyPage, addWords, accuracy, replicaId, readMirror, restoreCachedBook, searchWords, editWord, deleteWord };
 })();

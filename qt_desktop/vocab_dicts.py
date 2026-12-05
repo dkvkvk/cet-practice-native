@@ -33,6 +33,40 @@ def word_key(term):
     return term.strip().lower()
 
 
+def normalize_tags(values, *, strict=False):
+    def fail():
+        if strict:
+            raise ValueError("标签须为 1–24 字符的文字，每词最多 12 个标签。")
+
+    if not isinstance(values, list):
+        fail()
+        return []
+    tags = set()
+    for value in values:
+        tag = value.strip(TEXT_EDGES) if isinstance(value, str) else ""
+        if not 0 < len(tag) <= 24 or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", tag):
+            fail()
+        else:
+            tags.add(tag)
+    if len(tags) > 12:
+        fail()
+    return sorted(tags, key=lambda tag: tag.encode("utf-16-be"))[:12]
+
+
+def tags_from_input(text):
+    parts = re.findall(r"(?:\\[,，、\\]|[^,，、])+", text)
+    tags = [re.sub(r"\\([,，、\\])", r"\1", part).strip(TEXT_EDGES) for part in parts]
+    return normalize_tags([tag for tag in tags if tag], strict=True)
+
+
+def tags_to_input(tags):
+    return "，".join(re.sub(r"([\\,，、])", r"\\\1", tag) for tag in tags)
+
+
+def tag_rank(tags):
+    return tuple(tag.encode("utf-16-be") for tag in normalize_tags(tags))
+
+
 def normalize_word(row, book_id=""):
     if not isinstance(row, dict):
         return None
@@ -47,6 +81,8 @@ def normalize_word(row, book_id=""):
     for key in ("usphone", "ukphone"):
         if value := text_field(row.get(key), 160):
             entry[key] = value
+    if "tags" in row:
+        entry["tags"] = normalize_tags(row["tags"])
     book_id = book_id or row.get("book_id")
     if valid_book_id(book_id):
         entry["book_id"] = book_id

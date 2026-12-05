@@ -40,6 +40,11 @@
 - 可以预先从 [本站的素材发布](https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0) 保存 `cet-question-bank-v1.5.0.zip` 和可选的 `cet-listening-v1.5.0.zip`，也可使用原作者同版本的 Windows `NoAudio` 或 `WithAudio` ZIP。
 - 在试卷库或「设置与备份」点「选择本地素材包」，直接选择 ZIP。可以分别选择题库和听力包。保留 ZIP 在原位置，程序会离线读取需要的资料并缓存。
 
+## v3.3.0 生词本与云端互通
+- 生词本支持标签筛选、专项听写与速刷。可勾选多张词卡或全选筛选结果，一次打标、导出 Anki TSV 或确认删除。云端已有的词卡可随下次合并恢复。
+- 云同步可先查看新增与更新，也可在当前设备开启自动静默同步。自动同步失败时侧栏会提示。
+- 大词库搜索防抖并分页显示，Anki TSV 与 Markdown 速记单可保留自定义标签。
+
 ## v3.2.0 云端互通与沉浸书斋
 
 - 「书斋设置 → 备份与同步 → 云端同步」支持 GitHub Gist、GitHub 私有仓库、WebDAV、Gitee 私有仓库和自定义 HTTP。凭据用 Windows DPAPI 保存。「立即同步」可从侧栏发起双向同步。[通道配置与自建端点](../README.md#多通道云端互通)

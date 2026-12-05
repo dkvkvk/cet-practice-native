@@ -1,5 +1,5 @@
 /* Pages stamps SHELL_REVISION with a digest of the deployed assets. */
-const SHELL_REVISION = "3.2.0-dev";
+const SHELL_REVISION = "3.3.0-dev";
 const scope = self.registration.scope;
 const cachePrefix = "verba-folio-shell:" + scope + ":";
 const cacheName = cachePrefix + SHELL_REVISION;
@@ -7,7 +7,7 @@ const shellFiles = [
   "index.html", "styles.css", "favicon.svg", "manifest.webmanifest", "pwa-icon-192.png", "pwa-icon-512.png",
   "sample-papers.js", "paper.schema.json", "vocab-core.js", "study-tools.js", "vocab-study.js", "dicts-store.js", "dicts-catalog.json",
   "vocab-audio.js", "ambient-audio.js", "experience.js", "focus-timer.js", "palette.js", "listening.js", "assistant.js",
-  "sync.js", "sync-page.js", "highlights.js", "word-collector.js", "vocab-page.js", "guide.js", "app.js",
+  "sync.js", "sync-page.js", "highlights.js", "word-collector.js", "vocab-library.js", "vocab-quick.js", "workbench-page.js", "vocab-sheets.js", "vocab-page.js", "guide.js", "app.js",
 ];
 const urlFor = (path) => new URL(path, scope).href;
 const shellUrls = new Set([...shellFiles, "words.tsv"].map(urlFor));

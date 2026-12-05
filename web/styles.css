@@ -1679,3 +1679,21 @@ mark[data-highlight-color] { cursor: pointer; }
 [data-cloud-modes][hidden] { display: none; }
 .vocab-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .vocab-title-row [data-zen-toggle] { padding: 4px 8px; white-space: nowrap; }
+
+.listening-dictation:not([hidden]) { display: grid; gap: 8px; margin-top: 10px; }
+.listening-dictation textarea { width: 100%; }
+.listening-dictation button[type="submit"] { justify-self: start; }
+.dictation-diff { display: flex; flex-wrap: wrap; gap: 5px; overflow-wrap: anywhere; }
+.dictation-diff > * { padding: 4px 8px; border: 1px solid transparent; border-radius: 11px; }
+.dictation-diff [data-diff="missing"] { border-color: var(--accent); color: var(--accent); background: var(--surface); }
+.dictation-diff [data-diff="extra"] { text-decoration: line-through; color: var(--muted); }
+.dictation-diff [data-diff="spelling"] { border-color: var(--bad); color: var(--bad); background: var(--surface); }
+
+#cloud-preview[hidden], [data-sheet-search][hidden], [data-sheet-pager][hidden] { display: none; }
+#cloud-preview-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; }
+#cloud-preview-summary h3 { margin: 0; }
+#cloud-preview-summary ul { grid-row: 2; padding-inline-start: 18px; margin-block: 4px 10px; }
+.vocab-tag-edit, .vocab-batch { min-width: 0; flex-wrap: wrap; }
+.vocab-tag-edit { grid-column: 1 / -1; }
+.vocab-batch .input-control, .vocab-tag-edit .input-control { width: min(100%, 220px); }
+.vocab-card-tags { overflow-wrap: anywhere; color: var(--accent); }

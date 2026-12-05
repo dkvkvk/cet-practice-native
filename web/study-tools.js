@@ -12,7 +12,8 @@
     const source = contexts.find((entry) => paperKey && entry.paper_key === paperKey) || contexts[0];
     return [row.term, [row.usphone && "US /" + row.usphone + "/", row.ukphone && "UK /" + row.ukphone + "/"].filter(Boolean).join(" "),
       row.meaning, source ? core.clozeSentence(source.sentence, row.term) : "", source?.title || source?.paper_key,
-      row.cleared ? "verba-folio mastered" : row.wrong_count ? "verba-folio mistakes" : "verba-folio"];
+      [row.cleared ? "verba-folio mastered" : row.wrong_count ? "verba-folio mistakes" : "verba-folio",
+        ...core.normalizeTags(row.tags).map((tag) => tag.replace(/\s/g, "_"))].join(" ")];
   }
 
   function wordExport(rows, format, paperKey = "") {
@@ -21,6 +22,7 @@
     return "# 素笺研习 · 词汇速记单\n\n" + rows.map((row) => {
       const [word, phonetic, meaning, sentence, source] = wordFields(row, paperKey).map(markdown);
       return ["## " + word, phonetic, meaning, sentence && "> " + sentence, source && "来源：" + source,
+        row.tags?.length && "标签：" + core.normalizeTags(row.tags).map(markdown).join("、"),
         row.wrong_count && ("错 " + row.wrong_count + " 次" + (row.cleared ? " · 已攻克" : ""))].filter(Boolean).join("\n\n");
     }).join("\n\n") + "\n";
   }

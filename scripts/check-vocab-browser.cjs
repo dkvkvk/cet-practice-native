@@ -1329,7 +1329,7 @@ async function checkVersion32(browser, base, site, viewport, useMobile) {
       await find("#cloud-status-line").filter({ hasText: "双向互通完成" }).waitFor();
       const target = mode === "webdav" ? path + "verba-folio-sync.json" : path;
       const uploaded = site.syncFiles.get(target).data;
-      assert.equal(uploaded.version, "3.2.0");
+      assert.equal(uploaded.version, "3.3.0");
       assert.doesNotMatch(JSON.stringify(uploaded), /dav-password|gitee-secret|http-secret/);
 
       await nav("书斋设置");
@@ -1419,6 +1419,143 @@ async function checkVersion32(browser, base, site, viewport, useMobile) {
   }
 }
 
+async function checkVersion33(browser, base, viewport, useMobile) {
+  const context = await browser.newContext({ viewport, isMobile: useMobile, hasTouch: useMobile, serviceWorkers: "block" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8500);
+  const nav = (name) => navigate(page, name, useMobile);
+  const find = (selector) => page.locator(selector);
+  const errors = [], dialogs = [], transfers = [];
+  const badge = find(useMobile ? "#mobile-sync-badge" : "#sync-badge");
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem("verba_folio_web_state_v1")));
+  let failing = false, remote = { format: "verba-folio-sync-1",
+    snapshot: { format: "cet-lan-snapshot-1", study: null, vocabulary: [{ term: "remote fixture", meaning: "远端" }] },
+    web_records: {} };
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", async (dialog) => { dialogs.push(dialog.message()); await dialog.accept(); });
+  try {
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    await context.route(base + "mock-sync/v33", async (route) => {
+      const req = route.request();
+      transfers.push(req.method());
+      if (failing) return route.fulfill({ status: 403 });
+      if (req.method() === "GET") return route.fulfill({ json: remote, headers: { ETag: '"revision"' } });
+      assert.equal(req.headers()["if-match"], '"revision"');
+      remote = req.postDataJSON();
+      return route.fulfill({ status: 204 });
+    });
+    await page.addInitScript(() => {
+      const key = "verba_folio_web_state_v1";
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+        onboardingVersion: 99, starterVocabLoaded: true, starterPhonesVersion: 1,
+        snapshot: { vocabulary: [{ term: "echo", meaning: "回声" }] },
+      }));
+      window.localReads = [];
+      Object.defineProperty(window, "speechSynthesis", { value: {
+        getVoices: () => [{ lang: "en-US", localService: true }],
+        speak: (utterance) => window.localReads.push([utterance.text, utterance.rate]),
+        cancel() {},
+      } });
+      Object.defineProperty(window, "SpeechSynthesisUtterance", { value: class { constructor(text) { this.text = text; } } });
+    });
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.goto(base + "?page=workbench");
+    await page.getByRole("button", { name: "逐句听写", exact: true }).click();
+    await find("[data-rate]").selectOption("1.25");
+    await find("[data-line-play]").click();
+    assert.deepEqual(await page.evaluate(() => window.localReads), [["Good evening.", 1.25]]);
+    await page.getByRole("textbox", { name: "逐句听写输入" }).fill("Good");
+    await page.getByRole("button", { name: "核对本句", exact: true }).click();
+    assert.match(await find("[data-line-result]").innerText(), /准确率 50%/);
+    await find('[data-diff="missing"]').click();
+    const card = (await stored()).snapshot.vocabulary.find((row) => row.term === "evening");
+    assert.equal(card.contexts[0].sentence, "Good evening.");
+    assert.equal(card.contexts[0].paper_key, "cet6-2025-12-sample");
+    await find("[data-line-next]").click();
+    assert.equal(await page.getByRole("textbox", { name: "逐句听写输入" }).inputValue(), "");
+    await checkLayout(page, [".listening-panel", ".listening-dictation", "[data-line-play]"]);
+
+    await nav("云端互通");
+    await find("#cloud-mode").selectOption("custom_http");
+    await find("#cloud-url").fill(base + "mock-sync/v33");
+    const before = await stored();
+    await find("#cloud-preview-btn").click();
+    await find("#cloud-preview-summary").filter({ hasText: "合并到本地" }).waitFor();
+    assert.match(await find("#cloud-preview-summary").innerText(), /词卡 · 新增 1 · 更新 0/);
+    assert.deepEqual(await stored(), before);
+    assert.deepEqual(transfers, ["GET"]);
+    await find("#cloud-cancel-btn").click();
+    assert.deepEqual(await stored(), before);
+    await find("#cloud-preview-btn").click();
+    await find("#cloud-confirm-btn").click();
+    await find("#cloud-status-line").filter({ hasText: "双向互通完成" }).waitFor();
+    assert.deepEqual(transfers, ["GET", "GET", "GET", "PUT"]);
+    assert.ok((await stored()).snapshot.vocabulary.some((row) => row.term === "remote fixture"));
+    await checkLayout(page, [".form-grid", "#cloud-auto-sync"]);
+
+    failing = true;
+    await page.clock.install();
+    await find("#cloud-auto-sync").check();
+    await page.evaluate(() => {
+      for (let i = 0; i < 5; i++) document.dispatchEvent(new Event("visibilitychange"));
+    });
+    assert.equal(transfers.length, 4);
+    await page.clock.fastForward(32000);
+    await badge.filter({ hasText: "自动同步未完成" }).waitFor();
+    assert.equal(transfers.length, 5);
+    assert.equal(dialogs.length, 0);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.clock.fastForward(1000);
+    assert.equal(transfers.length, 5);
+    await find("#cloud-auto-sync").uncheck();
+    assert.equal(Object.hasOwn(remote, "autoSync"), false);
+
+    await nav("拾词温故");
+    await find("#vocab-library-open").click();
+    await find('[data-action="edit"][data-vocab-card="echo"]').click();
+    await find('[data-tag-preset="高频"]').click();
+    await find("#vocab-edit-tags").fill("高频, speaking practice");
+    await find("#vocab-edit-save").click();
+    await find("#vocab-library-tag").selectOption("高频");
+    assert.equal(await find("#vocab-library-results li").count(), 1);
+    await find("#vocab-select-filtered").check();
+    await find("#vocab-batch-tag").fill("写作亮点");
+    await find("#vocab-batch-apply").click();
+    const tagged = (await stored()).snapshot.vocabulary.find((row) => row.term === "echo");
+    assert.deepEqual(tagged.tags, ["speaking practice", "写作亮点", "高频"]);
+    const [download] = await Promise.all([page.waitForEvent("download"), find("#vocab-batch-export").click()]);
+    assert.match(await readFile(await download.path(), "utf8"), /speaking_practice 写作亮点 高频/);
+    await checkLayout(page, [".vocab-batch", ".vocab-tag-edit", "#vocab-library-results"]);
+    await find("#vocab-tag-quick").click();
+    assert.equal(await find(".quick-vocab .vocab-word").innerText(), "echo");
+    await find("#vocab-library-open").click();
+    await find("#vocab-select-filtered").setChecked(true);
+    await find("#vocab-batch-delete").click();
+    assert.match(dialogs.at(-1), /删除选中的/);
+    assert.equal((await stored()).snapshot.vocabulary.some((row) => row.term === "echo"), false);
+    assert.equal((await stored()).snapshot.vocabulary.some((row) => row.term === "evening"), true);
+
+    const largeBook = Array.from({ length: 4200 }, (_, index) => ({
+      term: "fixture" + String(index).padStart(4, "0"), meaning: "分页词",
+    }));
+    await find("#vocab-library-file").setInputFiles({
+      name: "large-book.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(largeBook)),
+    });
+    await find("#vocab-library-count").filter({ hasText: "共 4202 词" }).waitFor();
+    assert.equal(await find("#vocab-library-results li").count(), 30);
+    await find("#vocab-library-next").click();
+    await find("#vocab-library-count").filter({ hasText: "第 2 /" }).waitFor();
+    await find("#vocab-library-search").fill("fixture419");
+    await page.clock.fastForward(200);
+    await find("#vocab-library-count").filter({ hasText: "共 10 词" }).waitFor();
+    assert.equal(await find("#vocab-library-results li").count(), 10);
+    assert.deepEqual(errors, []);
+    console.log(viewport.width + "×" + viewport.height + ": sentence dictation, read-only sync preview, silent cooldown, tags and batch operations passed");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -1445,6 +1582,8 @@ async function main() {
     await checkVersion31(browser, base, { width: 360, height: 780 }, true);
     await checkVersion32(browser, base, site, { width: 1366, height: 850 }, false);
     await checkVersion32(browser, base, site, { width: 360, height: 780 }, true);
+    await checkVersion33(browser, base, { width: 1366, height: 850 }, false);
+    await checkVersion33(browser, base, { width: 360, height: 780 }, true);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));
