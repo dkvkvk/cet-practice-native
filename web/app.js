@@ -847,7 +847,7 @@
           <h2 class="card-title" id="srs-forecast-title">记忆曲线与未来 7 天复习负荷</h2>
           <button type="button" id="srs-review-now" class="btn-secondary">立即复习到期词卡（${forecast.due_today}）</button>
         </div>
-        <dl class="readiness-grid srs-stage-grid">
+        <dl class="srs-stage-grid">
           ${[[forecast.new, "新词 (阶段 0)"], [forecast.learning, "巩固中 (阶段 1–2)"],
             [forecast.familiar, "熟悉 (阶段 3–4)"], [forecast.mastered, "已掌握 (阶段 5+)"]].map(([value, title]) =>
               `<div><dt>${title}</dt><dd>${value}</dd></div>`).join("")}
