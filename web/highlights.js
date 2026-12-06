@@ -116,5 +116,34 @@
     return { write, edit };
   }
 
-  root.VerbaHighlights = { COLORS, segments, render, exportNotes, bind };
+  function filterHighlights(rows, papers, filters = {}) {
+    const titles = new Map((papers || []).map((paper) => [paper.paper_key, paper.title]));
+    const query = (filters.query || "").trim().toLowerCase();
+    return (rows || []).filter((row) => !row.deleted &&
+      (!filters.color || row.color === filters.color) &&
+      (!filters.paper || row.paper_key === filters.paper) &&
+      (!query || [row.text, row.note, titles.get(row.paper_key) || row.paper_key].join(" ").toLowerCase().includes(query)))
+      .map((row) => ({ ...row, paper_title: titles.get(row.paper_key) || row.paper_key }))
+      .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0) || (a.id < b.id ? -1 : Number(a.id > b.id)));
+  }
+
+  function exportAllNotes(rows, papers) {
+    const filtered = filterHighlights(rows, papers);
+    const safe = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/[\\`*_{}\[\]()#+!|~]/g, "\\$&");
+    const quote = (value) => String(value ?? "").split(/\r?\n/).map((line) => "> " + safe(line)).join("\n");
+    const groups = new Map();
+    for (const row of filtered) {
+      if (!groups.has(row.paper_key)) groups.set(row.paper_key, { title: row.paper_title, items: [] });
+      groups.get(row.paper_key).items.push(row);
+    }
+    const sections = [...groups.values()].map(({ title, items }) =>
+      "## " + safe(title.replace(/\s+/g, " ")) + "\n\n" + items.map((row) => [
+        "### " + (row.target === "transcript" ? "听力原文" : "正文") + " · " + (COLORS[row.color] || "") + "色",
+        quote(row.text), row.note ? "札记：" + safe(row.note.replace(/\s+/g, " ")) : "",
+      ].filter(Boolean).join("\n\n")).join("\n\n"));
+    return ["# 素笺研习 · 精读摘抄本", ...sections].join("\n\n") + "\n";
+  }
+
+  root.VerbaHighlights = { COLORS, segments, render, exportNotes, filterHighlights, exportAllNotes, bind };
 })(typeof window === "undefined" ? globalThis : window);

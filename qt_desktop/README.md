@@ -40,6 +40,11 @@
 - 可以预先从 [本站的素材发布](https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0) 保存 `cet-question-bank-v1.5.0.zip` 和可选的 `cet-listening-v1.5.0.zip`，也可使用原作者同版本的 Windows `NoAudio` 或 `WithAudio` ZIP。
 - 在试卷库或「设置与备份」点「选择本地素材包」，直接选择 ZIP。可以分别选择题库和听力包。保留 ZIP 在原位置，程序会离线读取需要的资料并缓存。
 
+## v3.5.0 加密备份与记忆负荷预测
+
+- 「书斋设置 → 备份与同步」新增「加密导出备份 JSON」，支持使用自定义口令导出 `AES-256-GCM` 加密档案；导入加密备份时自动提示输入口令解密合并，与网页版完全互通。
+- 「学情析微」新增「记忆阶段与未来 7 天复习负荷」，直观展示四档 SRS 阶段分布与未来 7 天预计到期词数。
+
 ## v3.4.0 试卷与学习复盘
 
 - 通过「导入试卷 JSON / TXT」打开网页试卷工坊导出的 JSON，或直接导入 UTF-8 文本。TXT 使用当前考试类别与文件名。

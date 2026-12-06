@@ -1679,6 +1679,49 @@ mark[data-highlight-color] { cursor: pointer; }
 [data-cloud-modes][hidden] { display: none; }
 .vocab-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .vocab-title-row [data-zen-toggle] { padding: 4px 8px; white-space: nowrap; }
+.srs-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+}
+.srs-days li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-alt);
+}
+.srs-bar-wrap {
+  width: 100%;
+  max-width: 24px;
+  height: 44px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.srs-bar {
+  width: 100%;
+  border-radius: 6px 6px 2px 2px;
+  background: var(--accent);
+}
+.srs-days small { color: var(--muted); font-size: 11px; }
+.phrasebook-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.phrasebook-card blockquote {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-alt);
+  border-radius: 0 8px 8px 0;
+}
+.phrasebook-card[data-highlight-color="yellow"] blockquote { border-left-color: #d4a017; }
+.phrasebook-card[data-highlight-color="green"] blockquote { border-left-color: var(--ok); }
+.phrasebook-card[data-highlight-color="blue"] blockquote { border-left-color: var(--accent); }
 
 .listening-dictation:not([hidden]) { display: grid; gap: 8px; margin-top: 10px; }
 .listening-dictation textarea { width: 100%; }

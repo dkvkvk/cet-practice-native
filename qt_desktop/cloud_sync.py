@@ -104,7 +104,7 @@ def _parse_sync_json(raw_text):
     return data
 
 
-def _serialize_payload(payload):
+def _serialize_payload(payload, *, max_bytes=MAX_CLOUD_BYTES):
     study = payload.get("snapshot", {}).get("vocab_study")
     if study is not None:
         check_sync_study(study)
@@ -112,8 +112,8 @@ def _serialize_payload(payload):
         if "tags" in row:
             normalize_tags(row["tags"], strict=True)
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    if len(text.encode("utf-8")) > MAX_CLOUD_BYTES:
-        raise ValueError("云端同步文件超过 9 MiB，请使用文件备份。")
+    if len(text.encode("utf-8")) > max_bytes:
+        raise ValueError("云端同步文件超过 9 MiB，请使用文件备份。" if max_bytes == MAX_CLOUD_BYTES else "备份文件超过 32 MiB。")
     return text
 
 
@@ -127,20 +127,20 @@ def _sync_key(passphrase, salt):
     return hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, ITERATIONS, dklen=32)
 
 
-def encrypt_payload(payload, passphrase):
+def encrypt_payload(payload, passphrase, *, max_bytes=MAX_CLOUD_BYTES):
     if not passphrase:
         return payload
-    clear = _serialize_payload(payload).encode("utf-8")
+    clear = _serialize_payload(payload, max_bytes=max_bytes).encode("utf-8")
     salt, iv = os.urandom(16), os.urandom(12)
     ciphertext = AESGCM(_sync_key(passphrase, salt)).encrypt(iv, clear, None)
     envelope = {"format": ENCRYPTED_FORMAT, "version": 1, "kdf": KDF, "iterations": ITERATIONS,
                 "salt": base64.b64encode(salt).decode("ascii"), "cipher": CIPHER,
                 "iv": base64.b64encode(iv).decode("ascii"), "ciphertext": base64.b64encode(ciphertext).decode("ascii")}
-    _serialize_payload(envelope)
+    _serialize_payload(envelope, max_bytes=max_bytes)
     return envelope
 
 
-def decrypt_payload(payload, passphrase):
+def decrypt_payload(payload, passphrase, *, max_bytes=MAX_CLOUD_BYTES):
     if not isinstance(payload, dict) or payload.get("format") != ENCRYPTED_FORMAT:
         return payload
     if not passphrase:
@@ -163,7 +163,7 @@ def decrypt_payload(payload, passphrase):
             raise ValueError(invalid)
         return data
 
-    salt, iv, ciphertext = decode("salt", 24), decode("iv", 16), decode("ciphertext", MAX_CLOUD_BYTES)
+    salt, iv, ciphertext = decode("salt", 24), decode("iv", 16), decode("ciphertext", max_bytes)
     if len(salt) != 16 or len(iv) != 12 or len(ciphertext) < 16:
         raise ValueError(invalid)
     try:
@@ -860,8 +860,18 @@ def set_review_mastery(window, uid, resolved):
     write_json(web_records_path(window), merge_web_records(current, {"mastery": [record]}))
 
 
-def read_local_backup(path):
+def is_encrypted_backup(path):
+    try:
+        raw = read_json_document(path, MAX_BACKUP_BYTES)
+    except ValueError:
+        return False
+    return isinstance(raw, dict) and raw.get("format") == ENCRYPTED_FORMAT
+
+
+def read_local_backup(path, passphrase=""):
     raw = read_json_document(path, MAX_BACKUP_BYTES)
+    if isinstance(raw, dict) and raw.get("format") == ENCRYPTED_FORMAT:
+        raw = decrypt_payload(raw, passphrase, max_bytes=MAX_BACKUP_BYTES)
     if isinstance(raw, dict) and raw.get("format") == "cet6-backup":
         raw = {"format": LAN_FORMAT, "study": raw, "vocabulary": []}
     elif isinstance(raw, dict) and raw.get("format") == "cet-practice-qt-backup":
@@ -904,12 +914,15 @@ def validate_native_archive(study):
             raise ValueError(f"桌面练习记录 study.{field} 含无效题目标识。")
 
 
-def export_local_backup(window, path):
-    write_json(path, build_sync_payload(window, include_manual_fixes=True))
+def export_local_backup(window, path, passphrase=""):
+    payload = build_sync_payload(window, include_manual_fixes=True)
+    if passphrase:
+        payload = encrypt_payload(payload, passphrase, max_bytes=MAX_BACKUP_BYTES)
+    write_json(path, payload)
 
 
-def import_local_backup(window, path):
-    payload = read_local_backup(path)
+def import_local_backup(window, path, passphrase=""):
+    payload = read_local_backup(path, passphrase=passphrase)
     if payload["snapshot"]["study"] and not window.api.client:
         raise ValueError("请先打开对应题库，再合并完整学习档案。")
     return apply_remote_payload(window, payload, include_manual_fixes=True)

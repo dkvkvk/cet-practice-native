@@ -25,8 +25,8 @@ from PySide6.QtWidgets import QApplication
 from ambient_audio import AmbientAudio, synthesize
 from command_palette import Command, search_commands
 from cloud_sync import (apply_remote_payload, build_sync_payload, cloud_profile, decrypt_payload, encrypt_payload, export_local_backup, import_local_backup,
-                        loaded_web_records, merge_web_records, normalize_web_records, pull_remote, push_remote, review_mastery, set_review_mastery,
-                        sync_digest, cloud_profile, remote_endpoint, verify_remote, diff_sync_preview, SyncGate)
+                        is_encrypted_backup, loaded_web_records, merge_web_records, normalize_web_records, pull_remote, push_remote, read_local_backup,
+                        review_mastery, set_review_mastery, sync_digest, cloud_profile, remote_endpoint, verify_remote, diff_sync_preview, SyncGate)
 from desktop_main import Window
 from lan import FORMAT, current_snapshot, merge_snapshot, pack, unpack
 from esq import JsonPaperPackage
@@ -40,7 +40,7 @@ from vocab_audio import AudioCache, KeySoundPlayer, Pronunciation
 from vocab_dicts import (DictionaryCache, catalog, chapter_count, chapter_words, delimited_words, dictionary_words, similar_words,
                          local_book_id, normalize_tags, parse_mirror, source_urls, tags_from_input, tags_to_input)
 from vocab_practice import (CORRECT_DELAY, SRS_INTERVALS, WRONG_DELAY, SpellingRound, cloze_parts, cloze_sentence, masked_letters, pronunciation_url,
-                            score, speech_term, spelling_answer)
+                            score, speech_term, spelling_answer, srs_forecast)
 from vocab_study import (MAX_REPLICAS, PERSONAL_BOOK, VocabStudy, all_missed_letters, daily_summary, error_words,
                          goal_calendar, merge_study, normalize_study, period_report, spelling_days, study_streak, top_missed_letters, word_mistakes)
 from vocab_widgets import ErrorBookDialog, VocabularyDirectory, WordListDialog
@@ -1942,6 +1942,61 @@ VerbaDicts.localBookId(rows, null).then((id) => process.stdout.write(JSON.string
         self.assertEqual(all_missed_letters(study.data), {"H": 1, "G": 1, "O": 1})
         errs = error_words(study.data, [{"term": "hi", "meaning": "你好"}], {"CET4_T": [{"term": "go", "meaning": "走"}]})
         self.assertEqual([(r["term"], r["wrong_count"]) for r in errs], [("go", 2), ("hi", 1)])
+
+    def test_encrypted_local_backup_web_desktop_roundtrip_and_srs_forecast(self):
+        from datetime import datetime
+
+        book = WordBook(self.profile)
+        book.edit("cipher", "密文")
+        window = SimpleNamespace(book=book, api=SimpleNamespace(client=None))
+        encrypted_path = self.profile / "backup.encrypted.json"
+        plain_path = self.profile / "backup.plain.json"
+        export_local_backup(window, plain_path)
+        export_local_backup(window, encrypted_path, passphrase="backup-pass-35")
+        self.assertFalse(is_encrypted_backup(plain_path))
+        self.assertTrue(is_encrypted_backup(encrypted_path))
+        self.assertNotIn("密文", encrypted_path.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(ValueError, "填写同步口令"):
+            read_local_backup(encrypted_path)
+        with self.assertRaisesRegex(ValueError, "同步口令错误"):
+            read_local_backup(encrypted_path, passphrase="wrong")
+        decoded = read_local_backup(encrypted_path, passphrase="backup-pass-35")
+        self.assertTrue(any(row["term"] == "cipher" for row in decoded["snapshot"]["vocabulary"]))
+
+        # Web decrypts Qt encrypted backup and re-encrypts for Qt to decrypt.
+        web_script = r"""
+global.window = globalThis;
+for (const file of ["vocab-core","vocab-study","sync"]) require("./web/" + file + ".js");
+const fs = require("fs");
+(async () => {
+  const text = fs.readFileSync(process.argv[1], "utf8");
+  const parsed = await VerbaSync.parseBackupAsync(text, "backup-pass-35");
+  parsed.snapshot.vocabulary.push({ term: "webword", meaning: "网页词", stage: 3, due: 0, updated_at: 100 });
+  const out = await VerbaSync.serializeBackupAsync(parsed, "backup-pass-35");
+  fs.writeFileSync(process.argv[2], out, "utf8");
+})();
+"""
+        web_out = self.profile / "web-encrypted.json"
+        subprocess.check_call(["node", "-e", web_script, str(encrypted_path), str(web_out)], cwd=ROOT)
+        self.assertTrue(is_encrypted_backup(web_out))
+        res = import_local_backup(window, web_out, passphrase="backup-pass-35")
+        self.assertGreaterEqual(res["vocab_changed"], 1)
+        self.assertTrue(any(row["term"] == "webword" for row in book.items.values()))
+
+        base = datetime(2026, 12, 6, 10, 0, 0).timestamp()
+        day = 86400
+        forecast = srs_forecast([
+            {"term": "a", "stage": 0, "due": 0},
+            {"term": "b", "stage": 1, "due": base - 3600},
+            {"term": "c", "stage": 2, "due": base + 3600},
+            {"term": "d", "stage": 3, "due": base + day},
+            {"term": "e", "stage": 4, "due": base + 3 * day},
+            {"term": "f", "stage": 5, "due": base + 6 * day},
+            {"term": "g", "stage": 6, "due": base + 12 * day},
+        ], now_seconds=base)
+        self.assertEqual((forecast["total"], forecast["new"], forecast["learning"], forecast["familiar"], forecast["mastered"]), (7, 1, 2, 2, 2))
+        self.assertEqual(forecast["due_today"], 3)
+        self.assertEqual([item["count"] for item in forecast["next_7_days"]], [3, 1, 0, 1, 0, 0, 1])
 
 
 if __name__ == "__main__":

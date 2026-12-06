@@ -504,8 +504,43 @@
     }
   }
 
+  function srsForecast(cards, nowSeconds = Date.now() / 1000) {
+    const base = new Date(nowSeconds * 1000);
+    base.setHours(0, 0, 0, 0);
+    const localDay = (date) => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"),
+      String(date.getDate()).padStart(2, "0")].join("-");
+    const days = Array.from({ length: 7 }, (_, offset) => {
+      const date = new Date(base);
+      date.setDate(date.getDate() + offset);
+      return { day: localDay(date), count: 0 };
+    });
+    const tomorrow = new Date(base);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const tomorrowSec = tomorrow.getTime() / 1000;
+    const result = { total: 0, new: 0, learning: 0, familiar: 0, mastered: 0, due_today: 0, next_7_days: days };
+    for (const card of cards || []) {
+      result.total += 1;
+      const stage = Math.max(0, Math.floor(Number(card?.stage) || 0));
+      if (stage === 0) result.new += 1;
+      else if (stage <= 2) result.learning += 1;
+      else if (stage <= 4) result.familiar += 1;
+      else result.mastered += 1;
+      const due = Number(card?.due) || 0;
+      if (due < tomorrowSec) {
+        result.due_today += 1;
+        days[0].count += 1;
+      } else {
+        const target = new Date(due * 1000);
+        target.setHours(0, 0, 0, 0);
+        const offset = Math.round((target.getTime() - base.getTime()) / 86400000);
+        if (offset >= 1 && offset < 7) days[offset].count += 1;
+      }
+    }
+    return result;
+  }
+
   root.VerbaVocabCore = {
-    similarWords, meaningChoices, rateQuick, CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
+    similarWords, meaningChoices, rateQuick, srsForecast, CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
     isObject, validBookId, wordKey, textField, normalizeTags, mergeTags, tagsFromInput, tagsToInput, filterByTag, normalizeWord, dictionaryWords, parseWordList, wordListTsv,
     chapterCount, chapterWords, parseMirror, sourceUrls, canonicalBook, speechTerm, pronunciationUrl, spellingAnswer, maskedLetters,
     clozeParts, clozeSentence, emptyMetrics, score, rateSpelling, SpellingRound,

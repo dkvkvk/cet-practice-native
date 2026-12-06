@@ -1,4 +1,5 @@
 """Keyboard input, masking, and scoring shared in behavior with web/vocab-core.js."""
+from datetime import datetime, timedelta
 import math
 import re
 import time
@@ -18,6 +19,34 @@ SRS_RESET_ERRORS = 2
 METRICS = ("keystrokes", "errors", "words", "rounds", "elapsed_ms")
 ALPHABET = re.compile(r"[a-z]", re.IGNORECASE | re.ASCII)
 ASCII_INPUT = re.compile(r"[ -~]+", re.ASCII)
+
+
+def srs_forecast(cards, now_seconds=None):
+    now = time.time() if now_seconds is None else float(now_seconds)
+    base = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    days = [{"day": (base + timedelta(days=offset)).date().isoformat(), "count": 0} for offset in range(7)]
+    tomorrow_sec = (base + timedelta(days=1)).timestamp()
+    result = {"total": 0, "new": 0, "learning": 0, "familiar": 0, "mastered": 0, "due_today": 0, "next_7_days": days}
+    for card in cards or ():
+        result["total"] += 1
+        stage = max(0, int(card.get("stage") or 0))
+        if stage == 0:
+            result["new"] += 1
+        elif stage <= 2:
+            result["learning"] += 1
+        elif stage <= 4:
+            result["familiar"] += 1
+        else:
+            result["mastered"] += 1
+        due = float(card.get("due") or 0)
+        if due < tomorrow_sec:
+            result["due_today"] += 1
+            days[0]["count"] += 1
+        else:
+            offset = (datetime.fromtimestamp(due).date() - base.date()).days
+            if 1 <= offset < 7:
+                days[offset]["count"] += 1
+    return result
 
 
 def speech_term(term):

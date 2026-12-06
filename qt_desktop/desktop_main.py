@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication
 from practice import Audio, Practice, QuestionDetail
 from esq import ESQPackage, JsonPaperPackage
 from cloud_sync import (build_sync_payload, cloud_profile, cloud_target, export_local_backup, import_local_backup,
-                        loaded_web_records, review_mastery, set_review_mastery, sync_digest, web_records_path,
+                        is_encrypted_backup, loaded_web_records, review_mastery, set_review_mastery, sync_digest, web_records_path,
                         apply_remote_payload, pull_remote, push_remote, SyncGate, validate_cloud_config)
 from onboarding import WelcomeGuide, guide_pending, mark_guide_seen
 from sync_help import SyncHelp, WEB_SYNC_URL
@@ -836,6 +836,7 @@ class Preferences(QWidget):
         content.addWidget(label("学习记录", "Heading"))
         content.addWidget(label("导出练习进度、错题、收藏、笔记、标记和词卡，或通过 GitHub 私密仓库/Gist 与网页版互通。", "Muted"))
         content.addLayout(toolbar(button("导出本地备份 JSON", self.export_backup, "Primary"),
+                                  button("加密导出备份 JSON", self.export_encrypted_backup),
                                   button("导入并合并本地备份 JSON", self.import_backup),
                                   button("局域网同步", window.show_lan), None))
         content.addLayout(toolbar(button("云端同步（网页互通）", window.show_cloud_sync, "Primary"),
@@ -952,11 +953,28 @@ class Preferences(QWidget):
         QMessageBox.information(self, "学习记录", "备份已保存。")
 
     @safe
+    def export_encrypted_backup(self):
+        phrase, ok = QInputDialog.getText(self, "加密导出备份", "请输入备份加密口令（导入时需同一口令解密）：", QLineEdit.EchoMode.Password)
+        if not ok or not phrase:
+            return
+        filename, _ = QFileDialog.getSaveFileName(self, "加密导出学习备份", f"verba-folio-backup-{datetime.now():%Y-%m-%d}.encrypted.json", "备份 (*.json)")
+        if not filename:
+            return
+        export_local_backup(self.window, Path(filename), passphrase=phrase)
+        QMessageBox.information(self, "学习记录", "加密备份已保存（AES-256-GCM）。")
+
+    @safe
     def import_backup(self):
         filename, _ = QFileDialog.getOpenFileName(self, "导入学习备份", "", "备份 (*.json)")
         if not filename:
             return
-        result = import_local_backup(self.window, Path(filename))
+        path = Path(filename)
+        phrase = ""
+        if is_encrypted_backup(path):
+            phrase, ok = QInputDialog.getText(self, "解密学习备份", "该备份已加密，请输入备份口令：", QLineEdit.EchoMode.Password)
+            if not ok or not phrase:
+                return
+        result = import_local_backup(self.window, path, passphrase=phrase)
         QMessageBox.information(self, "学习记录", f"已合并学习档案 · 新增或更新 {result['vocab_changed']} 张词卡\n"
                                 f"桌面练习 {result['sessions']} 次 · 网页作答 {result['web_attempts']} 次 · 掌握状态 {result['mastery']} 条")
 

@@ -156,6 +156,7 @@
         <p class="muted">如暂不配置 Token，也可直接导出互通 JSON 或导入 Windows 桌面端「导出备份」的 .json 文件（所有导入均为合并）。</p>
         <div class="row">
           <button id="export-json-btn" class="btn-secondary">导出本地备份 JSON</button>
+          <button id="export-encrypted-json-btn" class="btn-secondary" type="button">加密导出备份 JSON</button>
           <label class="btn-secondary" style="display:inline-block; cursor:pointer;">
             导入桌面端备份 JSON
             <input id="import-json-input" type="file" accept=".json" class="hidden" />
@@ -329,13 +330,34 @@
 
     document.getElementById("export-json-btn").onclick = exportBackup;
 
+    document.getElementById("export-encrypted-json-btn").onclick = async () => {
+      try {
+        const entered = find("cloud-passphrase").value || window.prompt("请输入备份加密口令（导入时需同一口令解密）：") || "";
+        if (!entered) { setStatus("已取消加密导出（未输入加密口令）。"); return; }
+        const payload = sync.buildPayload(state.snapshot, state.webRecords, c.user);
+        const text = await sync.serializeBackupAsync(payload, entered);
+        window.VerbaStudyTools.download(text, `verba-folio-backup-${window.VerbaVocabStudy.localDay()}.encrypted.json`, "application/json");
+        setStatus("已加密导出本地备份 JSON（AES-256-GCM）。");
+      } catch (err) {
+        setStatus(`加密导出失败：${err.message}`);
+      }
+    };
+
     document.getElementById("import-json-input").onchange = async (e) => {
       const file = e.target.files && e.target.files[0];
       e.target.value = "";
       if (!file) return;
       try {
         if (file.size > 32 * 1024 * 1024) throw new Error("备份文件超过 32 MiB。");
-        const parsed = window.VerbaSync.parseBackup(await file.text());
+        const text = await file.text();
+        let passphrase = find("cloud-passphrase").value || "";
+        try {
+          const probe = JSON.parse(text.replace(/^\uFEFF/, ""));
+          if (probe?.format === sync.ENCRYPTED_FORMAT && !passphrase) {
+            passphrase = window.prompt("该备份已加密，请输入备份口令：") || "";
+          }
+        } catch { /* Handled by parseBackupAsync */ }
+        const parsed = await window.VerbaSync.parseBackupAsync(text, passphrase);
         const before = state.snapshot, records = state.webRecords;
         const merged = window.VerbaSync.mergeState(before, records, parsed);
         const cards = new Map(before.vocabulary.map((card) => [window.VerbaVocabCore.wordKey(card.term), JSON.stringify(card)]));

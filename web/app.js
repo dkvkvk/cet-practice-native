@@ -93,6 +93,8 @@
   let spellingDays = 14;
   let goalDays = 14;
   let reviewDays = 7;
+  let mistakesTab = "mistakes";
+  const phraseFilters = { color: "", paper: "", query: "" };
   let redo = null;
   const mistakeFilters = { kind: "all", paper: "", query: "", pending: true };
   let assistantRequest = null;
@@ -654,8 +656,78 @@
 
   function renderMistakes(root) {
     if (redo) { renderRedo(root); return; }
+    const activeHighlights = window.VerbaHighlights.filterHighlights(state.webRecords.highlights, allPapers());
     root.innerHTML = `
-      <div class="page-header"><h1 class="page-title">错题拾遗</h1></div>
+      <div class="page-header">
+        <div><h1 class="page-title">错题拾遗</h1></div>
+        <div class="phrasebook-tabs" role="tablist" aria-label="错题与精读摘抄切换">
+          <button type="button" class="${mistakesTab === "mistakes" ? "btn-primary" : "btn-quiet"}" data-mistakes-tab="mistakes" aria-pressed="${mistakesTab === "mistakes"}">错题与收藏</button>
+          <button type="button" class="${mistakesTab === "phrases" ? "btn-primary" : "btn-quiet"}" data-mistakes-tab="phrases" aria-pressed="${mistakesTab === "phrases"}">精读摘抄本（${activeHighlights.length}）</button>
+        </div>
+      </div>
+      <div id="mistakes-tab-body"></div>`;
+    root.querySelectorAll("[data-mistakes-tab]").forEach((button) => {
+      button.onclick = () => { mistakesTab = button.dataset.mistakesTab; renderMistakes(root); };
+    });
+    const body = root.querySelector("#mistakes-tab-body");
+    if (mistakesTab === "phrases") {
+      body.innerHTML = `
+        <div class="card row mistake-filters">
+          <select class="select-control" id="phrase-color" aria-label="标注颜色">
+            <option value="">全部颜色</option><option value="yellow">黄色标注</option><option value="green">绿色标注</option><option value="blue">蓝色标注</option>
+          </select>
+          <select class="select-control" id="phrase-paper" aria-label="摘抄试卷筛选">
+            <option value="">全部试卷</option>${allPapers().map((paper) =>
+              `<option value="${escapeHtml(paper.paper_key)}">${escapeHtml(paper.title)}</option>`).join("")}
+          </select>
+          <input id="phrase-query" class="input-control" type="search" placeholder="搜索摘抄或札记" aria-label="搜索摘抄或札记">
+          <button id="phrase-export" class="btn-secondary" type="button">导出全部摘抄 Markdown</button>
+        </div><div id="phrase-results"></div>`;
+      const result = body.querySelector("#phrase-results");
+      const redrawPhrases = () => {
+        const rows = window.VerbaHighlights.filterHighlights(state.webRecords.highlights, allPapers(), phraseFilters);
+        body.querySelector("#phrase-export").disabled = !rows.length;
+        result.innerHTML = rows.length ? rows.map((row, index) => `
+          <article class="card phrasebook-card" data-highlight-color="${escapeHtml(row.color)}">
+            <div class="row space-between">
+              <strong>${escapeHtml(row.paper_title)} · ${row.target === "transcript" ? "听力原文" : "正文"}</strong>
+              <span class="muted">${window.VerbaHighlights.COLORS[row.color] || ""}色标注</span>
+            </div>
+            <blockquote>${escapeHtml(row.text)}</blockquote>
+            ${row.note ? `<p class="muted">札记：${escapeHtml(row.note)}</p>` : ""}
+            <div class="row">
+              <button type="button" class="btn-quiet" data-phrase-copy="${index}">复制佳句</button>
+              <button type="button" class="btn-quiet" data-phrase-open="${escapeHtml(row.paper_key)}">打开原卷</button>
+            </div>
+          </article>`).join("") : '<p class="card muted">暂无符合筛选的精读摘抄。在研习案台划词并选择颜色标注后，此处会自动汇总。</p>';
+        result.querySelectorAll("[data-phrase-copy]").forEach((button) => {
+          button.onclick = () => {
+            const text = rows[Number(button.dataset.phraseCopy)]?.text || "";
+            if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(() => showToast("已复制佳句。")).catch(() => showToast("复制失败，请手动选中。"));
+            else showToast("当前环境不支持一键复制。");
+          };
+        });
+        result.querySelectorAll("[data-phrase-open]").forEach((button) => {
+          button.onclick = () => {
+            state.ui.selectedPaperId = button.dataset.phraseOpen;
+            saveState();
+            switchPage("workbench");
+          };
+        });
+      };
+      for (const key of ["color", "paper", "query"]) {
+        const input = body.querySelector("#phrase-" + key);
+        input.value = phraseFilters[key];
+        input[key === "query" ? "oninput" : "onchange"] = () => { phraseFilters[key] = input.value; redrawPhrases(); };
+      }
+      body.querySelector("#phrase-export").onclick = () => tools.download(
+        window.VerbaHighlights.exportAllNotes(window.VerbaHighlights.filterHighlights(state.webRecords.highlights, allPapers(), phraseFilters), allPapers()),
+        "精读摘抄本.md"
+      );
+      redrawPhrases();
+      return;
+    }
+    body.innerHTML = `
       <div class="card row mistake-filters">
         <select class="select-control" id="mistake-kind" aria-label="记录类型">
           <option value="all">全部</option><option value="wrong">错题</option><option value="favorite">收藏</option>
@@ -669,11 +741,11 @@
         <button id="mistake-redo" class="btn-primary">重做当前错题</button>
         <button id="mistake-export" class="btn-secondary">导出 Markdown</button>
       </div><div id="mistake-results"></div>`;
-    const result = root.querySelector("#mistake-results");
+    const result = body.querySelector("#mistake-results");
     const redraw = () => {
       const rows = currentMistakes();
-      root.querySelector("#mistake-redo").disabled = !rows.some((row) => row.wrong && row.options?.length);
-      root.querySelector("#mistake-export").disabled = !rows.length;
+      body.querySelector("#mistake-redo").disabled = !rows.some((row) => row.wrong && row.options?.length);
+      body.querySelector("#mistake-export").disabled = !rows.length;
       result.innerHTML = rows.length ? rows.map((row, index) => `
         <article class="card">
           <div class="row space-between"><strong>${escapeHtml(row.paper_title || row.uid)}
@@ -695,7 +767,7 @@
       });
     };
     for (const key of ["kind", "paper", "query", "pending"]) {
-      const input = root.querySelector("#mistake-" + key);
+      const input = body.querySelector("#mistake-" + key);
       if (key === "pending") input.checked = mistakeFilters[key];
       else input.value = mistakeFilters[key];
       input[key === "query" ? "oninput" : "onchange"] = () => {
@@ -703,8 +775,8 @@
         redraw();
       };
     }
-    root.querySelector("#mistake-redo").onclick = () => startRedo(currentMistakes().filter((row) => row.wrong));
-    root.querySelector("#mistake-export").onclick = () => tools.download(tools.mistakeExport(currentMistakes()
+    body.querySelector("#mistake-redo").onclick = () => startRedo(currentMistakes().filter((row) => row.wrong));
+    body.querySelector("#mistake-export").onclick = () => tools.download(tools.mistakeExport(currentMistakes()
       .map((row) => ({ ...row, q_no: row.q_no || "—", paper_key: row.paper_key || row.uid }))), "错题整理稿.md");
     redraw();
   }
@@ -742,6 +814,8 @@
       correct: attempts.filter((row) => Number(row.is_correct) === 1).length + native.reduce((n, row) => n + (row.correct || 0), 0),
       essays: state.webRecords.compositions.filter((row) => row.draft.trim() || row.ai_feedback.trim()).length,
     });
+    const forecast = window.VerbaVocabCore.srsForecast(state.snapshot.vocabulary);
+    const maxForecast = Math.max(1, ...forecast.next_7_days.map((item) => item.count));
     const rateLabel = (value) => value === null ? "—" : value + "%";
     const level = (keys) => keys === 0 ? 0 : keys < 20 ? 1 : keys < 60 ? 2 : 3;
     root.innerHTML = `
@@ -767,6 +841,25 @@
             [rateLabel(accuracy), "近 30 天正确率"], [essays, "写译沉淀篇数"]].map(([value, title]) =>
               `<div><dt>${title}</dt><dd>${value}</dd></div>`).join("")}
         </dl>
+      </section>
+      <section class="card" aria-labelledby="srs-forecast-title">
+        <div class="row space-between">
+          <h2 class="card-title" id="srs-forecast-title">记忆曲线与未来 7 天复习负荷</h2>
+          <button type="button" id="srs-review-now" class="btn-secondary">立即复习到期词卡（${forecast.due_today}）</button>
+        </div>
+        <dl class="readiness-grid srs-stage-grid">
+          ${[[forecast.new, "新词 (阶段 0)"], [forecast.learning, "巩固中 (阶段 1–2)"],
+            [forecast.familiar, "熟悉 (阶段 3–4)"], [forecast.mastered, "已掌握 (阶段 5+)"]].map(([value, title]) =>
+              `<div><dt>${title}</dt><dd>${value}</dd></div>`).join("")}
+        </dl>
+        <ul class="srs-days" aria-label="未来 7 天预计到期词卡">
+          ${forecast.next_7_days.map(({ day, count }, index) => {
+            const label = index === 0 ? "今日" : day.slice(5).replace("-", "/");
+            const pct = count ? Math.max(14, Math.round(count * 100 / maxForecast)) : 0;
+            const detail = `${day} · 预计到期 ${count} 词`;
+            return `<li title="${detail}" aria-label="${detail}"><span class="srs-bar-wrap"><span class="srs-bar" style="height:${pct}%"></span></span><strong>${count}</strong><small>${label}</small></li>`;
+          }).join("")}
+        </ul>
       </section>
       <section class="card" aria-labelledby="period-report-title">
         <div class="row space-between">
@@ -837,6 +930,7 @@
         <p class="muted">当前浏览器含 ${s.cards} 张共同步词卡、${s.notes} 篇网页札记，及 ${s.desktopSessions} 条桌面端保留练习场次。可在「云端互通」页面随时双向合并。</p>
       </div>
     `;
+    root.querySelector("#srs-review-now").onclick = () => switchPage("vocab");
     root.querySelectorAll("[data-review-days]").forEach((button) => {
       button.onclick = () => {
         reviewDays = Number(button.dataset.reviewDays);

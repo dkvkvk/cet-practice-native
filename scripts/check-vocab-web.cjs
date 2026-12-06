@@ -858,7 +858,7 @@ test("Completion markers preserve legacy data and survive a newer edit and repla
   const attempt = { uid: "q", chosen: "A", submitted_at: 7, is_correct: 1, round_finished: true };
   const payload = sync.buildPayload(snapshot, { compositions: [old], attempts: [attempt] });
   const newer = sync.buildPayload(snapshot, { compositions: [next] });
-  assert.equal(payload.version, "3.4.0");
+  assert.equal(payload.version, "3.5.0");
   const result = sync.mergeState(snapshot, payload.web_records, sync.parseBackup(JSON.stringify(newer)));
   assert.deepEqual(result.web_records.compositions, [{ ...next, completed_at: 8 }]);
   assert.deepEqual(result.web_records.attempts, [attempt]);
@@ -1390,4 +1390,61 @@ test("five providers store encrypted archives and wrong or missing phrases stop 
     assert.equal(writes, 1);
     fetch.mock.restore();
   }
+});
+
+test("encrypted local backups roundtrip and reject missing or wrong passphrases", async () => {
+  const payload = sync.buildPayload({ vocabulary: [{ term: "archive", meaning: "档案", stage: 2 }] }, {});
+  const plainText = await sync.serializeBackupAsync(payload, "");
+  assert.equal(JSON.parse(plainText).format, sync.SYNC_FORMAT);
+  assert.equal((await sync.parseBackupAsync(plainText, "")).snapshot.vocabulary[0].term, "archive");
+
+  const cipherText = await sync.serializeBackupAsync(payload, "local-secret-35");
+  assert.equal(JSON.parse(cipherText).format, sync.ENCRYPTED_FORMAT);
+  assert.doesNotMatch(cipherText, /档案|local-secret-35/);
+  const decoded = await sync.parseBackupAsync(cipherText, "local-secret-35");
+  assert.equal(decoded.snapshot.vocabulary[0].term, "archive");
+  await assert.rejects(sync.parseBackupAsync(cipherText, ""), /填写同步口令/);
+  await assert.rejects(sync.parseBackupAsync(cipherText, "wrong-key"), /同步口令错误/);
+});
+
+test("srsForecast buckets mastery stages and predicts 7-day due workload", () => {
+  const base = new Date(2026, 11, 6, 10, 0, 0).getTime() / 1000;
+  const day = 86400;
+  const forecast = core.srsForecast([
+    { term: "a", stage: 0, due: 0 },
+    { term: "b", stage: 1, due: base - 3600 },
+    { term: "c", stage: 2, due: base + 3600 },
+    { term: "d", stage: 3, due: base + day },
+    { term: "e", stage: 4, due: base + 3 * day },
+    { term: "f", stage: 5, due: base + 6 * day },
+    { term: "g", stage: 6, due: base + 12 * day },
+  ], base);
+  assert.equal(forecast.total, 7);
+  assert.equal(forecast.new, 1);
+  assert.equal(forecast.learning, 2);
+  assert.equal(forecast.familiar, 2);
+  assert.equal(forecast.mastered, 2);
+  assert.equal(forecast.due_today, 3);
+  assert.equal(forecast.next_7_days.length, 7);
+  assert.deepEqual(forecast.next_7_days.map((d) => d.count), [3, 1, 0, 1, 0, 0, 1]);
+});
+
+test("phrasebook filters highlights across papers and exports safe grouped Markdown", () => {
+  const papers = [
+    { paper_key: "p1", title: "Paper <One>" },
+    { paper_key: "p2", title: "Paper Two" },
+  ];
+  const rows = [
+    { id: "h1", paper_key: "p1", target: "passage", start: 0, end: 5, text: "Alpha", color: "yellow", note: "note 1", deleted: false, updated_at: 10 },
+    { id: "h2", paper_key: "p2", target: "transcript", start: 0, end: 4, text: "Beta", color: "green", note: "<script>", deleted: false, updated_at: 20 },
+    { id: "h3", paper_key: "p1", target: "passage", start: 0, end: 5, text: "Ghost", color: "blue", note: "", deleted: true, updated_at: 30 },
+  ];
+  assert.deepEqual(window.VerbaHighlights.filterHighlights(rows, papers).map((r) => r.id), ["h2", "h1"]);
+  assert.deepEqual(window.VerbaHighlights.filterHighlights(rows, papers, { color: "yellow" }).map((r) => r.id), ["h1"]);
+  assert.deepEqual(window.VerbaHighlights.filterHighlights(rows, papers, { query: "beta" }).map((r) => r.id), ["h2"]);
+  const md = window.VerbaHighlights.exportAllNotes(rows, papers);
+  assert.match(md, /# 素笺研习 · 精读摘抄本/);
+  assert.match(md, /Paper &lt;One&gt;/);
+  assert.match(md, /&lt;script&gt;/);
+  assert.doesNotMatch(md, /Ghost|<script>/);
 });

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QDialog, QFileDialog, QFormLayo
 
 from runtime import EXAMS, exam_of, paper_title, section_title
 from ui import ChoiceBox, SegmentedOptions, metric_strip, box, button, divider, label, progress_bar, scroll_body, set_rows, table, theme_colors, toolbar
+from vocab_practice import srs_forecast
 from vocab_study import all_missed_letters, daily_summary, error_words, goal_calendar, period_report, spelling_days, study_streak, top_missed_letters, valid_exam_date
 from cloud_sync import loaded_web_records, merge_web_records, native_mastery, review_mastery
 from study_tools import REPORT_LABELS, period_report_markdown, report_change
@@ -399,6 +400,16 @@ class StudyReport(QWidget):
         self.goal_legend = [label(name) for name in ("未练习", "进行中", "已达标")]
         calendar_body.addLayout(toolbar(*self.goal_legend, None))
         layout.addWidget(calendar)
+        srs_card, srs_body = box("Card", 18, 10)
+        srs_body.addLayout(toolbar(label("记忆阶段与未来 7 天复习负荷", "Heading"), None,
+                                   button("立即复习词卡", lambda: window.show_page(4), "Quiet")))
+        self.srs_stages = label("", "Muted")
+        self.srs_stages.setAccessibleName("记忆阶段分布")
+        srs_body.addWidget(self.srs_stages)
+        self.srs_days = label("", "Muted")
+        self.srs_days.setAccessibleName("未来 7 天复习负荷")
+        srs_body.addWidget(self.srs_days)
+        layout.addWidget(srs_card)
         spelling, spelling_body = box("Card", 18, 10)
         self.spelling_period = SegmentedOptions((("近 14 天", 14), ("近 30 天", 30)))
         self.spelling_period.setAccessibleName("拼写统计时间范围")
@@ -471,6 +482,14 @@ class StudyReport(QWidget):
     def refresh_spelling(self):
         study = self.window.book.study.data
         self.refresh_calendar()
+        forecast = srs_forecast(list(self.window.book.items.values()))
+        self.srs_stages.setText(
+            f"新词 {forecast['new']} · 巩固中 {forecast['learning']} · 熟悉 {forecast['familiar']} · 已掌握 {forecast['mastered']} · 今日到期 {forecast['due_today']}"
+        )
+        self.srs_days.setText("   ".join(
+            f"{'今日' if i == 0 else item['day'][5:].replace('-', '/')} {item['count']}词"
+            for i, item in enumerate(forecast["next_7_days"])
+        ))
         days = self.spelling_period.currentData()
         metrics = daily_summary(study, days)
         accuracy = f"{metrics['accuracy']}%" if metrics["accuracy"] is not None else "—"

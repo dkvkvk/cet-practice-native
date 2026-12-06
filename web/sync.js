@@ -11,13 +11,13 @@
   const skills = window.VerbaVocabStudy;
   const core = window.VerbaVocabCore;
 
-  function serializeForCloud(payload) {
+  function serializeForCloud(payload, maxBytes = MAX_CLOUD_BYTES) {
     const study = payload.snapshot && payload.snapshot.vocab_study;
     if (study) skills.checkSyncStudy(study);
     for (const row of payload.snapshot?.vocabulary || []) if (Object.hasOwn(row, "tags")) core.normalizeTags(row.tags, true);
     const text = JSON.stringify(payload);
-    if (new TextEncoder().encode(text).byteLength > MAX_CLOUD_BYTES) {
-      throw new Error("云端同步文件超过 9 MiB，请使用文件备份。");
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error(maxBytes === MAX_CLOUD_BYTES ? "云端同步文件超过 9 MiB，请使用文件备份。" : "备份文件超过 32 MiB。");
     }
     return text;
   }
@@ -61,21 +61,21 @@
       key, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
   }
 
-  async function encryptPayload(payload, passphrase) {
+  async function encryptPayload(payload, passphrase, maxBytes = MAX_CLOUD_BYTES) {
     if (!passphrase) return payload;
     const crypto = requireCrypto();
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const key = await syncKey(crypto, passphrase, salt);
-    const data = new TextEncoder().encode(serializeForCloud(payload));
+    const data = new TextEncoder().encode(serializeForCloud(payload, maxBytes));
     const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, tagLength: 128 }, key, data);
     const envelope = { format: ENCRYPTED_FORMAT, version: 1, kdf: KDF, iterations: ITERATIONS,
       salt: bytesToBase64(salt), cipher: CIPHER, iv: bytesToBase64(iv), ciphertext: bytesToBase64(new Uint8Array(encrypted)) };
-    serializeForCloud(envelope);
+    serializeForCloud(envelope, maxBytes);
     return envelope;
   }
 
-  async function decryptPayload(payload, passphrase) {
+  async function decryptPayload(payload, passphrase, maxBytes = MAX_CLOUD_BYTES) {
     if (payload?.format !== ENCRYPTED_FORMAT) return payload;
     if (!passphrase) throw new Error("云端档案已加密，请填写同步口令。");
     const crypto = requireCrypto();
@@ -89,7 +89,7 @@
     };
     const salt = decode(payload.salt, 24);
     const iv = decode(payload.iv, 16);
-    const ciphertext = decode(payload.ciphertext, MAX_CLOUD_BYTES);
+    const ciphertext = decode(payload.ciphertext, maxBytes);
     if (salt.length !== 16 || iv.length !== 12 || ciphertext.length < 16) throw invalid();
     const key = await syncKey(crypto, passphrase, salt);
     let clear;
@@ -719,11 +719,7 @@
     }
   }
 
-  function parseBackup(text) {
-    if (new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES) throw new Error("备份文件超过 32 MiB。");
-    let raw;
-    try { raw = JSON.parse(text.replace(/^\uFEFF/, "")); }
-    catch { throw new Error("文件不是有效的 JSON。"); }
+  function validateBackupObject(raw) {
     if (raw?.format === "cet6-backup") raw = { format: LAN_FORMAT, study: raw, vocabulary: [] };
     else if (raw?.format === "cet-practice-qt-backup") raw = { ...raw, format: LAN_FORMAT };
     if (!core.isObject(raw) || ![SYNC_FORMAT, LAN_FORMAT].includes(raw.format)) throw new Error("无法识别学习档案格式。");
@@ -745,6 +741,28 @@
     normalizeSnapshot(snap, true);
     normalizeWebRecords(raw.web_records, true);
     return raw;
+  }
+
+  function parseBackupJson(text) {
+    if (new TextEncoder().encode(text).byteLength > MAX_BACKUP_BYTES) throw new Error("备份文件超过 32 MiB。");
+    try { return JSON.parse(text.replace(/^\uFEFF/, "")); }
+    catch { throw new Error("文件不是有效的 JSON。"); }
+  }
+
+  function parseBackup(text) {
+    return validateBackupObject(parseBackupJson(text));
+  }
+
+  async function serializeBackupAsync(payload, passphrase = "") {
+    if (!passphrase) return JSON.stringify(payload, null, 2);
+    const envelope = await encryptPayload(payload, passphrase, MAX_BACKUP_BYTES);
+    return JSON.stringify(envelope, null, 2);
+  }
+
+  async function parseBackupAsync(text, passphrase = "") {
+    let raw = parseBackupJson(text);
+    if (raw?.format === ENCRYPTED_FORMAT) raw = await decryptPayload(raw, passphrase, MAX_BACKUP_BYTES);
+    return validateBackupObject(raw);
   }
 
   function mergeByKey(a, b, keyFn) {
@@ -863,7 +881,7 @@
       updated_at: Math.floor(Date.now() / 1000),
       client: "web",
       user: userLogin || "",
-      version: "3.4.0",
+      version: "3.5.0",
       snapshot: normalizeSnapshot(snapshot),
       web_records: normalizeWebRecords(webRecords),
     };
@@ -872,7 +890,8 @@
   window.VerbaSync = {
     SYNC_FORMAT,
     LAN_FORMAT,
-    diffSyncPreview, createSyncGate, encryptPayload, decryptPayload,
+    ENCRYPTED_FORMAT,
+    diffSyncPreview, createSyncGate, encryptPayload, decryptPayload, serializeBackupAsync, parseBackupAsync,
     remoteEndpoint, validateCloudConfig, verifyRemote, pullRemote, pushRemote, cloudConfig, cloudTarget,
     trackChanges, markSynced, hasUnsynced,
     verifyToken,
