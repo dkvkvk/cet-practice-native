@@ -24,7 +24,7 @@ jobs:
           CET_CONTENT_TAG: cet-content-v1.5.0
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = dkvkvk/cet-practice-native
+          test "$GITHUB_REPOSITORY" = dkvkvk/verba-folio
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = private
           output="$RUNNER_TEMP/cet-content"
           mkdir -p "$output"

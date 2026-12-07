@@ -14,8 +14,8 @@ TOKENS_MANAGE_URL = "https://github.com/settings/tokens"
 GITHUB_LOGIN_URL = "https://github.com/login"
 GITHUB_SIGNUP_URL = "https://github.com/signup"
 NEW_REPO_URL = "https://github.com/new"
-WEB_URL = "https://dkvkvk.github.io/cet-practice-native/"
-WEB_SYNC_URL = "https://dkvkvk.github.io/cet-practice-native/?page=sync"
+WEB_URL = "https://dkvkvk.github.io/verba-folio/"
+WEB_SYNC_URL = "https://dkvkvk.github.io/verba-folio/?page=sync"
 TOPICS = ("overview", "backup", "lan", "cloud")
 
 

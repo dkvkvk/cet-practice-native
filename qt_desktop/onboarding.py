@@ -8,7 +8,7 @@ from ui import ChoiceBox, box, button, label, opened_file, toolbar
 
 GUIDE_VERSION = 1
 PREF_KEY = "onboarding_version"
-CONTENT_RELEASE_URL = "https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0"
+CONTENT_RELEASE_URL = "https://github.com/dkvkvk/verba-folio/releases/tag/cet-content-v1.5.0"
 
 
 def guide_pending(prefs):

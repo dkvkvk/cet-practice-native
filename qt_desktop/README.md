@@ -1,11 +1,11 @@
 # 素笺研习 · Verba Folio 桌面版
 
-在 [GitHub Releases](https://github.com/dkvkvk/cet-practice-native/releases/latest) 下载 Windows x64 安装程序，双击安装后从开始菜单打开「素笺研习」。
+在 [GitHub Releases](https://github.com/dkvkvk/verba-folio/releases/latest) 下载 Windows x64 安装程序，双击安装后从开始菜单打开「素笺研习」。
 
 ## 学习流程
 
 - 试卷库支持英语四级、六级和考研英语。可按年份、卷别、练习进度或关键字找真题。
-- 首次做题点「下载题库」。应用从 [GitHub 素材发布页](https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0) 下载数据库和题库报告，约 23 MiB，无需登录 GitHub。
+- 首次做题点「下载题库」。应用从 [GitHub 素材发布页](https://github.com/dkvkvk/verba-folio/releases/tag/cet-content-v1.5.0) 下载数据库和题库报告，约 23 MiB，无需登录 GitHub。
 - 整卷和听力专项可保存续做。听力在首次播放时下载当套录音，可调倍速、音量和跳到篇目。题库和录音缓存后可离线使用。
 - 「随机篇目」从当前筛选的试卷抽取一篇完整阅读、完形／选词填空或新题型／段落匹配。未交卷可继续，也可另抽一篇。
 - 普通四选一可以在答题前打乱选项，交卷后按原卷标号对照解析。计时可以暂停，保存的练习会记住计时和选项状态。交卷前可以跳到第一道未答客观题。
@@ -37,7 +37,7 @@
 ## 连接不稳时获取素材
 
 - 下载中断时会在当次任务中重试剩余部分。主素材源不可用时会尝试 [原作者的 v1.5.0 发布](https://github.com/o-Sakurajimamai-o/cet-practice/releases/tag/v1.5.0)。每个素材都会校验 SHA-256 后再保存。
-- 可以预先从 [本站的素材发布](https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0) 保存 `cet-question-bank-v1.5.0.zip` 和可选的 `cet-listening-v1.5.0.zip`，也可使用原作者同版本的 Windows `NoAudio` 或 `WithAudio` ZIP。
+- 可以预先从 [本站的素材发布](https://github.com/dkvkvk/verba-folio/releases/tag/cet-content-v1.5.0) 保存 `cet-question-bank-v1.5.0.zip` 和可选的 `cet-listening-v1.5.0.zip`，也可使用原作者同版本的 Windows `NoAudio` 或 `WithAudio` ZIP。
 - 在试卷库或「设置与备份」点「选择本地素材包」，直接选择 ZIP。可以分别选择题库和听力包。保留 ZIP 在原位置，程序会离线读取需要的资料并缓存。
 
 ## v3.5.0 加密备份与记忆负荷预测

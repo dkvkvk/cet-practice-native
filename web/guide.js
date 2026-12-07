@@ -1,7 +1,7 @@
 // First-run welcome guide & data-transfer help for Verba Folio Web Edition
 (function () {
   const GUIDE_VERSION = 2;
-  const RELEASES_URL = "https://github.com/dkvkvk/cet-practice-native/releases/latest";
+  const RELEASES_URL = "https://github.com/dkvkvk/verba-folio/releases/latest";
   const NEW_REPO_URL = "https://github.com/new";
   const TOKENS_MANAGE_URL = "https://github.com/settings/tokens";
   const GITHUB_LOGIN_URL = "https://github.com/login";

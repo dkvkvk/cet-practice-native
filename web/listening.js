@@ -155,7 +155,7 @@
       <div class="row">
         <button type="button" data-audio-open class="btn-secondary">打开听力音频</button>
         <input type="file" accept="audio/*,.m4a" hidden>
-        ${paper.listening_file ? `<a class="sidebar-help-btn" href="https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0"
+        ${paper.listening_file ? `<a class="sidebar-help-btn" href="https://github.com/dkvkvk/verba-folio/releases/tag/cet-content-v1.5.0"
           target="_blank" rel="noopener">下载听力素材</a>
         <span class="mono listening-file">${escapeHtml(paper.listening_file)}</span>` : ""}
       </div>

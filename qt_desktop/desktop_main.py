@@ -826,7 +826,7 @@ class Preferences(QWidget):
         content.addWidget(label("题库素材", "Heading"))
         content.addLayout(toolbar(button("选择本地素材包", window.choose_archive), button("导入 ESQ 题库", window.choose_esq),
                                   button("打开素材下载页", lambda: QDesktopServices.openUrl(QUrl(
-                                      "https://github.com/dkvkvk/cet-practice-native/releases/tag/cet-content-v1.5.0"))), None))
+                                      "https://github.com/dkvkvk/verba-folio/releases/tag/cet-content-v1.5.0"))), None))
         self.sources = label("", "Muted")
         content.addWidget(self.sources)
         content.addStretch(1)

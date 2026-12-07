@@ -5,14 +5,14 @@
   #define InstallerOut "installer"
 #endif
 #define ProductName "素笺研习 · Verba Folio"
-#define ProductVersion "3.5.0"
+#define ProductVersion "3.5.1"
 
 [Setup]
 AppId={{7D267019-C64B-4C6B-ABB7-1AF8DDBFFC3E}
 AppName={#ProductName}
 AppVersion={#ProductVersion}
 AppPublisher=Verba Folio · CET Practice Desktop
-AppPublisherURL=https://github.com/dkvkvk/cet-practice-native
+AppPublisherURL=https://github.com/dkvkvk/verba-folio
 DefaultDirName={localappdata}\Programs\CET Practice
 DefaultGroupName={#ProductName}
 UninstallDisplayIcon={app}\CETPractice.exe

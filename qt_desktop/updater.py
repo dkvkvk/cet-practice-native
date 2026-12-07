@@ -12,8 +12,8 @@ import httpx
 from runtime import Cancelled
 
 
-VERSION = "3.5.0"
-REPOSITORY = "dkvkvk/cet-practice-native"
+VERSION = "3.5.1"
+REPOSITORY = "dkvkvk/verba-folio"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 LATEST_URL = f"{RELEASES}/latest"
 API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"

@@ -20,7 +20,7 @@ from esq import LOCAL_ASSET
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
-CONTENT_RELEASE = "https://github.com/dkvkvk/cet-practice-native/releases/download/cet-content-v1.5.0/"
+CONTENT_RELEASE = "https://github.com/dkvkvk/verba-folio/releases/download/cet-content-v1.5.0/"
 UPSTREAM_RELEASE = "https://github.com/o-Sakurajimamai-o/cet-practice/releases/download/v1.5.0/"
 UPSTREAM_ARCHIVES = {
     "bank": {"name": "CET-Practice-v1.5.0-Windows-x64-NoAudio.zip", "bytes": 46603132},
