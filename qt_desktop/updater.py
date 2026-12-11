@@ -12,7 +12,7 @@ import httpx
 from runtime import Cancelled
 
 
-VERSION = "3.5.1"
+VERSION = "3.6.0"
 REPOSITORY = "dkvkvk/verba-folio"
 RELEASES = f"https://github.com/{REPOSITORY}/releases"
 LATEST_URL = f"{RELEASES}/latest"
