@@ -4,7 +4,7 @@
   const tools = window.VerbaStudyTools;
   const assistant = window.VerbaAssistant;
   const skills = window.VerbaVocabStudy;
-  const paperLibrary = window.VerbaWebContent.create({ enabled: window.VerbaAssetsConfig.papers });
+  const paperLibrary = window.VerbaWebContent.create({ enabled: window.VerbaAssetsConfig.papers, revision: window.VerbaAssetsConfig.paperRevision });
   let loadingCatalog = window.VerbaAssetsConfig.papers;
   const ambient = new window.VerbaAmbientAudio.AmbientAudio();
   const ambientPresets = window.VerbaAmbientAudio.PRESETS;
@@ -83,6 +83,7 @@
   const { recordAnswer, currentMistakes, startRedo, renderMistakes } = window.VerbaAppReview.create({
     state, tools, allPapers, paperByKey, questionLookup, showToast, saveState, escapeHtml, questionAiButtons, bindQuestionAI,
     navigate: (page) => navigate(page), renderPage: () => renderPage(),
+    openQuestion: openPaperQuestion,
     openHighlight: async (row) => {
       const paper = allPapers().find((paper) => paper.paper_key === row.paper_key);
       if (!paper) { showToast("此设备没有对应试卷。"); return; }
@@ -100,14 +101,7 @@
     mergeSavedProgress,
     toast: showToast,
     paperKnown: (key) => allPapers().some((paper) => paper.paper_key === key),
-    openPaper: async (key, uid) => {
-      const paper = allPapers().find((item) => item.paper_key === key);
-      if (!paper) { showToast("此设备没有对应试卷。"); return; }
-      if (!await openPaperCommand(paper)) return;
-      const question = Array.from(document.querySelectorAll(".question-box")).find((card) => card.dataset.uid === uid);
-      const source = question || document.getElementById(uid?.endsWith("::dictation") ? "workbench-listening" : "passage-area");
-      source?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-    },
+    openPaper: openPaperQuestion,
     ask: (card, source = window.VerbaSync.wordContexts(card.contexts)[0]) =>
       openAssistant("vocabulary", source?.paper_key, assistant.wordPrompt(card, source), { title: source?.title }),
     askSimilar: (card, rows) => {
@@ -604,6 +598,12 @@
     }
   }
 
+  async function openPaperQuestion(key, uid) {
+    const paper = allPapers().find((item) => item.paper_key === key);
+    if (!paper) { showToast("此设备没有对应试卷。"); return; }
+    if (await openPaperCommand(paper)) workbenchPage.navigateQuestion(uid);
+  }
+
   function ambientSettings() {
     const data = state.snapshot.vocab_study || skills.normalize({});
     return [skills.setting(data, "ambient_sound"), skills.setting(data, "ambient_volume")];
@@ -671,6 +671,11 @@
       ...allPapers().map((paper) => ({
         title: paper.title, tags: paper.paper_key + " " + paper.exam + " 试卷", kind: "试卷", run: () => openPaperCommand(paper),
       })),
+      ...[...questionLookup().values()].map((question) => ({
+        title: `第 ${question.q_no} 题 · ${question.stem.slice(0, 90)}`,
+        tags: `${question.paper_title} ${question.section_title || ""} ${question.uid}`,
+        kind: "题目", run: () => openPaperQuestion(question.paper_key, question.uid),
+      })),
       ...state.snapshot.vocabulary.map((card) => ({
         title: card.term, tags: card.meaning + " 生词", kind: "词条", run: () => {
           vocabularyPage.library = true;
@@ -712,7 +717,7 @@
     applyAppearance();
     bindGlobalControls();
     experience.bindUpdates();
-    experience.bindPrint();
+    experience.bindPrint(() => { if (state.page === "workbench") workbenchPage.preparePrint(); }, workbenchPage.finishPrint);
     window.addEventListener("online", () => { updateSyncBadge(); syncController.schedule(); });
     document.addEventListener("visibilitychange", syncController.schedule);
     document.addEventListener("visibilitychange", () => { if (document.hidden) flushSave(); });

@@ -6,10 +6,11 @@
   const imagePath = /^\.\/content\/images\/[\w.-]+\.(?:png|jpe?g|gif|webp)$/i;
   const validEntry = (row) => row && paperId.test(row.paper_key || "") && examIds.has(row.exam) && typeof row.title === "string";
 
-  function create({ enabled, fetchAsset = (path) => fetch(path, { signal: AbortSignal.timeout(12000) }), cache = async () =>
+  function create({ enabled, revision, fetchAsset = (path) => fetch(path, { signal: AbortSignal.timeout(12000) }), cache = async () =>
     root.caches?.open("verba-folio-content:" + new URL("./", location.href).href) } = {}) {
     const catalog = new Map();
     const loaded = new Map();
+    const legacy = new Map();
     const pending = new Map();
     let index;
 
@@ -41,9 +42,19 @@
       if (loaded.has(key)) return Promise.resolve(loaded.get(key));
       if (!catalog.has(key)) return Promise.reject(new Error("找不到这套真题。"));
       if (!cachedOnly && pending.has(key)) return pending.get(key);
-      const job = request("./content/papers/" + key + ".json", (data) =>
+      const path = "./content/papers/" + key + ".json";
+      const valid = (data) =>
         validEntry(data) && data.paper_key === key && typeof data.passage === "string" &&
-        Array.isArray(data.questions) && Array.isArray(data.tasks), cachedOnly).then((paper) => {
+        Array.isArray(data.questions) && Array.isArray(data.tasks);
+      const readPaper = () => revision
+        ? request(path + "?v=" + encodeURIComponent(revision), (data) => valid(data) && Array.isArray(data.sections), cachedOnly)
+        : request(path, valid, cachedOnly);
+      const job = (revision ? readPaper().catch(() => request(path, valid, true)) : readPaper()).then((paper) => {
+        if (cachedOnly && revision && !paper.sections) {
+          if (!loaded.has(key)) legacy.set(key, { ...paper, online: true });
+          return paper;
+        }
+        legacy.delete(key);
         loaded.set(key, paper);
         if (!cachedOnly) {
           const images = [...(paper.images || []), ...paper.tasks.flatMap((task) => task.images || [])];
@@ -61,8 +72,8 @@
       return job;
     }
 
-    return { loadIndex, loadPaper, entries: () => [...catalog.values()].map((row) => loaded.get(row.paper_key) || row),
-      get: (key) => loaded.get(key) || catalog.get(key) };
+    const get = (key) => loaded.get(key) || legacy.get(key) || catalog.get(key);
+    return { loadIndex, loadPaper, entries: () => [...catalog.keys()].map(get), get };
   }
 
   function imagesMarkup(images, escapeHtml, alt = "真题附图") {

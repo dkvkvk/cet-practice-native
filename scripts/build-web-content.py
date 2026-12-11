@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMS = {"cet4": "四级", "cet6": "六级", "kaoyan": "考研英语"}
 SECTIONS = {"listening": "听力", "cloze": "选词填空 / 完形", "matching": "匹配", "reading1": "阅读",
             "reading2": "阅读", "writing": "写作", "translation": "翻译"}
+CET_ORDER = ("writing", "listening", "cloze", "matching", "reading1", "reading2", "translation")
+KAOYAN_ORDER = ("cloze", "reading1", "reading2", "matching", "translation", "writing")
 
 
 def write_json(path, data):
@@ -34,17 +36,37 @@ def image_paths(content, images):
     return [f"./content/images/{name}" for name in dict.fromkeys(names) if name in images]
 
 
-def material_text(content):
+def material_text(content, with_word_bank=True):
     parts = [content.get("title"), content.get("passage"), content.get("passage2")]
     parts.extend(f"{item.get('label', '')} {item.get('text', '')}".strip() if isinstance(item, dict) else item
                  for item in content.get("paragraphs") or [])
-    parts.extend(f"{item['key']}. {item.get('text', '')}" for item in content.get("word_bank") or [])
+    if with_word_bank:
+        parts.extend(f"{item['key']}. {item.get('text', '')}" for item in content.get("word_bank") or [])
     for slot in content.get("given_chain") or content.get("chain_structure") or []:
         if isinstance(slot, dict):
             parts.append(str(slot.get("given") or f"〔{slot.get('question')}〕"))
         else:
             parts.append(f"〔{slot}〕" if isinstance(slot, int) else str(slot))
     return "\n\n".join(dict.fromkeys(part for part in parts if isinstance(part, str) and part.strip()))
+
+
+def section_id(exam, section, group):
+    return f"{section}-{group}" if exam == "kaoyan" and section.startswith("reading") and group else section
+
+
+def section_title(exam, section, group=""):
+    if section == "cloze":
+        return "完形填空" if exam == "kaoyan" else "选词填空"
+    if section == "matching":
+        return "阅读新题型" if exam == "kaoyan" else "长篇匹配"
+    if section.startswith("reading"):
+        number = group.rsplit("_", 1)[-1] if exam == "kaoyan" and group else section[-1]
+        return f"仔细阅读 {number}"
+    return SECTIONS.get(section, section)
+
+
+def utf16_length(text):
+    return len(text.encode("utf-16-le")) // 2
 
 
 def convert(row, questions, materials, image_names, tracks, shared_audio):
@@ -62,7 +84,9 @@ def convert(row, questions, materials, image_names, tracks, shared_audio):
     if listening_file and listening_file not in tracks:
         raise ValueError(f"Missing recording for {key}: {listening_file}")
     paper = {"paper_key": key, "exam": exam, "title": title, "section": "full",
-             "listening_file": listening_file or "", "questions": [], "tasks": [], "passages": [], "images": []}
+             "listening_file": listening_file or "", "questions": [], "tasks": [], "passage": "", "images": []}
+    sections = {}
+    passages = defaultdict(list)
     transcripts = []
     for section, group, directions, content in materials:
         if section == "listening":
@@ -71,16 +95,35 @@ def convert(row, questions, materials, image_names, tracks, shared_audio):
         elif section not in ("writing", "translation"):
             text = "\n\n".join(part for part in (directions, material_text(content)) if part)
             if text:
-                paper["passages"].append(f"{SECTIONS.get(section, section)}\n\n{text}")
-            paper["images"].extend(image_paths(content, image_names))
-    paper["passage"] = "\n\n".join(paper.pop("passages"))
+                if paper["passage"]:
+                    paper["passage"] += "\n\n"
+                paper["passage"] += f"{SECTIONS.get(section, section)}\n\n"
+                start = utf16_length(paper["passage"])
+                paper["passage"] += text
+                figures = image_paths(content, image_names)
+                passage = [start, start + utf16_length(text), figures]
+                if section == "cloze" and content.get("word_bank"):
+                    display = "\n\n".join(part for part in (directions, material_text(content, False)) if part)
+                    if text.startswith(display + "\n\n"):
+                        passage.append(start + utf16_length(display))
+                passages[section_id(exam, section, group)].append(passage)
+            else:
+                figures = image_paths(content, image_names)
+                if figures:
+                    offset = utf16_length(paper["passage"])
+                    passages[section_id(exam, section, group)].append([offset, offset, figures])
+            paper["images"].extend(figures)
     paper["transcript"] = "\n".join(transcripts)
     for q in questions:
         section = q["section"]
         groups = [material for material in materials if material[0] == section]
         _, _, directions, content = next((item for item in groups if item[1] == q["group_key"]),
                                          groups[0] if len(groups) == 1 else (section, "", "", {}))
-        identity = {"uid": q["uid"], "q_no": q["q_no"]}
+        group = q["group_key"]
+        part = section_id(exam, section, group)
+        label = section_title(exam, section, group)
+        sections.setdefault(part, {"id": part, "type": section, "title": label, "passages": passages[part]})
+        identity = {"uid": q["uid"], "q_no": q["q_no"], "section_id": part}
         if q["qtype"] in ("essay", "translation"):
             task_prompt = q["stem"] or content.get("prompt") or directions or material_text(content)
             if not task_prompt:
@@ -99,9 +142,12 @@ def convert(row, questions, materials, image_names, tracks, shared_audio):
                   if isinstance(o, dict) and re.fullmatch("[A-Z]", str(o.get("key", "")))]
         if not labels or not any(label[0] == q["answer"] for label in labels):
             raise ValueError(f"Missing usable options for {q['uid']}")
-        paper["questions"].append({**identity, "section": section, "section_title": SECTIONS.get(section, section),
+        paper["questions"].append({**identity, "section": section, "section_title": label, "qtype": q["qtype"],
                                    "stem": q["stem"] or ("请听录音后作答。" if section == "listening" else "请阅读材料后作答。"),
                                    "options": labels, "answer": q["answer"], "explanation": q["analysis_text"] or ""})
+    order = KAOYAN_ORDER if exam == "kaoyan" else CET_ORDER
+    paper["sections"] = sorted(sections.values(), key=lambda item: (
+        order.index(item["type"]) if item["type"] in order else len(order), item["id"]))
     return paper
 
 
@@ -193,7 +239,7 @@ def main():
     (args.web / "assets-config.js").write_text(
         "window.VerbaAssetsConfig = { papers: true, listening: " +
         json.dumps("same-origin" if args.same_origin_audio else "release") +
-        ", dicts: " + json.dumps(args.include_dicts) + " };\n", encoding="utf-8")
+        ", dicts: " + json.dumps(args.include_dicts) + ', paperRevision: "sections-1" };\n', encoding="utf-8")
 
 
 if __name__ == "__main__":

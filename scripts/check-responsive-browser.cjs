@@ -10,7 +10,7 @@ const screenshots = process.env.VERBA_SCREENSHOTS && resolve(process.env.VERBA_S
 const types = new Map([
   [".html", "text/html"], [".css", "text/css"], [".js", "text/javascript"],
   [".svg", "image/svg+xml"], [".json", "application/json"],
-  [".webmanifest", "application/manifest+json"], [".png", "image/png"],
+  [".webmanifest", "application/manifest+json"], [".png", "image/png"], [".tsv", "text/plain"],
 ]);
 const sizes = [[390, 844], [768, 1024], [1366, 900], [1920, 1080]];
 const presets = ["oxford", "modern", "notebook"];
@@ -42,7 +42,7 @@ function serve() {
   return createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://localhost").pathname;
     const name = pathname === "/" ? "index.html" : pathname.slice(1);
-    const type = /^[\w.-]+$/.test(name) && types.get(extname(name));
+    const type = (/^[\w.-]+$/.test(name) || /^content\/(?:papers\/)?[\w-]+\.json$/.test(name)) && types.get(extname(name));
     if (!type) { response.writeHead(404).end(); return; }
     try {
       const file = await readFile(join(webRoot, name));
@@ -226,6 +226,82 @@ async function verifyKeyboard(page, base, width) {
   }
 }
 
+async function checkWorkbenchSections(browser, base) {
+  let checks = 0;
+  for (const colorScheme of schemes) for (const [width, height] of sizes) {
+    const context = await browser.newContext({ viewport: { width, height }, colorScheme, reducedMotion: "reduce" });
+    try {
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+      await page.goto(base + "?page=workbench");
+      await page.locator("#paper-picker").selectOption("2025-12-1");
+      await page.locator('[data-paper-section="cloze"]').click();
+      await page.locator('#paper-question-26 [data-letter="A"]').click();
+      if (width >= 960) {
+        await page.locator(".workbench-paired").evaluate((grid) => {
+          window.scrollBy(0, grid.getBoundingClientRect().top - 16);
+          const right = grid.querySelector(".workbench-questions");
+          right.scrollTop = right.scrollHeight;
+        });
+      } else await page.locator("#paper-question-34").evaluate((question) => question.scrollIntoView({ block: "center" }));
+      const metrics = await page.evaluate(() => {
+        const card = document.querySelector(".workbench-passage-card");
+        const box = card.getBoundingClientRect();
+        const q = document.querySelector("#paper-question-34");
+        const qBox = q.getBoundingClientRect();
+        const grid = q.querySelector(".option-grid");
+        return { position: getComputedStyle(card).position, overflowY: getComputedStyle(card).overflowY,
+          top: box.top, bottom: box.bottom, questionTop: qBox.top, questionBottom: qBox.bottom,
+          columns: getComputedStyle(grid).gridTemplateColumns.split(" ").length, options: grid.children.length };
+      });
+      assert.equal(metrics.options, 15);
+      assert.ok(metrics.columns >= 2);
+      assert.ok(metrics.questionTop >= 0 && metrics.questionBottom <= height);
+      if (width >= 960) {
+        assert.equal(metrics.position, "sticky");
+        assert.equal(metrics.overflowY, "auto");
+        assert.ok(Math.abs(metrics.top - 16) <= 1 && metrics.bottom <= height, JSON.stringify(metrics));
+        assert.ok(metrics.columns >= 3);
+        const right = await page.locator(".workbench-questions").evaluate((pane) => ({
+          position: pane.scrollTop, maximum: pane.scrollHeight - pane.clientHeight,
+        }));
+        assert.ok(right.position > 0 && Math.abs(right.position - right.maximum) <= 1, JSON.stringify(right));
+        const currentScroll = await page.evaluate(() => window.scrollY);
+        const leftScroll = await page.locator(".workbench-passage-text").evaluate((pane) => {
+          pane.scrollTop = 150;
+          return pane.scrollTop;
+        });
+        assert.ok(leftScroll > 0);
+        assert.equal(await page.evaluate(() => window.scrollY), currentScroll);
+        await page.locator(".workbench-passage-text").evaluate((pane) => { pane.scrollTop = 0; });
+      } else {
+        assert.equal(metrics.position, "static");
+        assert.equal(metrics.overflowY, "visible");
+        const jump = page.getByRole("button", { name: "查看原文" });
+        await jump.click();
+        const top = await page.locator("#passage-area").evaluate((node) => node.getBoundingClientRect().top);
+        assert.ok(top >= 0 && top < 60, String(top));
+        await page.locator("#paper-question-34").evaluate((question) => question.scrollIntoView({ block: "center" }));
+      }
+      const audit = await page.evaluate(inspectView, ".workbench-grid");
+      assert.ok(audit.overflow <= 1 && audit.localOverflow.length === 0 && audit.misses.length === 0, JSON.stringify(audit));
+      assert.match(await page.locator('.shared-bank [data-letter="A"]').innerText(), /26/);
+      assert.deepEqual(errors, []);
+      if (screenshots && [390, 1366].includes(width)) {
+        await page.screenshot({ path: join(screenshots, `workbench-cloze-${colorScheme}-${width}x${height}.png`) });
+        if (width === 390) {
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.screenshot({ path: join(screenshots, `workbench-sections-${colorScheme}-${width}x${height}.png`) });
+        }
+      }
+      checks++;
+    } finally { await context.close(); }
+  }
+  console.log(`Workbench sections: ${checks} desktop and mobile layout checks passed`);
+}
+
 async function main() {
   const site = serve();
   let browser;
@@ -237,6 +313,10 @@ async function main() {
     browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL,
       executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
     if (screenshots) await mkdir(screenshots, { recursive: true });
+    if (process.argv.includes("--workbench-sections")) {
+      await checkWorkbenchSections(browser, base);
+      return;
+    }
     for (const preset of presets) for (const scheme of schemes) for (const [width, height] of sizes) {
       const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme,
         isMobile: width < 920, hasTouch: width < 920, serviceWorkers: "block", reducedMotion: "reduce" });

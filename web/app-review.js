@@ -3,7 +3,7 @@
   "use strict";
 
   function create({ state, tools, allPapers, paperByKey, questionLookup, showToast, saveState, navigate,
-                    renderPage, escapeHtml, questionAiButtons, bindQuestionAI, openHighlight }) {
+                    renderPage, escapeHtml, questionAiButtons, bindQuestionAI, openHighlight, openQuestion }) {
     let mistakesTab = "mistakes";
     const phraseFilters = { color: "", paper: "", query: "" };
     let redo = null;
@@ -201,9 +201,15 @@
             <p>${escapeHtml(row.stem)}</p>
             ${row.explanation ? `<div class="explain-box">${escapeHtml(row.explanation)}</div>` : ""}
             ${row.options?.length ? questionAiButtons(escapeHtml(row.uid)) : ""}
+            ${row.paper_key && allPapers().some((paper) => paper.paper_key === row.paper_key) ?
+              `<button class="btn-quiet" type="button" data-open-question="${index}">查看原题</button>` : ""}
             ${row.wrong ? `<button class="btn-quiet" data-mistake-index="${index}">${row.resolved ? "恢复" : "标记为已掌握"}</button>` : ""}
           </article>`).join("") : '<p class="card muted">暂无符合筛选的记录。</p>';
         bindQuestionAI(result, rows);
+        for (const button of result.querySelectorAll("[data-open-question]")) button.onclick = () => {
+          const row = rows[Number(button.dataset.openQuestion)];
+          openQuestion(row.paper_key, row.uid);
+        };
         result.querySelectorAll("[data-mistake-index]").forEach((button) => {
           button.onclick = () => {
             const row = rows[Number(button.dataset.mistakeIndex)];

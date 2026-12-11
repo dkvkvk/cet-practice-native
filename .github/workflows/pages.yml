@@ -107,7 +107,9 @@ jobs:
       - name: Check direct audio and offline content using the built site
         env:
           VERBA_WEB_ROOT: web
-        run: node scripts/check-vocab-browser.cjs --direct-assets
+        run: |
+          node scripts/check-vocab-browser.cjs --direct-assets
+          node scripts/check-responsive-browser.cjs --workbench-sections
 
       - name: Setup Pages
         uses: actions/configure-pages@v6
