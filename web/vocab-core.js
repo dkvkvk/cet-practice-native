@@ -42,15 +42,85 @@
     return rows[a.length + 1][b.length + 1];
   }
 
+  function spellingDifference(expected, attempted, { ignoreCase = true, partial = false } = {}) {
+    const same = (a, b) => ignoreCase ? a.toLowerCase() === b.toLowerCase() : a === b;
+    const cells = Array.from({ length: expected.length + 1 }, () => []);
+    for (let i = 0; i <= expected.length; i++) {
+      for (let j = 0; j <= attempted.length; j++) {
+        if (!i && !j) { cells[i][j] = { cost: 0 }; continue; }
+        const options = [];
+        if (i && j) {
+          const equal = same(expected[i - 1], attempted[j - 1]);
+          options.push([i - 1, j - 1, equal ? "match" : "replace", Number(!equal)]);
+        }
+        if (i > 1 && j > 1 && same(expected[i - 2], attempted[j - 1]) && same(expected[i - 1], attempted[j - 2])) {
+          options.push([i - 2, j - 2, "swap", 1]);
+        }
+        if (i) options.push([i - 1, j, "missing", 1]);
+        if (j) options.push([i, j - 1, "extra", 1]);
+        cells[i][j] = options.reduce((best, [x, y, kind, cost]) => {
+          const total = cells[x][y].cost + cost;
+          return !best || total < best.cost ? { x, y, kind, cost: total } : best;
+        }, null);
+      }
+    }
+    let j = attempted.length;
+    let i = partial ? Math.min(j, expected.length) : expected.length;
+    if (partial) {
+      for (const candidate of [i + 1, i - 1]) {
+        if (cells[candidate]?.[j].cost < cells[i][j].cost) i = candidate;
+      }
+    }
+    const result = [];
+    while (i || j) {
+      const { x, y, kind } = cells[i][j];
+      result.push({ kind, expected: expected.slice(x, i), attempted: attempted.slice(y, j) });
+      [i, j] = [x, y];
+    }
+    return result.reverse();
+  }
+
+  function asciiLetters(word) {
+    let mask = 0;
+    for (let i = 0; i < word.length; i++) mask |= 1 << (word.charCodeAt(i) - 97);
+    return mask;
+  }
+
+  function moreLetters(mask, limit) {
+    while (mask && limit-- > 0) mask &= mask - 1;
+    return mask !== 0;
+  }
+
+  function shapeIndex(pool) {
+    const lengths = new Map();
+    for (const row of pool) {
+      if (typeof row?.term !== "string") continue;
+      const key = wordKey(row.term);
+      if (!/^[a-z]+$/.test(key)) continue;
+      if (!lengths.has(key.length)) lengths.set(key.length, []);
+      lengths.get(key.length).push({ row, key, letters: asciiLetters(key) });
+    }
+    return lengths;
+  }
+
   function similarWords(term, pool, limit = 5) {
     const key = wordKey(term);
     if (!/^[a-z]{3,}$/.test(key) || limit <= 0) return [];
     const maxDistance = key.length === 3 ? 1 : 2;
+    const indexed = pool instanceof Map;
+    const letters = indexed ? asciiLetters(key) : 0;
+    const candidates = indexed ? Array.from({ length: maxDistance * 2 + 1 }, (_, index) =>
+      pool.get(key.length - maxDistance + index) || []).flat() : pool;
     const ranked = new Map();
-    for (const row of pool) {
+    for (const item of candidates) {
+      const row = indexed ? item.row : item;
       if (typeof row?.term !== "string") continue;
-      const candidate = wordKey(row.term);
-      if (candidate === key || !/^[a-z]+$/.test(candidate) || Math.abs(candidate.length - key.length) > maxDistance) continue;
+      const candidate = indexed ? item.key : wordKey(row.term);
+      if (candidate === key) continue;
+      if (indexed) {
+        // One edit can add or remove at most one distinct letter.
+        if (moreLetters(letters & ~item.letters, maxDistance) || moreLetters(item.letters & ~letters, maxDistance)) continue;
+      } else if (!/^[a-z]+$/.test(candidate) || Math.abs(candidate.length - key.length) > maxDistance) continue;
       const previous = ranked.get(candidate);
       if (previous) {
         if (!previous.row.meaning && row.meaning) previous.row = row;
@@ -504,45 +574,56 @@
     }
   }
 
-  function srsForecast(cards, nowSeconds = Date.now() / 1000) {
-    const base = new Date(nowSeconds * 1000);
-    base.setHours(0, 0, 0, 0);
-    const localDay = (date) => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"),
-      String(date.getDate()).padStart(2, "0")].join("-");
-    const days = Array.from({ length: 7 }, (_, offset) => {
-      const date = new Date(base);
-      date.setDate(date.getDate() + offset);
-      return { day: localDay(date), count: 0 };
+  function reviewDays(nowSeconds) {
+    const date = new Date(nowSeconds * 1000);
+    date.setHours(0, 0, 0, 0);
+    return Array.from({ length: 8 }, () => {
+      const day = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"),
+        String(date.getDate()).padStart(2, "0")].join("-");
+      const start = date.getTime() / 1000;
+      date.setDate(date.getDate() + 1);
+      return { day, start };
     });
-    const tomorrow = new Date(base);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const tomorrowSec = tomorrow.getTime() / 1000;
+  }
+
+  function reviewStage(card) {
+    const stage = Math.max(0, Math.floor(Number(card?.stage) || 0));
+    return stage === 0 ? "new" : stage <= 2 ? "learning" : stage <= 4 ? "familiar" : "mastered";
+  }
+
+  function reviewQueue(cards, { day, stage, tag } = {}, nowSeconds = Date.now() / 1000) {
+    const days = reviewDays(nowSeconds);
+    const offset = day ? days.findIndex((entry) => entry.day === day) : 0;
+    if (offset < 0 || offset >= 7) return [];
+    const start = offset ? days[offset].start : -Infinity;
+    const end = days[offset + 1].start;
+    return (cards || []).filter((card) => {
+      const due = Number(card?.due) || 0;
+      if (stage && reviewStage(card) !== stage || tag && !card.tags?.includes(tag)) return false;
+      if (day) return due >= start && due < end;
+      return stage ? true : due <= nowSeconds;
+    }).sort((a, b) => (Number(a.due) || 0) - (Number(b.due) || 0));
+  }
+
+  function srsForecast(cards, nowSeconds = Date.now() / 1000) {
+    const boundaries = reviewDays(nowSeconds);
+    const days = boundaries.slice(0, 7).map(({ day }) => ({ day, count: 0 }));
     const result = { total: 0, new: 0, learning: 0, familiar: 0, mastered: 0, due_today: 0, next_7_days: days };
     for (const card of cards || []) {
       result.total += 1;
-      const stage = Math.max(0, Math.floor(Number(card?.stage) || 0));
-      if (stage === 0) result.new += 1;
-      else if (stage <= 2) result.learning += 1;
-      else if (stage <= 4) result.familiar += 1;
-      else result.mastered += 1;
+      result[reviewStage(card)] += 1;
       const due = Number(card?.due) || 0;
-      if (due < tomorrowSec) {
-        result.due_today += 1;
-        days[0].count += 1;
-      } else {
-        const target = new Date(due * 1000);
-        target.setHours(0, 0, 0, 0);
-        const offset = Math.round((target.getTime() - base.getTime()) / 86400000);
-        if (offset >= 1 && offset < 7) days[offset].count += 1;
-      }
+      const offset = boundaries.findIndex(({ start }, index) => index > 0 && due < start) - 1;
+      if (offset >= 0) days[offset].count += 1;
     }
+    result.due_today = days[0].count;
     return result;
   }
 
   root.VerbaVocabCore = {
-    similarWords, meaningChoices, rateQuick, srsForecast, CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
+    shapeIndex, similarWords, meaningChoices, rateQuick, srsForecast, reviewQueue, CHAPTER_SIZE, MAX_WORDS, MAX_DICT_BYTES, MASKS, METRICS, WRONG_DELAY, CORRECT_DELAY, SRS_RESET_ERRORS,
     isObject, validBookId, wordKey, textField, normalizeTags, mergeTags, tagsFromInput, tagsToInput, filterByTag, normalizeWord, dictionaryWords, parseWordList, wordListTsv,
     chapterCount, chapterWords, parseMirror, sourceUrls, canonicalBook, speechTerm, pronunciationUrl, spellingAnswer, maskedLetters,
-    clozeParts, clozeSentence, emptyMetrics, score, rateSpelling, SpellingRound,
+    clozeParts, clozeSentence, spellingDifference, emptyMetrics, score, rateSpelling, SpellingRound,
   };
 })(typeof window !== "undefined" ? window : globalThis);

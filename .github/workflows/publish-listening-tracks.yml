@@ -1,0 +1,43 @@
+name: Publish CET listening tracks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cet-listening-tracks-v1.5.0
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Download, verify and publish all 76 tracks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIO_PUBLIC_BASE_URL: ${{ secrets.AUDIO_PUBLIC_BASE_URL }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          gh release download cet-content-v1.5.0 --repo "$GITHUB_REPOSITORY" \
+            --pattern cet-listening-v1.5.0.zip --dir "$RUNNER_TEMP"
+          python scripts/publish-listening-tracks.py "$RUNNER_TEMP/cet-listening-v1.5.0.zip" \
+            --output "$RUNNER_TEMP/listening-tracks" --repo "$GITHUB_REPOSITORY" --publish --sync-r2
+      - name: Commit the verified manifest
+        run: |
+          git add web/listening-manifest.json
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore(web): update verified CET listening manifest'
+          git push origin "HEAD:$GITHUB_REF"

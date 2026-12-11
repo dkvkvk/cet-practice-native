@@ -19,7 +19,7 @@
       hideCollector: hide,
     });
     const collect = () => {
-      if (root.querySelector("dialog[open]")) return;
+      if (!panel.isConnected || document.querySelector("dialog[open]")) return;
       const selection = window.getSelection();
       if (!selection.rangeCount || selection.isCollapsed) {
         if (!panel.contains(document.activeElement)) hide();
@@ -112,6 +112,10 @@
     root.scanSelection = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(collect);
+    };
+    return () => {
+      cancelAnimationFrame(frame);
+      hide();
     };
   }
 

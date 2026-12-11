@@ -1,0 +1,537 @@
+{
+  "version": 1,
+  "tracks": {
+    "2015-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2015-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2015-06-set1.m4a",
+      "bytes": 12348800,
+      "duration": 1537.858,
+      "sha256": "ef699494587bb663c23b2fddae676b905829265253bb6dac696e246fe24b7900"
+    },
+    "2015-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2015-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2015-06-set2.m4a",
+      "bytes": 11374658,
+      "duration": 1511.364,
+      "sha256": "fb8ff08ebe551e6ffa5209893f56127eea1d148c4470ea41bec1cb26e856c0bf"
+    },
+    "2015-06/第3套/听力/听力音频.m4a": {
+      "filename": "cet6-2015-06-set3.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2015-06-set3.m4a",
+      "bytes": 10320488,
+      "duration": 1521.488,
+      "sha256": "430ab5329b2676876277e84ad8f04cbacf52d0f8189a1928c264b5905d1507fd"
+    },
+    "2015-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2015-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2015-12-set1.m4a",
+      "bytes": 13571359,
+      "duration": 1635.08,
+      "sha256": "e71e740f78f68fdeb6e3e10b4de854fbf858f72ae84aacd55effa029b2d7218e"
+    },
+    "2015-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2015-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2015-12-set2.m4a",
+      "bytes": 13509256,
+      "duration": 1674.089,
+      "sha256": "c05addede3b3e54f680eb4b9bd049711707925ca12cb036838dfd74737667316"
+    },
+    "2015-12/第3套/听力/听力音频.m4a": {
+      "filename": "cet6-2015-12-set3.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2015-12-set3.m4a",
+      "bytes": 13689720,
+      "duration": 1633.292,
+      "sha256": "c36dfed55426ca2be572d7aa71597d1ea6d1859d3cc08341feb1ee910585f088"
+    },
+    "2016-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2016-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2016-06-set1.m4a",
+      "bytes": 13249678,
+      "duration": 1576.612,
+      "sha256": "d7bb4bc730ffd317d925253a626a3ec2879da189b65c5ca6e9298dc5c978c5f2"
+    },
+    "2016-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2016-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2016-06-set2.m4a",
+      "bytes": 11210450,
+      "duration": 1633.384,
+      "sha256": "5e95e6401a2be2171962285846e80496749a779ff46bff0121f490c379dae916"
+    },
+    "2016-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2016-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2016-12-set1.m4a",
+      "bytes": 12592973,
+      "duration": 1617.432,
+      "sha256": "e3abd5fe0e43eb0c771ba5ae9055a915f5add866685dd21c98db2fa53ba5cf01"
+    },
+    "2016-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2016-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2016-12-set2.m4a",
+      "bytes": 11497715,
+      "duration": 1675.552,
+      "sha256": "e92c97a826e0b1213a0e6eafc277ea58e6cc221d80e0417715ea00e11d817a9c"
+    },
+    "2017-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2017-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2017-06-set1.m4a",
+      "bytes": 12570645,
+      "duration": 1607.819,
+      "sha256": "f99b706dbef333614b7af5f823e425036b05213d1a71aef7a9a13ee7f1b8545f"
+    },
+    "2017-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2017-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2017-06-set2.m4a",
+      "bytes": 11713516,
+      "duration": 1677.711,
+      "sha256": "738e06c6c651049282e90731f95159dd84ab29a7160e51d0cc877be22b6e7bff"
+    },
+    "2017-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2017-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2017-12-set1.m4a",
+      "bytes": 11476973,
+      "duration": 1601.736,
+      "sha256": "0d1764b324c2abd52796786c705a560fbb502abb47747106b4216b913603755e"
+    },
+    "2017-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2017-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2017-12-set2.m4a",
+      "bytes": 11334506,
+      "duration": 1625.792,
+      "sha256": "df33c1839938868eccc25bbf4bdb7fa35b085232e8f9d3a9d3122b973edeb647"
+    },
+    "2018-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2018-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2018-06-set1.m4a",
+      "bytes": 13837735,
+      "duration": 1650.753,
+      "sha256": "9bd5b0e6f82e76805ce1ca6b9cdd181d9387194b3cfbc2eeed564bdc7445895a"
+    },
+    "2018-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2018-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2018-06-set2.m4a",
+      "bytes": 11408901,
+      "duration": 1651.566,
+      "sha256": "7e7b4e5f60bd40572be56dccac5b1169c5c79424df8a2f0444e8088969afe515"
+    },
+    "2018-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2018-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2018-12-set1.m4a",
+      "bytes": 13484264,
+      "duration": 1616.202,
+      "sha256": "456b5d65a4414e192e3fcf6d75dc4a183540287419797c37eab792c06b2795cf"
+    },
+    "2018-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2018-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2018-12-set2.m4a",
+      "bytes": 10739798,
+      "duration": 1580.466,
+      "sha256": "784de2547739978e346ee2bd7b23299cb2f43c52ca476b1108edd3eda0dd5a67"
+    },
+    "2019-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2019-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2019-06-set1.m4a",
+      "bytes": 13566082,
+      "duration": 1652.216,
+      "sha256": "c781ce8d2449c34878bd890cd2ed56ba85844f29abcce7e5081cb4eb65e9bae7"
+    },
+    "2019-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2019-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2019-06-set2.m4a",
+      "bytes": 11482099,
+      "duration": 1671.117,
+      "sha256": "a03414cf749010566a004ec970bc0071d667dea5aa0480e8d7016134cea4a66b"
+    },
+    "2019-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2019-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2019-12-set1.m4a",
+      "bytes": 13493268,
+      "duration": 1682.936,
+      "sha256": "6798fa67040e1936dd545fbb2e7acb05c7ac00bcb0fe661bc41425cd9eb08e93"
+    },
+    "2019-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2019-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2019-12-set2.m4a",
+      "bytes": 11312475,
+      "duration": 1682.866,
+      "sha256": "5966547937df1c063721315babe0293de958f9c95dd7de305abf0fa48adca2ae"
+    },
+    "2020-07/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2020-07-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2020-07-set1.m4a",
+      "bytes": 13493403,
+      "duration": 1612.231,
+      "sha256": "ead2ab370c7c13891a850e91f29494a9a7654a1153e96c1b93fce342b3f435fd"
+    },
+    "2020-09/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2020-09-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2020-09-set1.m4a",
+      "bytes": 13095977,
+      "duration": 1576.101,
+      "sha256": "1ef8d9b0992545f42cf8bd0d54ab4abec77b54b99dcc220a7f9c1c0fee577f65"
+    },
+    "2020-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2020-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2020-12-set1.m4a",
+      "bytes": 12614522,
+      "duration": 1540.551,
+      "sha256": "a962d34562d30598f20895607173cc8997c4289a607bceb45c8f15220e0b1992"
+    },
+    "2020-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2020-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2020-12-set2.m4a",
+      "bytes": 10764486,
+      "duration": 1600.25,
+      "sha256": "8801930e558fd362007591cdc5047d3f9b7a7296df605476bb444cc752d3f02c"
+    },
+    "2021-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2021-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2021-06-set1.m4a",
+      "bytes": 14415117,
+      "duration": 1690.18,
+      "sha256": "3734fd7b2e9fa9b5ce241196c1cf9fe5c4e8a2168442e44a11cf485fd9e0d640"
+    },
+    "2021-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2021-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2021-06-set2.m4a",
+      "bytes": 11671978,
+      "duration": 1702.185,
+      "sha256": "7347619c0747a5aa411d267fd0f717af1d63155fed67fda148e4e2675d89b2a7"
+    },
+    "2021-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2021-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2021-12-set1.m4a",
+      "bytes": 10361326,
+      "duration": 1576.124,
+      "sha256": "ee62b5508f8c9036285b7e98eab7f7f91c5bd1d0b738b450d38b55b76bd7cb21"
+    },
+    "2021-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2021-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2021-12-set2.m4a",
+      "bytes": 10461677,
+      "duration": 1617.618,
+      "sha256": "1af2c64cda247ea876c41da31b413136e87ca55db146730019ab0817c023d1b5"
+    },
+    "2022-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2022-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2022-06-set1.m4a",
+      "bytes": 10791196,
+      "duration": 1707.944,
+      "sha256": "04d3687835a17aa954254f658c09bc18b8106ccdeba07582db2f71fa2fd12dce"
+    },
+    "2022-09/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2022-09-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2022-09-set1.m4a",
+      "bytes": 13568344,
+      "duration": 1633.872,
+      "sha256": "18639d91bc4d8b77dae9b6329dd17f1685896bddc05adbbfbbc838e04c0ba9f8"
+    },
+    "2022-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2022-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2022-12-set1.m4a",
+      "bytes": 13685548,
+      "duration": 1635.66,
+      "sha256": "401f448d7f1ef337d9c9f18f190ad48f07a854866f479bc887ff517f0613d11c"
+    },
+    "2022-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2022-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2022-12-set2.m4a",
+      "bytes": 11209118,
+      "duration": 1586.062,
+      "sha256": "a0b174f147e50f07ce0f4fdef55ea20ecab1c124506b4702f80311f1132eed15"
+    },
+    "2023-03/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2023-03-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2023-03-set1.m4a",
+      "bytes": 10606707,
+      "duration": 1575.079,
+      "sha256": "3b5de2b266ba2dcdd1ef1d3456236cd714313ee7c510930bbebe73e24007d49a"
+    },
+    "2023-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2023-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2023-06-set1.m4a",
+      "bytes": 13827877,
+      "duration": 1652.843,
+      "sha256": "f9497f9d523ae59d52f6b2e09ff3239f245872b044c2f3320b12b3f4ff9ebec4"
+    },
+    "2023-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2023-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2023-06-set2.m4a",
+      "bytes": 11168117,
+      "duration": 1653.145,
+      "sha256": "fa6f36f8d92af0c28c19aba2609701d31617142e5e8db0df7ac06d70639caef2"
+    },
+    "2023-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2023-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2023-12-set1.m4a",
+      "bytes": 13071508,
+      "duration": 1564.839,
+      "sha256": "2788a47446b951911976807448440e18e2957b7db1b8cabc9491a0d7ceea057b"
+    },
+    "2023-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2023-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2023-12-set2.m4a",
+      "bytes": 10432282,
+      "duration": 1564.189,
+      "sha256": "e6bcd3c6edc429b8542e63332a598a6d82a5f6e4c0543722a37622628fbb589d"
+    },
+    "2024-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2024-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2024-06-set1.m4a",
+      "bytes": 10864604,
+      "duration": 1619.453,
+      "sha256": "762f47da06039884b86e82102e6552d5343c56afcba7b3188c0c482cf38884ff"
+    },
+    "2024-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2024-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2024-06-set2.m4a",
+      "bytes": 10651465,
+      "duration": 1548.516,
+      "sha256": "e48c7a3805f831b6a7d847ddb1e1e825ed0788033eaa13926fc4f23aa7a5ddc4"
+    },
+    "2024-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2024-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2024-12-set1.m4a",
+      "bytes": 13961602,
+      "duration": 1664.848,
+      "sha256": "c02e4640bd66e0a92180512eb15c086e971ce6db022c8ef9c555257c6903e0b3"
+    },
+    "2024-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2024-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2024-12-set2.m4a",
+      "bytes": 10892219,
+      "duration": 1639.654,
+      "sha256": "9ebd042e8c6a4f36530ebfe779e5973b9135d3808fc9f17d927d0a6c31822cbe"
+    },
+    "2025-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2025-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2025-06-set1.m4a",
+      "bytes": 13154083,
+      "duration": 1558.059,
+      "sha256": "e69117f348b10e9f0b065f705e5a46ec1d12ed720063228c33b6109e5636abad"
+    },
+    "2025-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2025-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2025-06-set2.m4a",
+      "bytes": 10572821,
+      "duration": 1567.718,
+      "sha256": "2c04c33dfb488ae53c74f3b49d1510c2cb696fca288f3137198a74bea6f1d4a1"
+    },
+    "2025-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2025-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2025-12-set1.m4a",
+      "bytes": 10025968,
+      "duration": 1543.245,
+      "sha256": "785fe84061c7d29c1a144262889ff09bd7869c2895477a1c3ec4172251b1ba1d"
+    },
+    "2025-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2025-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2025-12-set2.m4a",
+      "bytes": 10174722,
+      "duration": 1554.413,
+      "sha256": "9b7dfe31020f4ad6807659ee96a1738396ef8fa1eb961eadda54dc9d69e3c978"
+    },
+    "2026-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet6-2026-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2026-06-set1.m4a",
+      "bytes": 12642062,
+      "duration": 1495.806,
+      "sha256": "b9ba300ec9d247461e61f1568e1ec4dcf3bbee9953876f96160ff3b924216748"
+    },
+    "2026-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet6-2026-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet6-2026-06-set2.m4a",
+      "bytes": 12905471,
+      "duration": 1587.409,
+      "sha256": "71dfd29a2dba9f4517475750a0795a0c28b244ed574805c8fac773311af63e5a"
+    },
+    "cet4/2020-07/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2020-07-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2020-07-set1.m4a",
+      "bytes": 12041488,
+      "duration": 1440.798,
+      "sha256": "e4f4af8c61f0288ad0406d9b06e1476ed7a91077d55e8dc773fccfb764cd016f"
+    },
+    "cet4/2020-09/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2020-09-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2020-09-set1.m4a",
+      "bytes": 11872869,
+      "duration": 1426.982,
+      "sha256": "2e314fe1419ce892cec89dcd8933af37e8a75a9d201e2322ab79ef23f2050bdb"
+    },
+    "cet4/2020-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2020-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2020-12-set1.m4a",
+      "bytes": 9279486,
+      "duration": 1391.967,
+      "sha256": "81c8c3dca1d55a5c5f4ceebf5a1d7993117f3304c24931f19b0864749baefbc3"
+    },
+    "cet4/2020-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2020-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2020-12-set2.m4a",
+      "bytes": 8461483,
+      "duration": 1378.22,
+      "sha256": "0dab4016c4b3ded790f95ae1a38a4bf1aff3c0cdae704b00b28727d0a7cd278d"
+    },
+    "cet4/2021-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2021-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2021-06-set1.m4a",
+      "bytes": 11544222,
+      "duration": 1381.657,
+      "sha256": "ceddb28a7d036edabd455026b5e33e85c115a2f2978206d9805cb2fb31a34c0b"
+    },
+    "cet4/2021-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2021-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2021-06-set2.m4a",
+      "bytes": 11958878,
+      "duration": 1424.149,
+      "sha256": "5065be01616e7cfe5a48abe21b29399122f0b00de77ec6bae161001b2c0d6456"
+    },
+    "cet4/2021-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2021-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2021-12-set1.m4a",
+      "bytes": 11834928,
+      "duration": 1416.255,
+      "sha256": "19962f23b67e31909830d8394dea118d659a94d8793500becf35991fab37352b"
+    },
+    "cet4/2021-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2021-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2021-12-set2.m4a",
+      "bytes": 11957816,
+      "duration": 1417.021,
+      "sha256": "b7064acb36b1678335b526f80c56930e61d6744db94f892e014a8b8ab92d230d"
+    },
+    "cet4/2022-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2022-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2022-06-set1.m4a",
+      "bytes": 11199908,
+      "duration": 1539.947,
+      "sha256": "fdf79aa414168bcb939bf7116a25f0fcde7cdea4cc21d3c21532fc14c64a20e9"
+    },
+    "cet4/2022-09/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2022-09-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2022-09-set1.m4a",
+      "bytes": 12667849,
+      "duration": 1497.385,
+      "sha256": "b55833df0f2bde6c149bf66b4ca38132582a17f7fed9c4f70bf273324786edd8"
+    },
+    "cet4/2022-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2022-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2022-12-set1.m4a",
+      "bytes": 11742707,
+      "duration": 1411.471,
+      "sha256": "a627c542591ccac1880dffed0001ec47c9d939baae19e0782451ce6ea04b7569"
+    },
+    "cet4/2022-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2022-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2022-12-set2.m4a",
+      "bytes": 8413971,
+      "duration": 1364.544,
+      "sha256": "9d569be98e4b8fe59ded47d09566f7f58a4cb79439ad51e62cce396be3b948f8"
+    },
+    "cet4/2023-03/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2023-03-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2023-03-set1.m4a",
+      "bytes": 8706537,
+      "duration": 1389.505,
+      "sha256": "ae9bc39cab536349b435a4c51969d42b9bd928b43a52ae47705b176c28bf0e6a"
+    },
+    "cet4/2023-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2023-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2023-06-set1.m4a",
+      "bytes": 11950177,
+      "duration": 1432.253,
+      "sha256": "7580379dd6b65237853be92ecf7c4e2910a66a0fe5ff1a758ce5f0badf7c7234"
+    },
+    "cet4/2023-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2023-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2023-06-set2.m4a",
+      "bytes": 12043960,
+      "duration": 1426.611,
+      "sha256": "6688c98267f914e24095c1be45749f4f872efa93e1469f19563e68df7e785db1"
+    },
+    "cet4/2023-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2023-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2023-12-set1.m4a",
+      "bytes": 11985841,
+      "duration": 1413.143,
+      "sha256": "21610ecd20b69145791a11f586479dfd2269f95a58922c7f0668d0b0817f7614"
+    },
+    "cet4/2023-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2023-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2023-12-set2.m4a",
+      "bytes": 11785834,
+      "duration": 1417.091,
+      "sha256": "84dba2a5ff321677589f4cfd0292c51e7905fbf73d7b6f0864c1e871a0f84f47"
+    },
+    "cet4/2024-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2024-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2024-06-set1.m4a",
+      "bytes": 8675900,
+      "duration": 1409.869,
+      "sha256": "a64475b9a928f2ea64cbdb8361635457227e145032a4039f12f5a078e886b893"
+    },
+    "cet4/2024-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2024-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2024-06-set2.m4a",
+      "bytes": 8507569,
+      "duration": 1398.491,
+      "sha256": "ed8ecf19cd87ad4df7c37f34abbfb623143724f95781a1fd3034c6736d0b2eed"
+    },
+    "cet4/2024-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2024-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2024-12-set1.m4a",
+      "bytes": 11932925,
+      "duration": 1427.749,
+      "sha256": "06b857039d4540ba29fc65d786c543e273aaab1cbc4b97e8d0278719f530180a"
+    },
+    "cet4/2024-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2024-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2024-12-set2.m4a",
+      "bytes": 8530516,
+      "duration": 1422.385,
+      "sha256": "e90eb5d180a2e77c9a6df7d9ea2b60816d7f3c7ae958e758737b2e8b093f7f00"
+    },
+    "cet4/2025-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2025-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2025-06-set1.m4a",
+      "bytes": 11991608,
+      "duration": 1415.883,
+      "sha256": "c0acf16a9ff3d052e6919a3f20abc8ebed0071e7086179577a62dd1aa3d97005"
+    },
+    "cet4/2025-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2025-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2025-06-set2.m4a",
+      "bytes": 8912122,
+      "duration": 1425.612,
+      "sha256": "5d3e596f6e1de476ebe3a76408dc073aa980cf7526e0751152b3c1db62e7c680"
+    },
+    "cet4/2025-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2025-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2025-12-set1.m4a",
+      "bytes": 7914153,
+      "duration": 1369.025,
+      "sha256": "599e1789f2331b5d29fcc847f19f1279eae6543d8fd962b2524f7064b6d0efd4"
+    },
+    "cet4/2025-12/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2025-12-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2025-12-set2.m4a",
+      "bytes": 9304076,
+      "duration": 1423.987,
+      "sha256": "d899243c7df67b0966852f792b666d98594f125e1bfb31d9a7837c8ea2a4e8f3"
+    },
+    "cet4/2026-06/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2026-06-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2026-06-set1.m4a",
+      "bytes": 11979284,
+      "duration": 1430.14,
+      "sha256": "f7c081e11b6f6d1b47d2488bc4c9525c153b60dfea7681a2405be675562001e7"
+    },
+    "cet4/2026-06/第2套/听力/听力音频.m4a": {
+      "filename": "cet4-2026-06-set2.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2026-06-set2.m4a",
+      "bytes": 11488833,
+      "duration": 1403.577,
+      "sha256": "f1bd419276e07a00ff26ee1519b3e03e50e6fe68acdd2622404566e7b9202ecb"
+    }
+  }
+}

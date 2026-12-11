@@ -1,7 +1,7 @@
 // Vocabulary library implementation.
 (function (root) {
   "use strict";
-  function methods({ core, scores, addWords, searchWords, editWord, deleteWord, LIBRARY_PAGE_SIZE }) {
+  function methods({ core, scores, addWords, editWord, deleteWord, LIBRARY_PAGE_SIZE }) {
     return {
       toggleLibrary() {
         this.restoreToken += 1;
@@ -98,7 +98,7 @@
             this.notice(error.message);
           }
         };
-        this.el("vocab-library-results").onclick = (event) => {
+        this.el("vocab-library-results").onclick = async (event) => {
           const button = event.target.closest("button[data-vocab-card]");
           if (!button) return;
           const key = button.dataset.vocabCard;
@@ -107,7 +107,7 @@
           if (button.dataset.action === "edit") {
             this.loadEditor(card);
             this.el("vocab-edit-term").focus();
-          } else if (window.confirm("删除词卡「" + card.term + "」？")) {
+          } else if (await window.VerbaExperience.ask({ title: "删除词卡", message: "删除词卡「" + card.term + "」？", trigger: button })) {
             deleteWord(this.snapshot.vocabulary, key);
             if (this.editing === key) this.loadEditor(null);
             this.wordsChanged("已删除词条。");
@@ -175,8 +175,22 @@
         this.showSimilar(this.el("vocab-editor-similar"), card);
       },
 
+      personalIndex() {
+        const cards = this.snapshot.vocabulary;
+        if (this.libraryIndex?.cards !== cards || this.libraryIndex.rows.length !== cards.length) {
+          const rows = cards.map((card) => ({ card, term: core.wordKey(card.term), meaning: core.wordKey(card.meaning || "") }));
+          const tags = [...new Set(cards.flatMap((card) => card.tags || []))].sort();
+          this.libraryIndex = { cards, rows, tags };
+        }
+        return this.libraryIndex;
+      },
+
       filteredLibrary() {
-        return searchWords(this.paperRows(this.libraryPaper), this.libraryQuery, this.libraryTag);
+        const query = core.wordKey(this.libraryQuery);
+        const tag = this.libraryTag;
+        const paper = this.libraryPaper;
+        return this.personalIndex().rows.filter(({ card, term, meaning }) => (term.includes(query) || meaning.includes(query))
+          && (!tag || card.tags?.includes(tag)) && (!paper || card.contexts?.some((row) => row.paper_key === paper))).map(({ card }) => card);
       },
 
       bindBatch() {
@@ -209,9 +223,11 @@
           const rows = selected().map((row) => scores.projectWord(this.study, row));
           if (rows.length) window.VerbaStudyTools.download(window.VerbaStudyTools.wordExport(rows, "tsv", this.libraryPaper), "verba-folio-words.tsv");
         };
-        this.el("vocab-batch-delete").onclick = () => {
+        this.el("vocab-batch-delete").onclick = async (event) => {
           const keys = new Set(selected().map((row) => core.wordKey(row.term)));
-          if (!keys.size || !window.confirm("删除选中的 " + keys.size + " 张词卡？")) return;
+          if (!keys.size || !await window.VerbaExperience.ask({
+            title: "批量删除词卡", message: "删除选中的 " + keys.size + " 张词卡？", trigger: event.currentTarget,
+          })) return;
           this.snapshot.vocabulary = this.snapshot.vocabulary.filter((row) => !keys.has(core.wordKey(row.term)));
           this.selectedWords.clear();
           this.loadEditor(null);
@@ -244,7 +260,7 @@
 
       renderLibraryRows() {
         const tagPicker = this.el("vocab-library-tag");
-        const tags = [...new Set(this.snapshot.vocabulary.flatMap((row) => row.tags || []))].sort();
+        const { tags } = this.personalIndex();
         if (!tags.includes(this.libraryTag)) this.libraryTag = "";
         if (JSON.stringify(tags) !== tagPicker.dataset.tags) {
           tagPicker.replaceChildren(new Option("全部标签", ""), ...tags.map((tag) => new Option(tag, tag)));

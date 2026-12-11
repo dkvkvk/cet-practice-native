@@ -4,17 +4,33 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>素笺研习 · Verba Folio</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:ital,wght@0,400;0,600;1,400&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&family=Lora:ital,wght@0,400;0,600;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=Noto+Serif+SC:wght@500;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap"
-    rel="stylesheet"
-  />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#f6f4ef" />
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      let preset, mode;
+      try {
+        [preset, mode] = (localStorage.getItem("verba_folio_appearance_v1") || "").split(":");
+        if (!mode) {
+          const saved = JSON.parse(localStorage.getItem("verba_folio_web_state_v1") || "null");
+          preset = saved?.preset;
+          mode = saved?.snapshot?.vocab_study?.settings?.theme_mode?.value ?? (saved?.dark ? "dark" : "system");
+        }
+      } catch {}
+      if (["oxford", "modern", "notebook"].includes(preset)) root.dataset.preset = preset;
+      root.dataset.theme = ["light", "dark"].includes(mode) ? mode : prefersDark ? "dark" : "light";
+      document.querySelector('meta[name="theme-color"]').content = root.dataset.theme === "dark" ? "#15191f" : "#f6f4ef";
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles-tokens.css" />
+  <link rel="stylesheet" href="./styles-base.css" />
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles-responsive.css" />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./pwa-icon-192.png" />
-  <meta name="theme-color" content="#f6f4ef" />
 </head>
 <body>
   <div class="app-shell">
@@ -33,7 +49,7 @@
         </select>
       </div>
 
-      <nav class="nav-list" id="nav-list">
+      <nav class="nav-list" id="nav-list" aria-label="研习栏目">
         <div class="nav-section">研习</div>
         <button class="nav-item active" data-page="today">今日日课</button>
         <button class="nav-item" data-page="vocab">拾词温故</button>
@@ -73,8 +89,8 @@
 
     <div class="main-wrap">
       <header class="mobile-bar">
-        <button id="menu-toggle" class="btn-quiet" type="button">☰ 栏目</button>
-        <span class="mobile-brand">素笺研习 · Verba Folio</span>
+        <button id="menu-toggle" class="btn-quiet" type="button" aria-controls="sidebar" aria-expanded="false">☰ 栏目</button>
+        <span class="mobile-brand">素笺研习<span class="mobile-brand-en"> · Verba Folio</span></span>
         <button id="quick-sync-btn" class="btn-quiet" data-quick-sync type="button">云端互通</button>
         <button class="btn-quiet mobile-tool" data-commands type="button" aria-label="打开命令面板" aria-haspopup="dialog">⌕</button>
         <button class="btn-quiet mobile-tool" data-ambient type="button" aria-label="专注白噪音" aria-haspopup="dialog">♫</button>
@@ -86,6 +102,13 @@
         <button class="btn-secondary" type="button" data-zen-toggle>退出沉浸</button>
         <button class="btn-quiet" type="button" data-focus aria-haspopup="dialog">番茄钟</button>
         <button class="btn-quiet" type="button" data-ambient aria-haspopup="dialog">专注音</button>
+      </div>
+      <div id="storage-warning" class="storage-warning" hidden>
+        <span role="alert"></span>
+        <div class="row">
+          <button type="button" class="btn-secondary" data-storage-retry>重试保存</button>
+          <button type="button" class="btn-secondary" data-storage-export>导出备份</button>
+        </div>
       </div>
       <main id="page-root" class="page-root"></main>
     </div>
@@ -156,6 +179,9 @@
   </dialog>
 
   <script src="./sample-papers.js"></script>
+  <script src="./assets-config.js"></script>
+  <script src="./web-content.js"></script>
+  <script src="./date-field.js"></script>
   <script src="./vocab-core.js"></script>
   <script src="./study-tools.js"></script>
   <script src="./paper-builder.js"></script>
@@ -168,16 +194,29 @@
   <script src="./focus-timer.js"></script>
   <script src="./palette.js"></script>
   <script src="./listening.js"></script>
+  <script src="./sync-envelope.js"></script>
+  <script src="./sync-merge.js"></script>
+  <script src="./sync-providers.js"></script>
   <script src="./sync.js"></script>
   <script src="./sync-page.js"></script>
   <script src="./highlights.js"></script>
   <script src="./word-collector.js"></script>
   <script src="./vocab-library.js"></script>
   <script src="./vocab-quick.js"></script>
+  <script src="./workbench-reading.js"></script>
+  <script src="./workbench-writing.js"></script>
   <script src="./workbench-page.js"></script>
   <script src="./vocab-sheets.js"></script>
+  <script src="./vocab-books.js"></script>
+  <script src="./vocab-typing.js"></script>
   <script src="./vocab-page.js"></script>
   <script src="./guide.js"></script>
+  <script src="./app-appearance.js"></script>
+  <script src="./app-router.js"></script>
+  <script src="./app-review.js"></script>
+  <script src="./app-analytics.js"></script>
+  <script src="./app-assistant.js"></script>
+  <script src="./state-storage.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

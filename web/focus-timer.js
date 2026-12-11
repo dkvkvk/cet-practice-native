@@ -125,7 +125,20 @@
         if (button.closest("#zen-toolbar")) button.textContent = running ? button.title : "番茄钟";
       }
     }
-    const update = () => { timer.tick(); paint(); };
+    let wake = null;
+    const cancelWake = () => {
+      platform.clearTimeout(wake);
+      wake = null;
+    };
+    const update = () => {
+      cancelWake();
+      timer.tick();
+      paint();
+      if (timer.deadline === null) return;
+      const remaining = timer.remaining();
+      const delay = document.hidden ? remaining : remaining % 1000 || Math.min(1000, remaining);
+      wake = platform.setTimeout(update, Math.max(1, Math.ceil(delay)));
+    };
     const open = (event) => {
       if (dialog.open) return;
       settings();
@@ -154,8 +167,9 @@
       settings();
       update();
     };
-    platform.setInterval(update, 250);
     document.addEventListener("visibilitychange", update);
+    platform.addEventListener("pagehide", cancelWake);
+    platform.addEventListener("pageshow", update);
     return { open };
   }
 

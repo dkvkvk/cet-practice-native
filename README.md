@@ -39,7 +39,7 @@
 
 ## 安装与首次使用
 
-1. **网页端即开即用**：直接访问 [在线网页版](https://dkvkvk.github.io/verba-folio/)（支持安装为离线 PWA），内置精选精读样卷、听力逐句听写与完整生词温故体验。
+1. **网页端即开即用**：打开 [在线网页版](https://dkvkvk.github.io/verba-folio/) 即可按套加载完整真题、在线精听和练习词书，也可安装为离线 PWA。
 2. **Windows 原生桌面版**：在 Releases 的 **Assets** 中下载 `CET-Practice-Setup-…-win-x64.exe`，双击安装。程序自带运行组件，无需另外安装 Python 或登录 GitHub。[最新发布](https://github.com/dkvkvk/verba-folio/releases/latest)
 3. 从开始菜单打开「素笺研习」。首次启动会弹出「使用指引」，带你选择考试、准备题库并认识各个功能（之后可在「书斋设置 → 关于与更新 → 使用指引」再次打开）。背单词可直接开始；练习完整真题只需在「试卷库」点「下载题库」（首次约 23 MiB），听力在第一次播放时按套下载并缓存。
 
@@ -170,7 +170,19 @@ export default { async fetch(req, env) {
 
 ## 弱网与离线素材
 
-下载中断时，程序会在当次任务中续传。主素材源不可用时，自动尝试原作者的同版本发布包，文件通过 SHA-256 校验后才会进入缓存。两个线上来源都托管在 GitHub。[原作者备用源](https://github.com/o-Sakurajimamai-o/cet-practice/releases/tag/v1.5.0)
+- **网页版**打开试卷即可播放，网络较慢时会自动换源。想断网听这一套，点「离线缓存本套」。
+- 真题、题图和 12 本词书在打开或选择后按需读取并自动缓存。
+
+<details>
+<summary>仅部署站点时需要的音频设置</summary>
+
+- 已有公开音频 CDN 时，只需在仓库 Actions Secrets 设置 `AUDIO_PUBLIC_BASE_URL`，如 `https://audio.example.com/`。Pages 构建会将这个公开地址写入听力清单，所有访客共用。
+- 需要自动同步到 R2 时，再设置 `R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。分轨发布和 Pages 构建均可同步；文件已匹配时会直接跳过。R2 对象以清单中的文件名写入桶根目录。公开地址应映射到这些文件。
+- 使用 R2 跨域离线缓存时，为站点域名启用 GET CORS。个人用户有特殊需要时，可在「书斋设置 → 高级设置」填写 HTTPS 目录或 `https://proxy.example.com/?url={url}` 模板，也可查看和清理缓存。 [Cloudflare R2 CORS 设置](https://developers.cloudflare.com/r2/buckets/cors/)
+
+</details>
+
+Windows 桌面版下载中断时会在当次任务中续传。主素材源不可用时，自动尝试原作者的同版本发布包，文件通过 SHA-256 校验后才会进入缓存。[原作者备用源](https://github.com/o-Sakurajimamai-o/cet-practice/releases/tag/v1.5.0)
 
 可以提前保存以下 ZIP。断网时打开「设置与备份 → 选择本地素材包」，直接选择 ZIP 并保留文件原位置。也可选择原作者同版本的 Windows `NoAudio` 或 `WithAudio` ZIP。
 

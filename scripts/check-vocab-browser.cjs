@@ -1,5 +1,6 @@
 // Run with Playwright installed. Set PLAYWRIGHT_ENGINE=webkit or point PLAYWRIGHT_CHROMIUM_EXECUTABLE to an installed Chromium browser.
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { createServer } = require("node:http");
 const { readFile, mkdir } = require("node:fs/promises");
 const { join, resolve } = require("node:path");
@@ -11,6 +12,7 @@ const files = {
   ".html": "text/html", ".js": "text/javascript", ".json": "application/json",
   ".css": "text/css", ".tsv": "text/plain", ".svg": "image/svg+xml", ".png": "image/png",
   ".webmanifest": "application/manifest+json",
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".m4a": "audio/mp4",
 };
 const sourceRows = [
   { name: "echo", trans: ["回声"], usphone: "ˈekoʊ", ukphone: "ˈekəʊ", rawTestMarker: "never-sync-raw" },
@@ -107,14 +109,29 @@ function server() {
       });
       return;
     }
-    if (pathname !== "/" && !/^\/[a-z0-9.-]+\.(html|js|css|json|tsv|svg|png|webmanifest)$/i.test(pathname)) {
+    const topLevel = /^\/[a-z0-9.-]+\.(html|js|css|json|tsv|svg|png|webmanifest)$/i.test(pathname);
+    const content = /^\/content\/(?:(?:papers|images|dicts|audio)\/)?[a-z0-9_-]+\.(json|png|jpe?g|gif|webp|m4a)$/i.test(pathname);
+    if (pathname !== "/" && !topLevel && !content) {
       response.writeHead(404).end();
       return;
     }
     const filename = pathname === "/" ? "index.html" : pathname.slice(1);
     try {
-      let data = await readFile(filename === "words.tsv" && !process.env.VERBA_WEB_ROOT
+      const fixture = site.listeningFixture;
+      const fixtureAudio = fixture && filename.startsWith("content/audio/");
+      let data = fixtureAudio ? fixture.wav : await readFile(filename === "words.tsv" && !process.env.VERBA_WEB_ROOT
         ? join(root, "qt_desktop/assets/words.tsv") : join(webRoot, filename));
+      if (fixture && filename === "assets-config.js") {
+        data = "window.VerbaAssetsConfig = " + JSON.stringify({ papers: false, listening: fixture.mode }) + ";";
+      }
+      if (fixture && filename === "listening-manifest.json") {
+        const manifest = JSON.parse(data);
+        manifest.defaultBase = fixture.defaultBase || "";
+        for (const track of Object.values(manifest.tracks)) {
+          Object.assign(track, { bytes: fixture.wav.length, sha256: fixture.sha256, duration: 6 });
+        }
+        data = JSON.stringify(manifest);
+      }
       if (site.nextDeployment && filename === "sw.js") {
         data = data.toString().replace(/^const SHELL_REVISION = .*$/m, 'const SHELL_REVISION = "next-test-build";');
       }
@@ -122,6 +139,19 @@ function server() {
         data = data.toString().replace("</head>", '<meta name="shell-test-build" content="next"></head>');
       }
       const mime = files[filename.slice(filename.lastIndexOf("."))];
+      if (mime === "audio/mp4") {
+        const audioType = fixtureAudio ? "audio/wav" : mime;
+        const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range || "");
+        if (range) {
+          const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
+          if (start > end) { response.writeHead(416, { "Content-Range": "bytes */" + data.length }).end(); return; }
+          response.writeHead(206, { "Content-Type": audioType, "Content-Range": `bytes ${start}-${end}/${data.length}`,
+            "Content-Length": end - start + 1, "Accept-Ranges": "bytes" }).end(data.subarray(start, end + 1));
+          return;
+        }
+        response.writeHead(200, { "Content-Type": audioType, "Content-Length": data.length, "Accept-Ranges": "bytes" }).end(data);
+        return;
+      }
       response.writeHead(200, { "Content-Type": mime === "image/png" ? mime : mime + "; charset=utf-8" }).end(data);
     } catch {
       response.writeHead(404).end();
@@ -474,8 +504,8 @@ async function run(browser, base, viewport, useMobile = false) {
     for await (const chunk of stream) chunks.push(chunk);
     assert.match(Buffer.concat(chunks).toString("utf8"), /batch\t导入,释义/);
     await search.fill("echo revised");
-    page.once("dialog", (dialog) => dialog.accept());
     await result.getByRole("button", { name: "删除" }).click();
+    await page.locator("dialog.quick-dialog").getByRole("button", { name: "确认", exact: true }).click();
     await page.getByText("没有匹配的词条。", { exact: true }).waitFor();
     await mode("返回练习").click();
     await field.waitFor();
@@ -636,7 +666,7 @@ async function checkVersion28(browser, base, viewport, useMobile) {
   }
 }
 
-async function checkListening(page) {
+function listeningWav() {
   const samples = 6 * 8000;
   const wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF", 0);
@@ -651,8 +681,13 @@ async function checkListening(page) {
   wav.writeUInt16LE(16, 34);
   wav.write("data", 36);
   wav.writeUInt32LE(samples * 2, 40);
+  return wav;
+}
+
+async function checkListening(page) {
+  const wav = listeningWav();
   const player = page.locator(".listening-panel audio");
-  await page.locator(".listening-panel input").setInputFiles({ name: "listening.wav", mimeType: "audio/wav", buffer: wav });
+  await page.locator('.listening-panel input[type="file"]').setInputFiles({ name: "listening.wav", mimeType: "audio/wav", buffer: wav });
   await page.locator("[data-seek='3']:enabled").waitFor();
   await page.getByLabel("听力播放速度").selectOption("1.25");
   assert.equal(await player.evaluate((audio) => audio.playbackRate), 1.25);
@@ -812,9 +847,9 @@ async function checkVersion29(browser, base, viewport, useMobile) {
     assert.ok((await stored()).snapshot.vocabulary.some((row) => row.term === "imported"));
     await page.goto(base + "?page=workbench");
     assert.equal(await page.locator("#paper-picker").inputValue(), "custom-listening-hall");
-    page.once("dialog", (dialog) => dialog.accept());
     await button("删除本卷").click();
-    assert.equal(await page.locator('#paper-picker option[value="custom-listening-hall"]').count(), 0);
+    await page.locator("dialog.quick-dialog").getByRole("button", { name: "确认", exact: true }).click();
+    await page.locator('#paper-picker option[value="custom-listening-hall"]').waitFor({ state: "detached" });
     assert.ok((await stored()).snapshot.vocabulary.some((row) => row.term === "echo"));
     await checkLayout(page, ["#paper-picker", "#import-paper-btn", ".mobile-bar [data-theme-toggle]"]);
     console.log(viewport.width + "×" + viewport.height + ": selection capture, custom papers, mock review, mistake replay, theme and backups passed");
@@ -890,9 +925,9 @@ async function checkVersion30Part1(browser, base, viewport, useMobile) {
     await page.locator("#ai-thread").selectOption("general");
     await page.locator("#chat-log").getByText("旧会话").waitFor();
     assert.equal(await page.locator("#chat-log").getByText("已停止生成", { exact: false }).count(), 0);
-    page.once("dialog", (dialog) => dialog.accept());
     await button("清空当前会话").click();
-    assert.equal(await page.locator("#chat-log .chat-msg").count(), 0);
+    await page.locator("dialog.quick-dialog").getByRole("button", { name: "确认", exact: true }).click();
+    await page.locator("#chat-log .chat-msg").first().waitFor({ state: "detached" });
 
     await navigate(page, "错题拾遗", useMobile);
     await button("拆长难句").first().click();
@@ -927,9 +962,12 @@ async function checkVersion30Part1(browser, base, viewport, useMobile) {
     await page.locator("#send-ai-btn:enabled").waitFor();
     await click("#ai-workshop-back");
     await page.locator("#workshop-feedback").getByText("Students can reduce food waste.").waitFor();
-    assert.ok((await page.locator(".workshop-task details").textContent()).includes("Food waste"));
+    assert.ok((await page.locator(".workshop-task details:not(.writing-reference)").textContent()).includes("Food waste"));
+    await page.locator(".writing-reference summary").click();
+    assert.match(await page.locator(".writing-reference").innerText(), /In addition/);
+    assert.equal(await page.locator("#workshop-progress").getAttribute("aria-label"), "推荐词数进度");
     await checkLayout(page, [".workshop-grid", "#workshop-draft", "#workshop-feedback", "#workshop-grade", "#workshop-export"]);
-    await checkReadingContrast(page, ["#workshop-draft", "#workshop-feedback p", ".workshop-task details"]);
+    await checkReadingContrast(page, ["#workshop-draft", "#workshop-feedback p", ".workshop-task details:not(.writing-reference)"]);
     const archive = await download("导出 Markdown");
     assert.match(archive, /\[x\] 切题并完成题目要求/);
     assert.match(archive, /Students shouldn't waste food\./);
@@ -1006,12 +1044,14 @@ async function checkVersion30Sprint(browser, base, viewport, useMobile) {
       return VerbaVocabStudy.localDay(day);
     });
     await select("#sprint-target").selectOption("kaoyan2");
+    assert.equal(await select("[data-date-label]").innerText(), "选择年 / 月 / 日");
     await select("#sprint-date").fill(exam);
     await select("#sprint-date").press("Tab");
     assert.match(await select("#sprint-countdown").textContent(), /还有 5 天/);
     await page.reload();
     assert.equal(await select("#sprint-target").inputValue(), "kaoyan2");
     assert.equal(await select("#sprint-date").inputValue(), exam);
+    assert.match(await select("[data-date-label]").innerText(), /^\d{4} 年 \d{1,2} 月 \d{1,2} 日$/);
     assert.match(await select("#sprint-countdown").textContent(), /还有 5 天/);
     assert.equal(await step(0).getAttribute("data-done"), "true");
     assert.equal(await step(1).getAttribute("data-done"), "true");
@@ -1065,7 +1105,12 @@ async function checkVersion30Sprint(browser, base, viewport, useMobile) {
     assert.equal(await step(2).getAttribute("data-done"), "true");
     await run("echo");
     assert.equal(await select("#vocab-library-search").inputValue(), "echo");
-    await run("研习案台");
+    await page.keyboard.press("Control+k");
+    await select("#commands").waitFor({ state: "hidden" });
+    await select(useMobile ? ".mobile-bar [data-commands]" : ".sidebar [data-commands]").click();
+    await input.fill("研习案台");
+    await input.press("Enter");
+    await select("#commands").waitFor({ state: "hidden" });
     const custom = { id: "offline-sprint", level: "cet6", title: "冲刺离线词卷",
       passage: "An echo filled the quiet room.", questions: [
         { q_no: 1, stem: "What was heard?", options: ["An echo", "A bell"], answer: "A" },
@@ -1531,7 +1576,15 @@ async function checkVersion33(browser, base, viewport, useMobile) {
     await find("#vocab-library-open").click();
     await find("#vocab-select-filtered").setChecked(true);
     await find("#vocab-batch-delete").click();
-    assert.match(dialogs.at(-1), /删除选中的/);
+    const confirmation = page.getByRole("dialog", { name: "批量删除词卡" });
+    assert.match(await confirmation.innerText(), /删除选中的/);
+    await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+    await confirmation.waitFor({ state: "detached" });
+    assert.equal((await stored()).snapshot.vocabulary.some((row) => row.term === "echo"), true);
+    await find("#vocab-batch-delete").click();
+    await confirmation.getByRole("button", { name: "确认", exact: true }).click();
+    await find("#vocab-library-results li").filter({ hasText: "echo" }).waitFor({ state: "detached" });
+    assert.deepEqual(dialogs, []);
     assert.equal((await stored()).snapshot.vocabulary.some((row) => row.term === "echo"), false);
     assert.equal((await stored()).snapshot.vocabulary.some((row) => row.term === "evening"), true);
 
@@ -1670,6 +1723,410 @@ async function checkVersion34(browser, base, viewport, useMobile) {
   }
 }
 
+async function checkStorageRecovery(browser, base) {
+  const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+    await page.goto(base + "?page=workbench");
+    await page.locator("#workshop-toggle").click();
+    const draft = page.locator("#workshop-draft");
+    await draft.waitFor();
+    const key = "verba_folio_web_state_v1";
+    await page.evaluate((key) => {
+      const write = Storage.prototype.setItem;
+      window.blockStudyStorage = true;
+      window.studyWrites = 0;
+      Storage.prototype.setItem = function (name, value) {
+        if (name === key) {
+          window.studyWrites++;
+          if (window.blockStudyStorage) throw new DOMException("test quota", "QuotaExceededError");
+        }
+        return write.call(this, name, value);
+      };
+    }, key);
+    await draft.evaluate((input) => {
+      for (const value of ["A", "A student", "A student writes a draft."]) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    const warning = page.locator("#storage-warning");
+    await warning.waitFor({ state: "visible" });
+    assert.match(await warning.innerText(), /存储空间已满/);
+    assert.equal(await page.evaluate(() => window.studyWrites), 1);
+    assert.equal(await draft.inputValue(), "A student writes a draft.");
+
+    await page.evaluate(() => { window.blockStudyStorage = false; });
+    const other = await context.newPage();
+    await other.goto(base + "?page=today");
+    await other.evaluate((key) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      state.snapshot.vocabulary.push({ term: "external-card", meaning: "来自另一标签页" });
+      localStorage.setItem(key, JSON.stringify(state));
+    }, key);
+    await warning.getByRole("button", { name: "重试保存" }).click();
+    await warning.waitFor({ state: "hidden" });
+    const saved = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), key);
+    assert.ok(saved.webRecords.compositions.some((row) => row.draft === "A student writes a draft."));
+    assert.ok(saved.snapshot.vocabulary.some((row) => row.term === "external-card"));
+
+    await page.route("**/mock-sync/storage-preview", (route) => route.fulfill({ json: {
+      format: "verba-folio-sync-1", snapshot: { format: "cet-lan-snapshot-1", study: null, vocabulary: [] },
+    } }));
+    await page.getByRole("button", { name: "云端互通", exact: true }).click();
+    await page.locator("#cloud-mode").selectOption("custom_http");
+    await page.locator("#cloud-url").fill(base + "mock-sync/storage-preview");
+    await page.locator("#cloud-preview-btn").click();
+    const confirm = page.locator("#cloud-confirm-btn");
+    await confirm.waitFor();
+    await other.evaluate((key) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      state.snapshot.vocabulary.push({ term: "newer-card", meaning: "预览后新增" });
+      localStorage.setItem(key, JSON.stringify(state));
+    }, key);
+    // A storage event must run before testing whether the preview was invalidated.
+    await page.bringToFront();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await confirm.click();
+    await page.locator("#cloud-status-line").filter({ hasText: "请重新预览" }).waitFor();
+
+    assert.deepEqual(errors, []);
+    console.log("Storage: coalesced typing, recovered from quota failure, preserved another tab's update and invalidated a stale preview");
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkBackupPassphraseDialog(browser, base) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const page = await context.newPage();
+    const nativeDialogs = [];
+    page.on("dialog", (dialog) => { nativeDialogs.push(dialog.type()); return dialog.dismiss(); });
+    await page.goto(base + "?page=sync");
+    const exportButton = page.locator("#export-encrypted-json-btn");
+    await exportButton.click();
+    const exportDialog = page.getByRole("dialog", { name: "加密导出备份" });
+    await exportDialog.waitFor();
+    await checkLayout(page, ["dialog.quick-dialog", "dialog.quick-dialog input"]);
+    assert.ok(await exportDialog.locator("input").evaluate((field) => field === document.activeElement));
+    await page.keyboard.press("Escape");
+    await exportDialog.waitFor({ state: "hidden" });
+    assert.ok(await exportButton.evaluate((button) => button === document.activeElement));
+    await exportButton.click();
+    await exportDialog.getByLabel("备份口令").fill(" test phrase ");
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      exportDialog.getByRole("button", { name: "加密导出" }).click(),
+    ]);
+    const bytes = await readFile(await download.path());
+    const backup = JSON.parse(bytes);
+    assert.equal(backup.format, "verba-folio-encrypted-1");
+    const load = () => page.locator("#import-json-input").setInputFiles({
+      name: "encrypted.json", mimeType: "application/json", buffer: bytes,
+    });
+    await load();
+    const importDialog = page.getByRole("dialog", { name: "解密学习备份" });
+    await importDialog.getByRole("button", { name: "取消" }).click();
+    await page.locator("#cloud-status-line").filter({ hasText: "已取消备份导入" }).waitFor();
+    await load();
+    await importDialog.getByLabel("备份口令").fill(" test phrase ");
+    await importDialog.getByRole("button", { name: "解密并导入" }).click();
+    await page.locator("#cloud-status-line").filter({ hasText: "已合并导入备份" }).waitFor();
+    assert.deepEqual(nativeDialogs, []);
+    console.log("Backup: app dialogs support focused keyboard entry, cancel and encrypted export/import");
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkDirectAssets(browser, base) {
+  const index = JSON.parse(await readFile(join(webRoot, "content/papers-index.json"), "utf8"));
+  assert.deepEqual([...new Set(index.map((row) => row.exam))].sort(), ["cet4", "cet6", "kaoyan"]);
+  const reading = index.find((row) => row.paper_key === "2025-12-1");
+  let illustrated;
+  for (const row of index.filter(({ exam }) => exam === "kaoyan")) {
+    const paper = JSON.parse(await readFile(join(webRoot, "content/papers", row.paper_key + ".json"), "utf8"));
+    const task = paper.tasks.find((entry) => entry.images?.length);
+    if (task) { illustrated = { paper, task }; break; }
+  }
+  assert.ok(reading && illustrated);
+  const viewport = { width: 390, height: 844 };
+  const context = await browser.newContext({ viewport, locale: "zh-CN", colorScheme: "light" });
+  await context.route("**/*", (route) => {
+    const request = route.request();
+    if (request.resourceType() === "media" && !request.url().startsWith(base)) {
+      return route.fulfill({ body: "Unavailable external recording", contentType: "audio/mp4" });
+    }
+    return route.continue();
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const errors = [], requestedPapers = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text() + " " + message.location().url);
+  });
+  page.on("request", (request) => {
+    if (request.url().includes("/content/papers/")) requestedPapers.push(new URL(request.url()).pathname);
+  });
+  try {
+    await page.goto(base + "?page=today");
+    const open = page.locator(`[data-paper="${reading.paper_key}"]`);
+    await open.waitFor();
+    assert.deepEqual(requestedPapers, [], "catalog must not request paper bodies");
+    const screenshots = process.env.VERBA_SCREENSHOTS;
+    if (screenshots) {
+      await mkdir(screenshots, { recursive: true });
+      await page.locator(".sprint-card").first().screenshot({ path: join(screenshots, "date-zh-light-390x844.png") });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator("#sprint-date").fill("2026-12-19");
+      assert.equal(await page.locator("[data-date-label]").innerText(), "2026 年 12 月 19 日");
+      await page.locator(".sprint-card").first().screenshot({ path: join(screenshots, "date-zh-dark-390x844.png") });
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+    await open.click();
+    const audio = page.locator(".listening-panel audio");
+    await audio.waitFor({ state: "attached" });
+    const mode = await page.evaluate(() => window.VerbaAssetsConfig.listening);
+    if (mode === "same-origin") {
+      await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.readyState >= 1);
+      assert.match(await audio.getAttribute("src"), /content\/audio\/cet6-2025-12-set1\.m4a$/);
+      assert.ok(await audio.evaluate((element) => element.duration > 600 && element.seekable.length > 0));
+      await audio.evaluate((element) => { element.muted = true; return element.play(); });
+      await page.waitForFunction(() => document.querySelector(".listening-panel audio").currentTime > 0);
+      await audio.evaluate((element) => { element.pause(); element.currentTime = 300; });
+      await page.waitForFunction(() => {
+        const element = document.querySelector(".listening-panel audio");
+        return !element.seeking && element.currentTime === 300;
+      });
+      await page.locator("[data-rate]").selectOption("1.25");
+      assert.equal(await audio.evaluate((element) => element.playbackRate), 1.25);
+    }
+    assert.equal(await page.locator(".listening-panel textarea[aria-label='逐句听写输入']").count(), 1);
+    assert.doesNotMatch(await page.locator(".listening-panel").innerText(), /镜像|自定义|cet[46]\//);
+    if (screenshots) {
+      await page.locator(".listening-panel").screenshot({ path: join(screenshots, "online-listening-light-390x844.png") });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator(".listening-panel").screenshot({ path: join(screenshots, "online-listening-dark-390x844.png") });
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+    if (mode === "same-origin") {
+      await page.locator("[data-audio-cache]").click();
+      await page.locator("[data-audio-cache]").filter({ hasText: "已离线缓存" }).waitFor();
+    }
+    await page.locator(".option-btn").first().click();
+    assert.match(await page.locator(".question-box").first().innerText(), /已作答/);
+    assert.deepEqual(requestedPapers, ["/content/papers/" + reading.paper_key + ".json"]);
+
+    await page.locator("#paper-picker").selectOption(illustrated.paper.paper_key);
+    await page.locator("#workshop-toggle").click();
+    await page.locator("#workshop-task").selectOption(illustrated.task.uid);
+    await page.waitForFunction(() => document.querySelector(".paper-image")?.naturalWidth > 0);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await page.waitForFunction(async () => {
+      const image = document.querySelector(".paper-image");
+      return !!await caches.match(image.src);
+    });
+    const dictionaries = await page.evaluate(async () => {
+      if (!window.VerbaAssetsConfig.dicts) return [];
+      const catalog = await window.VerbaDicts.catalog();
+      return Promise.all(catalog.map(async (book) => {
+        let transferred = 0;
+        const result = await window.VerbaDicts.openBook(book, "", false, ({ bytes }) => { transferred = bytes; });
+        if (!result.cached || !result.words.length || !transferred) throw Error("Dictionary not cached: " + book.id);
+        return book.id;
+      }));
+    });
+    if (await page.evaluate(() => window.VerbaAssetsConfig.dicts)) assert.equal(dictionaries.length, 12);
+    await page.evaluate(() => history.replaceState(null, "", location.pathname));
+    await context.setOffline(true);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const workshop = page.locator("#workshop-toggle");
+    await workshop.click();
+    await page.locator("#workshop-task").selectOption(illustrated.task.uid);
+    await page.waitForFunction(() => document.querySelector(".paper-image")?.naturalWidth > 0);
+    assert.equal(await page.evaluate(async (ids) => {
+      const results = await Promise.all(ids.map((id) => window.VerbaDicts.loadCached(id)));
+      return results.filter((book) => book?.words.length).length;
+    }, dictionaries), dictionaries.length);
+    if (mode === "same-origin") {
+      await page.locator("#paper-picker").selectOption(reading.paper_key);
+      await audio.waitFor();
+      assert.match(await audio.getAttribute("src"), /^blob:/);
+      await audio.evaluate((element) => { element.muted = true; return element.play(); });
+      await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.currentTime > 0);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+    assert.deepEqual(errors, [], "direct assets produced console or page errors");
+    console.log(`Direct assets: ${index.length} papers, ${mode} listening, offline paper, image and ${dictionaries.length} dictionaries passed`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkListeningSources(browser, base, site) {
+  const wav = listeningWav();
+  site.listeningFixture = { wav, sha256: createHash("sha256").update(wav).digest("hex"),
+    mode: "same-origin", defaultBase: "https://primary.example/" };
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const errors = [], attempted = [];
+  let slowRequest, primaryAvailable = false;
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text() + " " + message.location().url);
+  });
+  await context.route("https://primary.example/**", (route) => {
+    attempted.push("slow");
+    if (primaryAvailable) return route.fulfill({ body: wav, contentType: "audio/wav",
+      headers: { "Access-Control-Allow-Origin": "*" } });
+    return new Promise((resolve) => { slowRequest = () => route.abort().catch(() => {}).finally(resolve); });
+  });
+  await context.route("https://*.cors.example/**", (route) => {
+    const request = route.request();
+    if (new URL(request.url()).hostname === "deny.cors.example" && request.resourceType() === "fetch") {
+      return route.abort("failed"); // Simulate a browser rejecting body access while native media can stream the file.
+    }
+    return route.fulfill({ body: wav, contentType: "audio/wav", headers: { "Access-Control-Allow-Origin": "*" } });
+  });
+  page.on("request", (request) => {
+    if (request.resourceType() === "media" && request.url().startsWith(base + "content/audio/")) attempted.push("same-origin");
+  });
+  const openAdvanced = async () => {
+    await page.goto(base + "?page=settings");
+    assert.equal(await page.locator("#settings-audio-base").isVisible(), false);
+    await page.locator("#settings-advanced summary").click();
+  };
+  try {
+    await page.clock.install();
+    await page.goto(base + "?page=workbench");
+    const status = page.locator("[data-media-status]");
+    const audio = page.locator(".listening-panel audio");
+    await status.filter({ hasText: "正在加载听力…" }).waitFor();
+    await page.waitForFunction(() => document.querySelector("audio")?.currentSrc?.startsWith("https://primary.example/"));
+    await page.clock.fastForward(7600);
+    await audio.waitFor();
+    assert.equal(await status.innerText(), "");
+    assert.equal(await page.locator("[data-audio-open]").isVisible(), false);
+    assert.deepEqual(attempted, ["slow", "same-origin"]);
+    await audio.evaluate((element) => { element.muted = true; return element.play(); });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("verba-listening-preferred-node"))?.id === "same-origin");
+    await page.locator("[data-audio-cache]").click();
+    await page.locator("[data-audio-cache]").filter({ hasText: "已离线缓存" }).waitFor();
+    assert.equal(await page.evaluate(async () => (await caches.keys()).filter((key) => key.startsWith("verba-folio-listening:")).length), 1);
+    await page.locator("#paper-picker").selectOption("cet4-2025-12-sample");
+    await audio.waitFor();
+    assert.deepEqual(attempted, ["slow", "same-origin", "same-origin"]);
+
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await context.setOffline(true);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await status.filter({ hasText: "当前离线" }).waitFor();
+    assert.equal(await page.locator("[data-audio-retry]").isVisible(), true);
+    assert.equal(await page.locator("[data-audio-open]").isVisible(), true);
+    assert.equal(await audio.isVisible(), false);
+    await page.locator("#paper-picker").selectOption("cet6-2025-12-sample");
+    await audio.waitFor();
+    assert.match(await audio.getAttribute("src"), /^blob:/);
+    await audio.evaluate((element) => { element.muted = true; return element.play(); });
+    await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.currentTime > 0);
+
+    await openAdvanced();
+    const usage = page.locator("#settings-audio-usage");
+    await usage.filter({ hasText: "已缓存 1 套听力" }).waitFor();
+    await page.locator("#settings-audio-clear").click();
+    await usage.filter({ hasText: "已缓存 0 套听力" }).waitFor();
+    await page.locator("#settings-audio-mirrors").fill("https://proxy.example/?url={url}\nhttps://other.example/");
+    await page.locator("#settings-audio-save").click();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("verba-listening-source")).mirrors),
+      ["https://proxy.example/?url={url}", "https://other.example/"]);
+
+    await context.setOffline(false);
+    primaryAvailable = true;
+    await page.goto(base + "?page=workbench");
+    await audio.waitFor();
+    assert.match(await audio.getAttribute("src"), /^https:\/\/primary\.example\//);
+    assert.equal(await status.innerText(), "");
+    await openAdvanced();
+    await page.locator("#settings-audio-base").fill("https://deny.cors.example/");
+    await page.locator("#settings-audio-save").click();
+    await page.goto(base + "?page=workbench");
+    await audio.waitFor();
+    assert.match(await audio.getAttribute("src"), /^https:\/\/deny\.cors\.example\//);
+    await audio.evaluate((element) => { element.muted = true; return element.play(); });
+    await page.locator("[data-audio-cache]").click();
+    await page.locator("[data-cache-note]").filter({ hasText: "可继续在线播放" }).waitFor();
+    assert.equal(await audio.evaluate((element) => element.paused), false);
+
+    await openAdvanced();
+    await page.locator("#settings-audio-base").fill("https://allow.cors.example/");
+    await page.locator("#settings-audio-save").click();
+    await page.goto(base + "?page=workbench");
+    await page.waitForFunction(() => {
+      const element = document.querySelector(".listening-panel audio");
+      return element?.currentSrc.startsWith("https://allow.cors.example/") && element.readyState >= 1;
+    });
+    await page.locator("[data-audio-cache]").click();
+    await page.locator("[data-audio-cache]").filter({ hasText: "已离线缓存" }).waitFor();
+
+    const invalidMedia = (route) => route.fulfill({ body: "Unavailable recording", contentType: "audio/wav" });
+    await context.route(base + "content/audio/**", invalidMedia);
+    await context.route("https://primary.example/**", invalidMedia);
+    await context.route("https://bad.cors.example/**", invalidMedia);
+    await context.route("https://github.com/dkvkvk/verba-folio/releases/**", invalidMedia);
+    await openAdvanced();
+    await page.locator("#settings-audio-base").fill("https://bad.cors.example/");
+    await page.locator("#settings-audio-mirrors").fill("");
+    await page.locator("#settings-audio-save").click();
+    await page.goto(base + "?page=workbench");
+    await page.locator("#paper-picker").selectOption("cet4-2025-12-sample");
+    await status.filter({ hasText: "当前网络较慢" }).waitFor();
+    assert.equal(await page.locator("[data-audio-retry]").isVisible(), true);
+    assert.equal(await page.locator("[data-audio-open]").isVisible(), true);
+    assert.equal(await audio.isVisible(), false);
+    assert.deepEqual(errors.filter((error) => !(error.includes("deny.cors.example") && error.includes("net::ERR_FAILED"))), []);
+    console.log("Listening sources: timed failover, node memory, CORS fallback, offline playback, cache controls and exhaustion passed");
+  } finally {
+    await slowRequest?.();
+    await context.close();
+    site.listeningFixture = null;
+  }
+}
+
+async function checkPublicListeningSources(browser, base, site) {
+  const wav = listeningWav();
+  site.listeningFixture = { wav, sha256: createHash("sha256").update(wav).digest("hex"), mode: "release" };
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const nodes = [];
+  try {
+    await context.route("**/*", (route) => {
+      const request = route.request();
+      if (request.resourceType() !== "media") return route.continue();
+      const host = new URL(request.url()).hostname;
+      nodes.push(host);
+      return route.fulfill({ contentType: "audio/wav", body: host === "github.com" ? wav : "Unavailable recording" });
+    });
+    await page.goto(base + "?page=workbench");
+    const audio = page.locator(".listening-panel audio");
+    await audio.waitFor();
+    assert.deepEqual(nodes, ["gh-proxy.com", "ghfast.top", "github.com"]);
+    assert.equal(await page.locator("[data-media-status]").innerText(), "");
+    assert.equal(await page.locator("[data-audio-open]").isVisible(), false);
+    assert.equal(await page.evaluate(() => localStorage.getItem("verba-listening-source")), null);
+    console.log("Listening sources: public release plays after default mirrors with zero configuration");
+  } finally {
+    await context.close();
+    site.listeningFixture = null;
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -1677,8 +2134,18 @@ async function main() {
     await new Promise((ready, fail) => { site.once("error", fail); site.listen(0, "127.0.0.1", ready); });
     const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
     browser = await engine.launch({ headless: true,
+      channel: engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_CHANNEL : undefined,
       executablePath: engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined : undefined });
     const base = "http://127.0.0.1:" + site.address().port + "/";
+    if (process.argv.includes("--direct-assets")) {
+      await checkDirectAssets(browser, base);
+      return;
+    }
+    if (process.argv.includes("--listening-sources")) {
+      await checkListeningSources(browser, base, site);
+      await checkPublicListeningSources(browser, base, site);
+      return;
+    }
     await run(browser, base, { width: 1366, height: 850 });
     await run(browser, base, { width: 360, height: 780 }, true);
     await run(browser, base, { width: 375, height: 780 }, true);
@@ -1700,6 +2167,10 @@ async function main() {
     await checkVersion33(browser, base, { width: 360, height: 780 }, true);
     await checkVersion34(browser, base, { width: 1366, height: 850 }, false);
     await checkVersion34(browser, base, { width: 360, height: 780 }, true);
+    await checkStorageRecovery(browser, base);
+    await checkBackupPassphraseDialog(browser, base);
+    await checkListeningSources(browser, base, site);
+    await checkPublicListeningSources(browser, base, site);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));
