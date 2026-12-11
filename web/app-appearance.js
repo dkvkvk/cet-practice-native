@@ -156,7 +156,7 @@
 
         <section class="card">
           <h2 class="card-title">听力音频来源</h2>
-          ${window.VerbaListening.sourceMarkup("settings-audio")}
+          ${window.VerbaListening.sourceMarkup("settings-audio", true)}
         </section>
         <div class="card">
           <h2 class="card-title">帮助与关于</h2>

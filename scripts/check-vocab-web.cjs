@@ -1448,3 +1448,73 @@ test("phrasebook filters highlights across papers and exports safe grouped Markd
   assert.match(md, /&lt;script&gt;/);
   assert.doesNotMatch(md, /Ghost|<script>/);
 });
+
+const listeningTrack = {
+  filename: "cet4-2025-12-set1.m4a",
+  url: "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2025-12-set1.m4a",
+};
+
+test("listening source candidates follow custom, same-origin, edited mirrors and Release order", () => {
+  const { buildCandidates } = VerbaListening;
+  const settings = { base: "https://audio.example/cet", mirrors: [
+    "https://mirror.example/", "https://proxy.example/?target={url}", "https://mirror.example/",
+  ] };
+  assert.deepEqual(buildCandidates(listeningTrack, settings).map(({ url }) => url), [
+    "https://audio.example/cet/" + listeningTrack.filename,
+    "./content/audio/" + listeningTrack.filename,
+    "https://mirror.example/" + listeningTrack.url,
+    "https://proxy.example/?target=" + encodeURIComponent(listeningTrack.url),
+    listeningTrack.url,
+  ]);
+  assert.deepEqual(buildCandidates(listeningTrack, {
+    base: "https://proxy.example/{url}", mirrors: [],
+  }).map(({ url }) => url), [
+    "https://proxy.example/" + listeningTrack.url, "./content/audio/" + listeningTrack.filename, listeningTrack.url,
+  ]);
+  assert.deepEqual(buildCandidates({ ...listeningTrack, filename: "../escape.m4a" }, settings), []);
+  assert.deepEqual(buildCandidates({ ...listeningTrack, url: "https://github.com.example/asset.m4a" }, settings), []);
+});
+
+test("custom listening bases reject injected URLs, credentialed URLs and unsafe template placements", () => {
+  const { sourcePattern } = VerbaListening;
+  for (const value of [
+    "javascript:alert(1)", "http://plain.example/", "https://name:password@proxy.example/",
+    "https://@proxy.example/", "https://proxy.example/path#fragment", "https://proxy.example?q=x",
+    "https://{url}.proxy.example/", "https://proxy.example/{url}/{url}",
+    "https://proxy.example/a/../{url}/..", "https://proxy.example\\@other.example/{url}",
+  ]) assert.throws(() => sourcePattern(value), undefined, value);
+  assert.equal(sourcePattern("https://storage.example/path/%E9%9F%B3/").pattern, "https://storage.example/path/%E9%9F%B3/");
+});
+
+test("listening watchdog advances on timeout and media error and remembers only played nodes", () => {
+  const { buildCandidates, createFailover, preferCandidate } = VerbaListening;
+  const candidates = buildCandidates(listeningTrack, { base: "https://audio.example/", mirrors: ["https://mirror.example"] });
+  const jobs = new Map();
+  const attempts = [];
+  let saved, end;
+  const chain = createFailover(candidates, {
+    start: (candidate, detail) => attempts.push([candidate.label, detail.reason]),
+    exhausted: (reason) => { end = reason; },
+    onPlaying: ({ id }) => { saved = { id, until: 1200 }; },
+    timeout: 7500,
+    schedule: (action, wait) => { assert.equal(wait, 7500); jobs.set(action, action); return action; },
+    unschedule: (handle) => jobs.delete(handle),
+  });
+  chain.start();
+  jobs.values().next().value();
+  chain.fail("加载失败");
+  chain.ready();
+  assert.equal(jobs.size, 0);
+  assert.equal(saved, undefined);
+  assert.deepEqual(attempts, [["自定义音频源", ""], ["同源音频", "超时"], ["镜像 1", "加载失败"]]);
+  chain.playing();
+  assert.deepEqual(preferCandidate(candidates, saved, 1199), [candidates[2], ...candidates.slice(0, 2), candidates[3]]);
+  assert.deepEqual(preferCandidate(candidates, saved, 1200), candidates);
+  chain.wait(() => true);
+  jobs.values().next().value();
+  assert.equal(attempts.length, 3);
+  chain.fail("超时");
+  chain.fail("加载失败");
+  assert.equal(end, "加载失败");
+  assert.equal(jobs.size, 0);
+});

@@ -1,5 +1,6 @@
 // Run with Playwright installed. Set PLAYWRIGHT_ENGINE=webkit or point PLAYWRIGHT_CHROMIUM_EXECUTABLE to an installed Chromium browser.
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { createServer } = require("node:http");
 const { readFile, mkdir } = require("node:fs/promises");
 const { join, resolve } = require("node:path");
@@ -116,8 +117,20 @@ function server() {
     }
     const filename = pathname === "/" ? "index.html" : pathname.slice(1);
     try {
-      let data = await readFile(filename === "words.tsv" && !process.env.VERBA_WEB_ROOT
+      const fixture = site.listeningFixture;
+      const fixtureAudio = fixture && filename.startsWith("content/audio/");
+      let data = fixtureAudio ? fixture.wav : await readFile(filename === "words.tsv" && !process.env.VERBA_WEB_ROOT
         ? join(root, "qt_desktop/assets/words.tsv") : join(webRoot, filename));
+      if (fixture && filename === "assets-config.js") {
+        data = 'window.VerbaAssetsConfig = { papers: false, listening: "same-origin" };';
+      }
+      if (fixture && filename === "listening-manifest.json") {
+        const manifest = JSON.parse(data);
+        for (const track of Object.values(manifest.tracks)) {
+          Object.assign(track, { bytes: fixture.wav.length, sha256: fixture.sha256, duration: 6 });
+        }
+        data = JSON.stringify(manifest);
+      }
       if (site.nextDeployment && filename === "sw.js") {
         data = data.toString().replace(/^const SHELL_REVISION = .*$/m, 'const SHELL_REVISION = "next-test-build";');
       }
@@ -126,15 +139,16 @@ function server() {
       }
       const mime = files[filename.slice(filename.lastIndexOf("."))];
       if (mime === "audio/mp4") {
+        const audioType = fixtureAudio ? "audio/wav" : mime;
         const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range || "");
         if (range) {
           const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
           if (start > end) { response.writeHead(416, { "Content-Range": "bytes */" + data.length }).end(); return; }
-          response.writeHead(206, { "Content-Type": mime, "Content-Range": `bytes ${start}-${end}/${data.length}`,
+          response.writeHead(206, { "Content-Type": audioType, "Content-Range": `bytes ${start}-${end}/${data.length}`,
             "Content-Length": end - start + 1, "Accept-Ranges": "bytes" }).end(data.subarray(start, end + 1));
           return;
         }
-        response.writeHead(200, { "Content-Type": mime, "Content-Length": data.length, "Accept-Ranges": "bytes" }).end(data);
+        response.writeHead(200, { "Content-Type": audioType, "Content-Length": data.length, "Accept-Ranges": "bytes" }).end(data);
         return;
       }
       response.writeHead(200, { "Content-Type": mime === "image/png" ? mime : mime + "; charset=utf-8" }).end(data);
@@ -651,7 +665,7 @@ async function checkVersion28(browser, base, viewport, useMobile) {
   }
 }
 
-async function checkListening(page) {
+function listeningWav() {
   const samples = 6 * 8000;
   const wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF", 0);
@@ -666,6 +680,11 @@ async function checkListening(page) {
   wav.writeUInt16LE(16, 34);
   wav.write("data", 36);
   wav.writeUInt32LE(samples * 2, 40);
+  return wav;
+}
+
+async function checkListening(page) {
+  const wav = listeningWav();
   const player = page.locator(".listening-panel audio");
   await page.locator('.listening-panel input[type="file"]').setInputFiles({ name: "listening.wav", mimeType: "audio/wav", buffer: wav });
   await page.locator("[data-seek='3']:enabled").waitFor();
@@ -1878,9 +1897,10 @@ async function checkDirectAssets(browser, base) {
       });
       await page.locator("[data-rate]").selectOption("1.25");
       assert.equal(await audio.evaluate((element) => element.playbackRate), 1.25);
+      await page.locator("[data-audio-cache]").click();
+      await page.locator("[data-cache-note]").filter({ hasText: "已缓存本套听力" }).waitFor();
     }
     await page.locator("[data-audio-mirror]").click();
-    await page.locator("#listening-source-kind").selectOption("custom");
     assert.equal(await page.locator("#listening-source-base").isEnabled(), true);
     await page.locator("[data-audio-mirror]").click();
     if (screenshots) {
@@ -1925,11 +1945,135 @@ async function checkDirectAssets(browser, base) {
       const results = await Promise.all(ids.map((id) => window.VerbaDicts.loadCached(id)));
       return results.filter((book) => book?.words.length).length;
     }, dictionaries), dictionaries.length);
+    if (mode === "same-origin") {
+      await page.locator("#paper-picker").selectOption(reading.paper_key);
+      await page.locator("[data-media-status]").filter({ hasText: "正在使用离线缓存" }).waitFor();
+      assert.match(await audio.getAttribute("src"), /^blob:/);
+      await audio.evaluate((element) => { element.muted = true; return element.play(); });
+      await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.currentTime > 0);
+    }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
     assert.deepEqual(errors, [], "direct assets produced console or page errors");
     console.log(`Direct assets: ${index.length} papers, ${mode} listening, offline paper, image and ${dictionaries.length} dictionaries passed`);
   } finally {
     await context.close();
+  }
+}
+
+async function checkListeningSources(browser, base, site) {
+  const wav = listeningWav();
+  site.listeningFixture = { wav, sha256: createHash("sha256").update(wav).digest("hex") };
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const errors = [], attempted = [];
+  let slowRequest;
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text() + " " + message.location().url);
+  });
+  await page.addInitScript(() => {
+    const key = "verba-listening-source";
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ base: "https://slow.example/", mirrors: [] }));
+  });
+  await context.route("https://slow.example/**", (route) => {
+    attempted.push("slow");
+    return new Promise((resolve) => { slowRequest = () => route.abort().catch(() => {}).finally(resolve); });
+  });
+  await context.route("https://*.cors.example/**", (route) => {
+    const request = route.request();
+    if (new URL(request.url()).hostname === "deny.cors.example" && request.resourceType() === "fetch") {
+      return route.abort("failed"); // Simulate a browser rejecting body access while native media can stream the file.
+    }
+    return route.fulfill({ body: wav, contentType: "audio/wav", headers: { "Access-Control-Allow-Origin": "*" } });
+  });
+  page.on("request", (request) => {
+    if (request.resourceType() === "media" && request.url().startsWith(base + "content/audio/")) attempted.push("same-origin");
+  });
+  try {
+    await page.clock.install();
+    await page.goto(base + "?page=workbench");
+    const status = page.locator("[data-media-status]");
+    const audio = page.locator(".listening-panel audio");
+    await status.filter({ hasText: "正在连接自定义音频源" }).waitFor();
+    await page.waitForFunction(() => document.querySelector("audio")?.currentSrc?.startsWith("https://slow.example/"));
+    await page.clock.fastForward(7600);
+    await status.filter({ hasText: "在线音频已就绪 · 同源音频" }).waitFor();
+    assert.deepEqual(attempted, ["slow", "same-origin"]);
+    await audio.evaluate((element) => { element.muted = true; return element.play(); });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("verba-listening-preferred-node"))?.id === "same-origin");
+    await page.locator("[data-audio-cache]").click();
+    await page.locator("[data-cache-note]").filter({ hasText: "已缓存本套听力" }).waitFor();
+    assert.equal(await page.evaluate(async () => (await caches.keys()).filter((key) => key.startsWith("verba-folio-listening:")).length), 1);
+    await page.locator("#paper-picker").selectOption("cet4-2025-12-sample");
+    await status.filter({ hasText: "在线音频已就绪 · 同源音频" }).waitFor();
+    assert.deepEqual(attempted, ["slow", "same-origin", "same-origin"]);
+
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await context.setOffline(true);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await status.filter({ hasText: "当前离线 · 本套听力尚未缓存" }).waitFor();
+    assert.equal(await page.locator("[data-audio-retry]").isVisible(), true);
+    assert.equal(await page.locator("[data-audio-mirror]").isVisible(), true);
+    assert.equal(await page.locator("[data-audio-open]").isVisible(), true);
+    assert.equal(await audio.isVisible(), false);
+    await page.locator("#paper-picker").selectOption("cet6-2025-12-sample");
+    await status.filter({ hasText: "正在使用离线缓存" }).waitFor();
+    assert.match(await audio.getAttribute("src"), /^blob:/);
+    await audio.evaluate((element) => { element.muted = true; return element.play(); });
+    await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.currentTime > 0);
+
+    await page.goto(base + "?page=settings");
+    const usage = page.locator("#settings-audio-usage");
+    await usage.filter({ hasText: "已缓存 1 套听力" }).waitFor();
+    await page.locator("#settings-audio-clear").click();
+    await usage.filter({ hasText: "已缓存 0 套听力" }).waitFor();
+    await page.locator("#settings-audio-mirrors").fill("https://proxy.example/?url={url}\nhttps://other.example/");
+    await page.locator("#settings-audio-save").click();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("verba-listening-source")).mirrors),
+      ["https://proxy.example/?url={url}", "https://other.example/"]);
+
+    await context.setOffline(false);
+    await page.locator("#settings-audio-base").fill("https://deny.cors.example/");
+    await page.locator("#settings-audio-save").click();
+    await page.goto(base + "?page=workbench");
+    await status.filter({ hasText: "在线音频已就绪 · 自定义音频源" }).waitFor();
+    await audio.evaluate((element) => { element.muted = true; return element.play(); });
+    await page.locator("[data-audio-cache]").click();
+    await page.locator("[data-cache-note]").filter({ hasText: "可继续在线播放" }).waitFor();
+    assert.equal(await audio.evaluate((element) => element.paused), false);
+
+    await page.locator("[data-audio-mirror]").click();
+    await page.locator("#listening-source-base").fill("https://allow.cors.example/");
+    await page.locator("#listening-source-save").click();
+    await page.waitForFunction(() => {
+      const element = document.querySelector(".listening-panel audio");
+      return element?.currentSrc.startsWith("https://allow.cors.example/") && element.readyState >= 1;
+    });
+    await page.locator("[data-audio-cache]").click();
+    await page.locator("[data-cache-note]").filter({ hasText: "已缓存本套听力" }).waitFor();
+
+    const invalidMedia = (route) => route.fulfill({ body: "Unavailable recording", contentType: "audio/wav" });
+    await context.route(base + "content/audio/**", invalidMedia);
+    await context.route("https://bad.cors.example/**", invalidMedia);
+    await context.route("https://github.com/dkvkvk/verba-folio/releases/**", invalidMedia);
+    await page.goto(base + "?page=settings");
+    await page.locator("#settings-audio-base").fill("https://bad.cors.example/");
+    await page.locator("#settings-audio-mirrors").fill("");
+    await page.locator("#settings-audio-save").click();
+    await page.goto(base + "?page=workbench");
+    await page.locator("#paper-picker").selectOption("cet4-2025-12-sample");
+    await status.filter({ hasText: "在线节点暂不可达" }).waitFor();
+    assert.equal(await page.locator("[data-audio-retry]").isVisible(), true);
+    assert.equal(await page.locator("[data-audio-mirror]").isVisible(), true);
+    assert.equal(await page.locator("[data-audio-open]").isVisible(), true);
+    assert.equal(await audio.isVisible(), false);
+    assert.deepEqual(errors.filter((error) => !(error.includes("deny.cors.example") && error.includes("net::ERR_FAILED"))), []);
+    console.log("Listening sources: timed failover, node memory, CORS fallback, offline playback, cache controls and exhaustion passed");
+  } finally {
+    await slowRequest?.();
+    await context.close();
+    site.listeningFixture = null;
   }
 }
 
@@ -1945,6 +2089,10 @@ async function main() {
     const base = "http://127.0.0.1:" + site.address().port + "/";
     if (process.argv.includes("--direct-assets")) {
       await checkDirectAssets(browser, base);
+      return;
+    }
+    if (process.argv.includes("--listening-sources")) {
+      await checkListeningSources(browser, base, site);
       return;
     }
     await run(browser, base, { width: 1366, height: 850 });
@@ -1970,6 +2118,7 @@ async function main() {
     await checkVersion34(browser, base, { width: 360, height: 780 }, true);
     await checkStorageRecovery(browser, base);
     await checkBackupPassphraseDialog(browser, base);
+    await checkListeningSources(browser, base, site);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

@@ -10,7 +10,7 @@ for (const file of ["vocab-core", "vocab-audio", "ambient-audio", "focus-timer",
 }
 const core = VerbaVocabCore;
 
-test("listening manifest covers all source keys with verified metadata and safe mirror URLs", () => {
+test("listening manifest covers all source keys with verified metadata", () => {
   const json = (name) => JSON.parse(readFileSync(join(__dirname, "..", name), "utf8"));
   const tracks = json("web/listening-manifest.json").tracks;
   const catalog = json("native/ListeningCatalog.json");
@@ -23,16 +23,6 @@ test("listening manifest covers all source keys with verified metadata and safe 
     assert.ok(Number.isFinite(track.duration) && track.duration > 0);
     assert.ok(track.url.endsWith("/" + track.filename));
   }
-  const track = Object.values(tracks).find((row) => row.filename === "cet4-2025-12-set1.m4a");
-  const { trackUrl } = VerbaListening;
-  assert.equal(trackUrl(track), track.url);
-  assert.equal(trackUrl(track, { kind: "direct" }, "same-origin"), "./content/audio/" + track.filename);
-  assert.equal(trackUrl(track, { kind: "ghfast" }), "https://ghfast.top/" + track.url);
-  assert.equal(trackUrl(track, { kind: "ghproxy" }), "https://gh-proxy.com/" + track.url);
-  assert.equal(trackUrl(track, { kind: "custom", base: "https://cdn.example/dav/folder" }),
-    "https://cdn.example/dav/folder/" + track.filename);
-  assert.throws(() => trackUrl(track, { kind: "custom", base: "https://user:pass@cdn.example/" }));
-  assert.equal(trackUrl({ ...track, filename: "../outside.m4a" }), "");
 });
 
 test("paper catalog requests only the selected paper, caches it and handles an absent build", async () => {
