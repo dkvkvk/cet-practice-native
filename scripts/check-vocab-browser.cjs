@@ -474,8 +474,8 @@ async function run(browser, base, viewport, useMobile = false) {
     for await (const chunk of stream) chunks.push(chunk);
     assert.match(Buffer.concat(chunks).toString("utf8"), /batch\t导入,释义/);
     await search.fill("echo revised");
-    page.once("dialog", (dialog) => dialog.accept());
     await result.getByRole("button", { name: "删除" }).click();
+    await page.locator("dialog.quick-dialog").getByRole("button", { name: "确认", exact: true }).click();
     await page.getByText("没有匹配的词条。", { exact: true }).waitFor();
     await mode("返回练习").click();
     await field.waitFor();
@@ -812,9 +812,9 @@ async function checkVersion29(browser, base, viewport, useMobile) {
     assert.ok((await stored()).snapshot.vocabulary.some((row) => row.term === "imported"));
     await page.goto(base + "?page=workbench");
     assert.equal(await page.locator("#paper-picker").inputValue(), "custom-listening-hall");
-    page.once("dialog", (dialog) => dialog.accept());
     await button("删除本卷").click();
-    assert.equal(await page.locator('#paper-picker option[value="custom-listening-hall"]').count(), 0);
+    await page.locator("dialog.quick-dialog").getByRole("button", { name: "确认", exact: true }).click();
+    await page.locator('#paper-picker option[value="custom-listening-hall"]').waitFor({ state: "detached" });
     assert.ok((await stored()).snapshot.vocabulary.some((row) => row.term === "echo"));
     await checkLayout(page, ["#paper-picker", "#import-paper-btn", ".mobile-bar [data-theme-toggle]"]);
     console.log(viewport.width + "×" + viewport.height + ": selection capture, custom papers, mock review, mistake replay, theme and backups passed");
@@ -890,9 +890,9 @@ async function checkVersion30Part1(browser, base, viewport, useMobile) {
     await page.locator("#ai-thread").selectOption("general");
     await page.locator("#chat-log").getByText("旧会话").waitFor();
     assert.equal(await page.locator("#chat-log").getByText("已停止生成", { exact: false }).count(), 0);
-    page.once("dialog", (dialog) => dialog.accept());
     await button("清空当前会话").click();
-    assert.equal(await page.locator("#chat-log .chat-msg").count(), 0);
+    await page.locator("dialog.quick-dialog").getByRole("button", { name: "确认", exact: true }).click();
+    await page.locator("#chat-log .chat-msg").first().waitFor({ state: "detached" });
 
     await navigate(page, "错题拾遗", useMobile);
     await button("拆长难句").first().click();
@@ -927,9 +927,12 @@ async function checkVersion30Part1(browser, base, viewport, useMobile) {
     await page.locator("#send-ai-btn:enabled").waitFor();
     await click("#ai-workshop-back");
     await page.locator("#workshop-feedback").getByText("Students can reduce food waste.").waitFor();
-    assert.ok((await page.locator(".workshop-task details").textContent()).includes("Food waste"));
+    assert.ok((await page.locator(".workshop-task details:not(.writing-reference)").textContent()).includes("Food waste"));
+    await page.locator(".writing-reference summary").click();
+    assert.match(await page.locator(".writing-reference").innerText(), /In addition/);
+    assert.equal(await page.locator("#workshop-progress").getAttribute("aria-label"), "推荐词数进度");
     await checkLayout(page, [".workshop-grid", "#workshop-draft", "#workshop-feedback", "#workshop-grade", "#workshop-export"]);
-    await checkReadingContrast(page, ["#workshop-draft", "#workshop-feedback p", ".workshop-task details"]);
+    await checkReadingContrast(page, ["#workshop-draft", "#workshop-feedback p", ".workshop-task details:not(.writing-reference)"]);
     const archive = await download("导出 Markdown");
     assert.match(archive, /\[x\] 切题并完成题目要求/);
     assert.match(archive, /Students shouldn't waste food\./);
@@ -1065,7 +1068,12 @@ async function checkVersion30Sprint(browser, base, viewport, useMobile) {
     assert.equal(await step(2).getAttribute("data-done"), "true");
     await run("echo");
     assert.equal(await select("#vocab-library-search").inputValue(), "echo");
-    await run("研习案台");
+    await page.keyboard.press("Control+k");
+    await select("#commands").waitFor({ state: "hidden" });
+    await select(useMobile ? ".mobile-bar [data-commands]" : ".sidebar [data-commands]").click();
+    await input.fill("研习案台");
+    await input.press("Enter");
+    await select("#commands").waitFor({ state: "hidden" });
     const custom = { id: "offline-sprint", level: "cet6", title: "冲刺离线词卷",
       passage: "An echo filled the quiet room.", questions: [
         { q_no: 1, stem: "What was heard?", options: ["An echo", "A bell"], answer: "A" },
@@ -1531,7 +1539,15 @@ async function checkVersion33(browser, base, viewport, useMobile) {
     await find("#vocab-library-open").click();
     await find("#vocab-select-filtered").setChecked(true);
     await find("#vocab-batch-delete").click();
-    assert.match(dialogs.at(-1), /删除选中的/);
+    const confirmation = page.getByRole("dialog", { name: "批量删除词卡" });
+    assert.match(await confirmation.innerText(), /删除选中的/);
+    await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+    await confirmation.waitFor({ state: "detached" });
+    assert.equal((await stored()).snapshot.vocabulary.some((row) => row.term === "echo"), true);
+    await find("#vocab-batch-delete").click();
+    await confirmation.getByRole("button", { name: "确认", exact: true }).click();
+    await find("#vocab-library-results li").filter({ hasText: "echo" }).waitFor({ state: "detached" });
+    assert.deepEqual(dialogs, []);
     assert.equal((await stored()).snapshot.vocabulary.some((row) => row.term === "echo"), false);
     assert.equal((await stored()).snapshot.vocabulary.some((row) => row.term === "evening"), true);
 
@@ -1670,6 +1686,126 @@ async function checkVersion34(browser, base, viewport, useMobile) {
   }
 }
 
+async function checkStorageRecovery(browser, base) {
+  const context = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+    await page.goto(base + "?page=workbench");
+    await page.locator("#workshop-toggle").click();
+    const draft = page.locator("#workshop-draft");
+    await draft.waitFor();
+    const key = "verba_folio_web_state_v1";
+    await page.evaluate((key) => {
+      const write = Storage.prototype.setItem;
+      window.blockStudyStorage = true;
+      window.studyWrites = 0;
+      Storage.prototype.setItem = function (name, value) {
+        if (name === key) {
+          window.studyWrites++;
+          if (window.blockStudyStorage) throw new DOMException("test quota", "QuotaExceededError");
+        }
+        return write.call(this, name, value);
+      };
+    }, key);
+    await draft.evaluate((input) => {
+      for (const value of ["A", "A student", "A student writes a draft."]) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    const warning = page.locator("#storage-warning");
+    await warning.waitFor({ state: "visible" });
+    assert.match(await warning.innerText(), /存储空间已满/);
+    assert.equal(await page.evaluate(() => window.studyWrites), 1);
+    assert.equal(await draft.inputValue(), "A student writes a draft.");
+
+    await page.evaluate(() => { window.blockStudyStorage = false; });
+    const other = await context.newPage();
+    await other.goto(base + "?page=today");
+    await other.evaluate((key) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      state.snapshot.vocabulary.push({ term: "external-card", meaning: "来自另一标签页" });
+      localStorage.setItem(key, JSON.stringify(state));
+    }, key);
+    await warning.getByRole("button", { name: "重试保存" }).click();
+    await warning.waitFor({ state: "hidden" });
+    const saved = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), key);
+    assert.ok(saved.webRecords.compositions.some((row) => row.draft === "A student writes a draft."));
+    assert.ok(saved.snapshot.vocabulary.some((row) => row.term === "external-card"));
+
+    await page.route("**/mock-sync/storage-preview", (route) => route.fulfill({ json: {
+      format: "verba-folio-sync-1", snapshot: { format: "cet-lan-snapshot-1", study: null, vocabulary: [] },
+    } }));
+    await page.getByRole("button", { name: "云端互通", exact: true }).click();
+    await page.locator("#cloud-mode").selectOption("custom_http");
+    await page.locator("#cloud-url").fill(base + "mock-sync/storage-preview");
+    await page.locator("#cloud-preview-btn").click();
+    const confirm = page.locator("#cloud-confirm-btn");
+    await confirm.waitFor();
+    await other.evaluate((key) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      state.snapshot.vocabulary.push({ term: "newer-card", meaning: "预览后新增" });
+      localStorage.setItem(key, JSON.stringify(state));
+    }, key);
+    // A storage event must run before testing whether the preview was invalidated.
+    await page.bringToFront();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await confirm.click();
+    await page.locator("#cloud-status-line").filter({ hasText: "请重新预览" }).waitFor();
+
+    assert.deepEqual(errors, []);
+    console.log("Storage: coalesced typing, recovered from quota failure, preserved another tab's update and invalidated a stale preview");
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkBackupPassphraseDialog(browser, base) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const page = await context.newPage();
+    const nativeDialogs = [];
+    page.on("dialog", (dialog) => { nativeDialogs.push(dialog.type()); return dialog.dismiss(); });
+    await page.goto(base + "?page=sync");
+    const exportButton = page.locator("#export-encrypted-json-btn");
+    await exportButton.click();
+    const exportDialog = page.getByRole("dialog", { name: "加密导出备份" });
+    await exportDialog.waitFor();
+    await checkLayout(page, ["dialog.quick-dialog", "dialog.quick-dialog input"]);
+    assert.ok(await exportDialog.locator("input").evaluate((field) => field === document.activeElement));
+    await page.keyboard.press("Escape");
+    await exportDialog.waitFor({ state: "hidden" });
+    assert.ok(await exportButton.evaluate((button) => button === document.activeElement));
+    await exportButton.click();
+    await exportDialog.getByLabel("备份口令").fill(" test phrase ");
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      exportDialog.getByRole("button", { name: "加密导出" }).click(),
+    ]);
+    const bytes = await readFile(await download.path());
+    const backup = JSON.parse(bytes);
+    assert.equal(backup.format, "verba-folio-encrypted-1");
+    const load = () => page.locator("#import-json-input").setInputFiles({
+      name: "encrypted.json", mimeType: "application/json", buffer: bytes,
+    });
+    await load();
+    const importDialog = page.getByRole("dialog", { name: "解密学习备份" });
+    await importDialog.getByRole("button", { name: "取消" }).click();
+    await page.locator("#cloud-status-line").filter({ hasText: "已取消备份导入" }).waitFor();
+    await load();
+    await importDialog.getByLabel("备份口令").fill(" test phrase ");
+    await importDialog.getByRole("button", { name: "解密并导入" }).click();
+    await page.locator("#cloud-status-line").filter({ hasText: "已合并导入备份" }).waitFor();
+    assert.deepEqual(nativeDialogs, []);
+    console.log("Backup: app dialogs support focused keyboard entry, cancel and encrypted export/import");
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -1700,6 +1836,8 @@ async function main() {
     await checkVersion33(browser, base, { width: 360, height: 780 }, true);
     await checkVersion34(browser, base, { width: 1366, height: 850 }, false);
     await checkVersion34(browser, base, { width: 360, height: 780 }, true);
+    await checkStorageRecovery(browser, base);
+    await checkBackupPassphraseDialog(browser, base);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

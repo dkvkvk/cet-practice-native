@@ -110,8 +110,13 @@
         const query = {};
         container.similarityQuery = query;
         if (!card || !/^[a-z]{3,}$/i.test(card.term.trim())) return;
-        const loaded = [...this.snapshot.vocabulary, ...(this.source?.words || [])];
-        const local = core.similarWords(card.term, loaded);
+        const personal = this.personalIndex();
+        personal.shape ||= core.shapeIndex(personal.cards);
+        const local = core.similarWords(card.term, personal.shape);
+        if (this.source) {
+          this.source.shape ||= core.shapeIndex(this.source.words);
+          local.push(...core.similarWords(card.term, this.source.shape));
+        }
         const cached = await window.VerbaDicts.similarCachedTerms(card.term).catch(() => []);
         if (!container.isConnected || query !== container.similarityQuery) return;
         const similar = core.similarWords(card.term, [...local, ...cached]);

@@ -1,0 +1,119 @@
+/* Theme, typography, reading scale and highlight colors */
+:root {
+  --font-ui: "IBM Plex Sans", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --font-display: "Newsreader", "Noto Serif SC", Georgia, "Songti SC", SimSun, serif;
+  --font-reading: var(--font-display);
+  --font-mono: "IBM Plex Mono", "Consolas", monospace;
+
+  /* Default: Oxford Light */
+  --bg: #f6f4ef;
+  --surface: #fcfbf7;
+  --surface-alt: #efece3;
+  --sidebar: #efeae0;
+  --text: #1c2228;
+  --muted: #616972;
+  --accent: #274c77;
+  --on-accent: #fff;
+  --accent-soft: #e3ebf3;
+  --border: #dcd6ca;
+  --ok: #2d6a4f;
+  --warn: #8f4d16;
+  --bad: #a4243b;
+  --radius: 16px;
+  --shadow: 0 2px 8px rgba(20, 26, 32, 0.05);
+  --control-border: color-mix(in srgb, var(--muted) 74%, var(--border));
+  color-scheme: light;
+}
+
+html[data-preset="oxford"][data-theme="dark"] {
+  --bg: #15191f;
+  --surface: #1d232b;
+  --surface-alt: #252c36;
+  --sidebar: #11151a;
+  --text: #e6e4de;
+  --muted: #98a2ae;
+  --accent: #7aa2d4;
+  --accent-soft: #223044;
+  --border: #2e3642;
+}
+
+html[data-preset="modern"] {
+  --font-ui: "Inter", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --font-display: var(--font-ui);
+  --font-reading: "Literata", "Noto Serif SC", Cambria, "Songti SC", SimSun, serif;
+  --font-mono: "JetBrains Mono", "Consolas", monospace;
+}
+
+html[data-preset="modern"][data-theme="light"] {
+  --bg: #f7f8fb;
+  --surface: #ffffff;
+  --surface-alt: #eef2f7;
+  --sidebar: #f0f3f8;
+  --text: #18202c;
+  --muted: #5c6676;
+  --accent: #2652db;
+  --accent-soft: #e8eeff;
+  --border: #dbe1eb;
+}
+
+html[data-preset="modern"][data-theme="dark"] {
+  --bg: #11141a;
+  --surface: #181d25;
+  --surface-alt: #202733;
+  --sidebar: #0e1116;
+  --text: #e7ebf2;
+  --muted: #95a0b3;
+  --accent: #6c8eff;
+  --accent-soft: #1f2a47;
+  --border: #28303e;
+}
+
+html[data-preset="notebook"] {
+  --font-ui: "Inter", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --font-display: "Lora", "Noto Serif SC", "Book Antiqua", "Songti SC", SimSun, serif;
+  --font-reading: "Source Serif 4", "Noto Serif SC", "Palatino Linotype", Palatino, "Songti SC", SimSun, serif;
+  --font-mono: "JetBrains Mono", "Consolas", monospace;
+}
+
+html[data-preset="notebook"][data-theme="light"] {
+  --bg: #f4f1ea;
+  --surface: #faf8f2;
+  --surface-alt: #eae6dc;
+  --sidebar: #ebe7dc;
+  --text: #222620;
+  --muted: #62685d;
+  --accent: #33634f;
+  --accent-soft: #e0ece6;
+  --border: #d8d3c6;
+}
+
+html[data-preset="notebook"][data-theme="dark"] {
+  --bg: #161916;
+  --surface: #1e221e;
+  --surface-alt: #262c26;
+  --sidebar: #121512;
+  --text: #e5e8e1;
+  --muted: #969e92;
+  --accent: #7cb69c;
+  --accent-soft: #21342b;
+  --border: #2f372f;
+}
+
+html[data-theme="dark"] {
+  --on-accent: #10141a;
+  --ok: #83c5a5;
+  --warn: #e7ac6b;
+  --bad: #ee9aa6;
+  color-scheme: dark;
+}
+
+:root { --reading-size: 16px; --reading-line: 1.85; }
+:root[data-reading-scale="compact"] { --reading-size: 14px; --reading-line: 1.58; }
+:root[data-reading-scale="large"] { --reading-size: 19px; --reading-line: 1.98; }
+
+[data-highlight-color="yellow"], [data-mark-color="yellow"] { --mark-fill: #ffecab; --mark-ink: #2d230c; }
+[data-highlight-color="green"], [data-mark-color="green"] { --mark-fill: #c8ead3; --mark-ink: #163222; }
+[data-highlight-color="blue"], [data-mark-color="blue"] { --mark-fill: #cce4fb; --mark-ink: #142d48; }
+[data-theme="dark"] [data-highlight-color="yellow"], [data-theme="dark"] [data-mark-color="yellow"] { --mark-fill: #624a16; --mark-ink: #fff2bd; }
+[data-theme="dark"] [data-highlight-color="green"], [data-theme="dark"] [data-mark-color="green"] { --mark-fill: #254b37; --mark-ink: #ddfae5; }
+[data-theme="dark"] [data-highlight-color="blue"], [data-theme="dark"] [data-mark-color="blue"] { --mark-fill: #254363; --mark-ink: #e1f1ff; }

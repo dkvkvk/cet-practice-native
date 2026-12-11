@@ -18,6 +18,24 @@
   let opening;
   let catalogRequest;
   const recentIndexes = new Map();
+  let recentSize = 0;
+
+  function dropIndex(id) {
+    recentSize -= recentIndexes.get(id)?.raw.length || 0;
+    recentIndexes.delete(id);
+  }
+
+  function indexBook(id, raw, words) {
+    const saved = recentIndexes.get(id);
+    const index = saved?.raw === raw ? saved : { raw, rows: words || validate(raw, id) };
+    dropIndex(id);
+    recentIndexes.set(id, index);
+    recentSize += raw.length;
+    while (recentIndexes.size > 12 || recentSize > 12 * 1024 * 1024) {
+      dropIndex(recentIndexes.keys().next().value);
+    }
+    return index;
+  }
 
   function database() {
     if (!opening) {
@@ -120,6 +138,7 @@
   async function store(id, raw, words) {
     try {
       await access("readwrite", (books) => books.put(raw, id));
+      indexBook(id, raw, words);
       return { words, cached: true };
     } catch {
       return { words, cached: false };
@@ -129,7 +148,7 @@
   async function loadCached(id) {
     if (!core.validBookId(id)) throw new Error("词书编号无效。");
     const raw = await access("readonly", (books) => books.get(id));
-    return typeof raw === "string" ? { words: validate(raw, id), cached: true } : null;
+    return typeof raw === "string" ? { words: indexBook(id, raw).rows, cached: true } : null;
   }
 
   const LEXICAL_FIELDS = ["meaning", "usphone", "ukphone"];
@@ -142,7 +161,13 @@
   async function similarCachedTerms(term) {
     const ids = await access("readonly", (books) => books.getAllKeys());
     const matches = await Promise.all(ids.filter(core.validBookId).map(async (id) => {
-      try { return core.similarWords(term, (await loadCached(id))?.words || []); }
+      try {
+        const raw = await access("readonly", (books) => books.get(id));
+        if (typeof raw !== "string") return [];
+        const index = indexBook(id, raw);
+        index.shape ||= core.shapeIndex(index.rows);
+        return core.similarWords(term, index.shape);
+      }
       catch { return []; }
     }));
     return core.similarWords(term, matches.flat());
@@ -157,13 +182,8 @@
         if (!core.validBookId(id)) continue;
         const raw = await access("readonly", (books) => books.get(id));
         if (typeof raw !== "string") continue;
-        const saved = recentIndexes.get(id);
-        const index = saved?.raw === raw ? saved : {
-          raw, words: new Map(validate(raw, id).map((row) => [core.wordKey(row.term), row])),
-        };
-        recentIndexes.delete(id);
-        recentIndexes.set(id, index);
-        if (recentIndexes.size > 2) recentIndexes.delete(recentIndexes.keys().next().value);
+        const index = indexBook(id, raw);
+        index.words ||= new Map(index.rows.map((row) => [core.wordKey(row.term), row]));
         fillWord(result, index.words.get(key));
       } catch { /* A stale cached book can be skipped. */ }
     }

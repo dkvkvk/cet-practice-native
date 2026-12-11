@@ -256,32 +256,38 @@
       syncLoop();
     };
     clear.onclick = clearMarkers;
-    audio.addEventListener("loadedmetadata", refresh);
-    audio.addEventListener("durationchange", refresh);
-    audio.addEventListener("timeupdate", () => { if (!audio.paused) repeat(); });
+    const lifecycle = new AbortController();
+    const options = { signal: lifecycle.signal };
+    audio.addEventListener("loadedmetadata", refresh, options);
+    audio.addEventListener("durationchange", refresh, options);
+    audio.addEventListener("timeupdate", () => { if (!audio.paused) repeat(); }, options);
     audio.addEventListener("play", () => {
       stopSpeech();
       if (active() && (audio.currentTime < a || audio.currentTime >= b)) audio.currentTime = a;
       syncLoop();
-    });
-    audio.addEventListener("pause", syncLoop);
+    }, options);
+    audio.addEventListener("pause", syncLoop, options);
     audio.addEventListener("ended", () => {
       if (active()) {
         audio.currentTime = a;
         audio.play().catch(() => {});
       }
-    });
-    audio.addEventListener("error", () => { status.textContent = "无法播放此音频，请选择其他文件。"; });
+    }, options);
+    audio.addEventListener("error", () => { status.textContent = "无法播放此音频，请选择其他文件。"; }, options);
     refresh();
     return {
       panel,
       key: paper.paper_key,
       pause: () => { audio.pause(); stopSpeech(); },
       dispose: () => {
+        lifecycle.abort();
         stopSpeech();
         audio.pause();
         cancelAnimationFrame(frame);
+        audio.removeAttribute("src");
+        audio.load();
         if (url) URL.revokeObjectURL(url);
+        url = "";
       },
     };
   }

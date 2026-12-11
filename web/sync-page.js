@@ -72,7 +72,7 @@
     return { gate, schedule, applyRemote, synchronize };
   }
 
-  function render(root, { state, openSyncHelp, saveState, showToast, applyAppearance, exportBackup, syncController }) {
+  function render(root, { state, openSyncHelp, saveState, showToast, applyAppearance, exportBackup, syncController, progressVersion }) {
     const c = state.cloud;
     root.innerHTML = `
       <div class="page-header">
@@ -98,7 +98,7 @@
 
       <div class="card">
         <h2 class="card-title">云端存储设置</h2>
-        <div class="form-grid">
+        <div class="form-grid cloud-form">
           <label for="cloud-mode">存储后端</label>
           <select id="cloud-mode" class="select-control">
             ${Object.entries(modes).map(([mode, name]) => `<option value="${mode}" ${c.mode === mode ? "selected" : ""}>${name}</option>`).join("")}
@@ -109,8 +109,7 @@
           <input data-cloud-modes="webdav" id="cloud-username" class="input-control" autocomplete="off" />
           <label for="cloud-token" id="cloud-token-label">GitHub Token</label>
           <input id="cloud-token" type="password" autocomplete="off" class="input-control" />
-          <div data-cloud-modes="gist repo"></div>
-          <div class="row" data-cloud-modes="gist repo">
+          <div class="row cloud-token-links" data-cloud-modes="gist repo">
             <a id="token-help-link" class="repo-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener">创建 GitHub Token ↗</a>
             <a class="repo-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener">管理已有 Token ↗</a>
           </div>
@@ -122,15 +121,13 @@
           <input data-cloud-modes="repo gitee_repo" id="cloud-branch" class="input-control" />
           <label data-cloud-modes="webdav gitee_repo" for="cloud-path">同步文件</label>
           <input data-cloud-modes="webdav gitee_repo" id="cloud-path" class="input-control" placeholder="verba-folio-sync.json" />
-        </div>
-
-        <label class="row">同步口令（可选）
+          <label for="cloud-passphrase">同步口令（可选）</label>
           <input id="cloud-passphrase" class="input-control" type="password" autocomplete="new-password">
-        </label>
-        <label><input id="cloud-auto-sync" type="checkbox"> 自动静默同步（仅此设备）</label>
+        </div>
+        <label class="cloud-auto-sync"><input id="cloud-auto-sync" type="checkbox"> 自动静默同步（仅此设备）</label>
         <p id="cloud-status-line" class="muted" role="status"></p>
 
-        <div class="row" style="margin-top:12px;">
+        <div class="row cloud-actions">
           <button id="cloud-verify-btn" class="btn-secondary">登录验证</button>
           <button id="cloud-sync-btn" class="btn-primary">双向同步（推荐）</button>
           <button id="cloud-preview-btn" class="btn-secondary">预览合并差异</button>
@@ -149,17 +146,17 @@
       </section>
 
       <div class="card">
-        <div class="row space-between" style="margin-bottom:8px;">
-          <h2 class="card-title" style="margin:0;">2. 离线文件互传（兼容桌面端 JSON 备份）</h2>
+        <div class="row space-between cloud-backup-heading">
+          <h2 class="card-title">离线文件互传（兼容桌面端 JSON 备份）</h2>
           <button id="sync-file-help-btn" class="btn-quiet" type="button">文件互传注意事项</button>
         </div>
         <p class="muted">如暂不配置 Token，也可直接导出互通 JSON 或导入 Windows 桌面端「导出备份」的 .json 文件（所有导入均为合并）。</p>
         <div class="row">
           <button id="export-json-btn" class="btn-secondary">导出本地备份 JSON</button>
           <button id="export-encrypted-json-btn" class="btn-secondary" type="button">加密导出备份 JSON</button>
-          <label class="btn-secondary" style="display:inline-block; cursor:pointer;">
+          <label class="btn-secondary cloud-backup-import">
             导入桌面端备份 JSON
-            <input id="import-json-input" type="file" accept=".json" class="hidden" />
+            <input id="import-json-input" type="file" accept=".json" />
           </label>
         </div>
       </div>
@@ -292,8 +289,8 @@
     find("cloud-sync-btn").onclick = run(async (cfg) => { cancelPreview(); await commit(cfg); });
     find("cloud-preview-btn").onclick = run(async (cfg) => {
       cancelPreview();
-      const revision = c.revision || 0;
       const remote = await sync.pullRemote(cfg);
+      const version = progressVersion();
       const changes = sync.diffSyncPreview(state.snapshot, state.webRecords, remote.payload);
       const names = { vocabulary: "词卡", highlights: "标注", compositions: "写译草稿", mastery: "错题掌握" };
       const summary = find("cloud-preview-summary");
@@ -309,19 +306,19 @@
         }
         summary.append(heading, list);
       }
-      prepared = { cfg: JSON.stringify(cfg), revision, remote };
+      prepared = { cfg: JSON.stringify(cfg), version, remote };
       preview.hidden = false;
       setTimeout(() => { if (!preview.hidden) find("cloud-confirm-btn").focus(); }, 0);
     }, false);
     find("cloud-confirm-btn").onclick = run(async (cfg) => {
       const item = prepared;
       cancelPreview();
-      if (!item || item.cfg !== JSON.stringify(cfg) || item.revision !== (c.revision || 0)) {
+      if (!item || item.cfg !== JSON.stringify(cfg) || item.version !== progressVersion()) {
         setStatus("同步配置或本地记录已变化，请重新预览。");
         return;
       }
       const current = await sync.pullRemote(cfg);
-      if (JSON.stringify(current) !== JSON.stringify(item.remote) || item.revision !== (c.revision || 0)) {
+      if (JSON.stringify(current) !== JSON.stringify(item.remote) || item.version !== progressVersion()) {
         setStatus("同步记录已变化，请重新预览。");
         return;
       }
@@ -330,9 +327,15 @@
 
     document.getElementById("export-json-btn").onclick = exportBackup;
 
-    document.getElementById("export-encrypted-json-btn").onclick = async () => {
+    document.getElementById("export-encrypted-json-btn").onclick = async (event) => {
       try {
-        const entered = find("cloud-passphrase").value || window.prompt("请输入备份加密口令（导入时需同一口令解密）：") || "";
+        const entered = find("cloud-passphrase").value || await window.VerbaExperience.ask({
+          title: "加密导出备份",
+          message: "导入这份备份时需要同一口令。",
+          label: "备份口令",
+          confirmLabel: "加密导出",
+          trigger: event.currentTarget,
+        });
         if (!entered) { setStatus("已取消加密导出（未输入加密口令）。"); return; }
         const payload = sync.buildPayload(state.snapshot, state.webRecords, c.user);
         const text = await sync.serializeBackupAsync(payload, entered);
@@ -344,19 +347,26 @@
     };
 
     document.getElementById("import-json-input").onchange = async (e) => {
-      const file = e.target.files && e.target.files[0];
-      e.target.value = "";
+      const input = e.currentTarget;
+      const file = input.files && input.files[0];
+      input.value = "";
       if (!file) return;
       try {
         if (file.size > 32 * 1024 * 1024) throw new Error("备份文件超过 32 MiB。");
         const text = await file.text();
         let passphrase = find("cloud-passphrase").value || "";
-        try {
-          const probe = JSON.parse(text.replace(/^\uFEFF/, ""));
-          if (probe?.format === sync.ENCRYPTED_FORMAT && !passphrase) {
-            passphrase = window.prompt("该备份已加密，请输入备份口令：") || "";
-          }
-        } catch { /* Handled by parseBackupAsync */ }
+        let probe;
+        try { probe = JSON.parse(text.replace(/^\uFEFF/, "")); } catch { /* Handled by parseBackupAsync. */ }
+        if (probe?.format === sync.ENCRYPTED_FORMAT && !passphrase) {
+          passphrase = await window.VerbaExperience.ask({
+            title: "解密学习备份",
+            message: "请输入导出备份时设置的口令。",
+            label: "备份口令",
+            confirmLabel: "解密并导入",
+            trigger: input,
+          });
+          if (passphrase === null) { setStatus("已取消备份导入。"); return; }
+        }
         const parsed = await window.VerbaSync.parseBackupAsync(text, passphrase);
         const before = state.snapshot, records = state.webRecords;
         const merged = window.VerbaSync.mergeState(before, records, parsed);

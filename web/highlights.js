@@ -2,22 +2,59 @@
 (function (root) {
   "use strict";
   const COLORS = { yellow: "黄", green: "绿", blue: "蓝" };
+  let locateTimer;
 
   function segments(text, highlights) {
     const active = highlights.filter((row) => !row.deleted && Object.hasOwn(COLORS, row.color) &&
       row.start >= 0 && row.start < row.end && row.end <= text.length && text.slice(row.start, row.end) === row.text);
     active.sort((a, b) => b.updated_at - a.updated_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const starts = active.map((row, rank) => ({ at: row.start, rank })).sort((a, b) => a.at - b.at);
     const boundaries = [...new Set([0, text.length, ...active.flatMap((row) => [row.start, row.end])])].sort((a, b) => a - b);
-    return boundaries.slice(1).map((end, i) => {
-      const start = boundaries[i];
-      return { text: text.slice(start, end), highlight: active.find((row) => row.start <= start && row.end >= end) };
-    });
+    const ranks = [];
+    const pieces = [];
+    let next = 0;
+    for (let index = 0; index + 1 < boundaries.length; index++) {
+      const start = boundaries[index];
+      const end = boundaries[index + 1];
+      while (next < starts.length && starts[next].at === start) {
+        const rank = starts[next++].rank;
+        let cursor = ranks.length;
+        while (cursor > 0) {
+          const parent = (cursor - 1) >> 1;
+          if (ranks[parent] < rank) break;
+          ranks[cursor] = ranks[parent];
+          cursor = parent;
+        }
+        ranks[cursor] = rank;
+      }
+      while (ranks.length && active[ranks[0]].end <= start) {
+        const last = ranks.pop();
+        if (!ranks.length) break;
+        let cursor = 0;
+        while (cursor * 2 + 1 < ranks.length) {
+          let child = cursor * 2 + 1;
+          if (child + 1 < ranks.length && ranks[child + 1] < ranks[child]) child++;
+          if (last < ranks[child]) break;
+          ranks[cursor] = ranks[child];
+          cursor = child;
+        }
+        ranks[cursor] = last;
+      }
+      pieces.push({ text: text.slice(start, end), highlight: active[ranks[0]] });
+    }
+    return pieces;
   }
 
   function render(container, text, rows, edit) {
     const document = container.ownerDocument;
     const fragment = document.createDocumentFragment();
+    const merged = [];
     for (const piece of segments(text, rows)) {
+      const previous = merged[merged.length - 1];
+      if (previous && previous.highlight === piece.highlight) previous.text += piece.text;
+      else merged.push(piece);
+    }
+    for (const piece of merged) {
       if (!piece.highlight) fragment.append(document.createTextNode(piece.text));
       else {
         const mark = document.createElement("mark");
@@ -33,6 +70,46 @@
       }
     }
     container.replaceChildren(fragment);
+  }
+
+  function locate(view, row) {
+    const source = [...view.querySelectorAll("[data-highlight-target]")]
+      .find((node) => node.dataset.highlightTarget === row.target);
+    if (!source || source.textContent.slice(row.start, row.end) !== row.text) return false;
+    for (let detail = source.closest("details"); detail; detail = detail.parentElement?.closest("details")) detail.open = true;
+    const document = source.ownerDocument;
+    const platform = document.defaultView;
+    const behavior = platform.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+    const mark = [...source.querySelectorAll("[data-highlight-id]")].find((node) => node.dataset.highlightId === row.id);
+    const walker = document.createTreeWalker(source, platform.NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let offset = 0, started = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const end = offset + node.length;
+      if (!started && row.start < end) {
+        range.setStart(node, row.start - offset);
+        started = true;
+      }
+      if (started && row.end <= end) {
+        range.setEnd(node, row.end - offset);
+        break;
+      }
+      offset = end;
+    }
+    if (mark) mark.scrollIntoView({ block: "center", behavior });
+    else {
+      const rect = range.getBoundingClientRect();
+      platform.scrollBy({ top: rect.top - platform.innerHeight / 2, behavior });
+    }
+    view.querySelector(".highlight-located")?.classList.remove("highlight-located");
+    (mark || source).classList.add("highlight-located");
+    if (platform.CSS?.highlights && platform.Highlight) platform.CSS.highlights.set("verba-located", new platform.Highlight(range));
+    clearTimeout(locateTimer);
+    locateTimer = setTimeout(() => {
+      (mark || source).classList.remove("highlight-located");
+      platform.CSS?.highlights?.delete("verba-located");
+    }, 1750);
+    return true;
   }
 
   function exportNotes(title, rows, paperNote = "") {
@@ -58,11 +135,17 @@
     const form = dialog.querySelector("form");
     let selected;
     const records = () => rows().filter((row) => row.paper_key === paper.paper_key && !row.deleted);
+    const sources = [...root.querySelectorAll("[data-highlight-target]")];
+    const rendered = new Map();
     const redraw = () => {
       const all = records();
-      for (const source of root.querySelectorAll("[data-highlight-target]")) {
+      for (const source of sources) {
         const target = source.dataset.highlightTarget;
-        render(source, paper[target] || "", all.filter((row) => row.target === target), edit);
+        const items = all.filter((row) => row.target === target);
+        const signature = JSON.stringify(items.map(({ id, start, end, text, color, updated_at }) => [id, start, end, text, color, updated_at]));
+        if (rendered.get(source) === signature) continue;
+        rendered.set(source, signature);
+        render(source, paper[target] || "", items, (row, trigger) => edit(records().find((current) => current.id === row.id) || row, trigger));
       }
       summary.replaceChildren(...all.map((row) => {
         const item = document.createElement("li");
@@ -71,8 +154,13 @@
         button.className = "btn-quiet highlight-entry";
         button.textContent = row.text;
         button.dataset.highlightId = row.id;
-        button.onclick = () => edit(row, button);
-        item.append(button);
+        button.onclick = () => locate(root, row);
+        const editor = document.createElement("button");
+        editor.type = "button";
+        editor.className = "btn-quiet";
+        editor.textContent = "编辑";
+        editor.onclick = () => edit(row, editor);
+        item.append(button, editor);
         if (row.note) {
           const paragraph = document.createElement("p");
           paragraph.textContent = row.note;
@@ -145,5 +233,5 @@
     return ["# 素笺研习 · 精读摘抄本", ...sections].join("\n\n") + "\n";
   }
 
-  root.VerbaHighlights = { COLORS, segments, render, exportNotes, filterHighlights, exportAllNotes, bind };
+  root.VerbaHighlights = { COLORS, segments, render, locate, exportNotes, filterHighlights, exportAllNotes, bind };
 })(typeof window === "undefined" ? globalThis : window);

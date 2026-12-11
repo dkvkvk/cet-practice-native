@@ -5,7 +5,7 @@ const path = require("node:path");
 const { createHash, webcrypto } = require("node:crypto");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "study-tools", "paper-builder", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "sync", "dicts-store", "listening", "vocab-library", "vocab-quick", "vocab-sheets", "vocab-page"]) require("../web/" + file + ".js");
+for (const file of ["vocab-core", "study-tools", "paper-builder", "assistant", "vocab-study", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "sync", "dicts-store", "listening", "vocab-library", "vocab-quick", "vocab-sheets", "vocab-books", "vocab-typing", "vocab-page"]) require("../web/" + file + ".js");
 const core = VerbaVocabCore;
 const study = VerbaVocabStudy;
 const sync = VerbaSync;

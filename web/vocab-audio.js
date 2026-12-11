@@ -41,6 +41,7 @@
       this.platform = platform;
       this.report = report;
       this.audio = null;
+      this.preloaded = null;
       this.utterance = null;
       this.timer = null;
       this.generation = 0;
@@ -76,28 +77,64 @@
       }
     }
 
-    speak(term, accent = "us", repeat = false) {
+    clearPreload() {
+      const pending = this.preloaded;
+      this.preloaded = null;
+      if (!pending) return;
+      pending.audio.removeAttribute("src");
+      pending.audio.load?.();
+    }
+
+    keepPreload(term, accent = "us") {
+      if (!this.preloaded) return;
+      const word = core.speechTerm(term);
+      if (!word || this.preloaded.url !== core.pronunciationUrl(word, accent)) this.clearPreload();
+    }
+
+    preload(term, accent = "us") {
+      const word = core.speechTerm(term);
+      const url = word && core.pronunciationUrl(word, accent);
+      if (url && this.preloaded?.url === url) return;
+      this.clearPreload();
+      if (!url || this.platform.navigator?.connection?.saveData) return;
+      try {
+        const audio = new this.platform.Audio();
+        audio.preload = "auto";
+        audio.src = url;
+        this.preloaded = { audio, url };
+        audio.load?.();
+      } catch {
+        this.clearPreload();
+      }
+    }
+
+    speak(term, accent = "us", repeat = false, rate = 1) {
       this.stop();
       const word = core.speechTerm(term);
       if (!word) return;
       const generation = this.generation;
+      const url = core.pronunciationUrl(word, accent);
       let audio;
       try {
-        audio = new this.platform.Audio();
+        if (this.preloaded?.url === url) {
+          audio = this.preloaded.audio;
+          this.preloaded = null;
+        } else audio = new this.platform.Audio();
       } catch {
-        this.synthesize(word, accent, repeat, generation);
+        this.synthesize(word, accent, repeat, generation, false, rate);
         return;
       }
       this.audio = audio;
       const fallback = () => {
         if (this.audio !== audio) return;
         this.stopAudio();
-        this.synthesize(word, accent, repeat, generation);
+        this.synthesize(word, accent, repeat, generation, false, rate);
       };
       audio.loop = repeat;
       audio.onplaying = () => { if (this.audio === audio) clearTimeout(this.timer); };
       audio.onerror = fallback;
-      audio.src = core.pronunciationUrl(word, accent);
+      audio.playbackRate = rate;
+      if (audio.src !== url) audio.src = url;
       this.timer = setTimeout(fallback, TIMEOUT);
       try {
         const playing = audio.play();
@@ -113,7 +150,12 @@
       if (word) this.synthesize(word, accent, false, this.generation, true);
     }
 
-    synthesize(word, accent, repeat, generation, localOnly = false) {
+    speakSentence(sentence, accent = "us", rate = 1) {
+      this.stop();
+      if (sentence.trim()) this.synthesize(sentence, accent, false, this.generation, true, rate);
+    }
+
+    synthesize(word, accent, repeat, generation, localOnly = false, rate = 1) {
       if (this.generation !== generation) return;
       const engine = this.platform.speechSynthesis;
       if (!engine || !this.platform.SpeechSynthesisUtterance) {
@@ -122,6 +164,7 @@
       }
       const voice = new this.platform.SpeechSynthesisUtterance(word);
       voice.lang = accent === "uk" ? "en-GB" : "en-US";
+      voice.rate = rate;
       const english = engine.getVoices().filter((item) => /^en\b/i.test(item.lang) && (!localOnly || item.localService));
       if (localOnly && !english.length) {
         this.report("当前设备没有可用的离线英文语音。");
@@ -133,7 +176,7 @@
       voice.onend = () => {
         if (this.utterance !== voice) return;
         this.utterance = null;
-        if (repeat) this.voiceTimer = setTimeout(() => this.synthesize(word, accent, true, generation), 140);
+        if (repeat) this.voiceTimer = setTimeout(() => this.synthesize(word, accent, true, generation, localOnly, rate), 140);
       };
       voice.onerror = () => {
         if (this.utterance !== voice) return;

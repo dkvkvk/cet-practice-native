@@ -40,6 +40,8 @@
       this.volume = 35;
       this.generation = 0;
       this.buffers = new Map();
+      this.idleTimer = null;
+      this.suspending = null;
     }
 
     get playing() { return this.track?.preset || "off"; }
@@ -60,8 +62,7 @@
       if (this.track) this.fade(this.track, this.volume / 100, this.context.currentTime);
     }
 
-    stop() {
-      this.generation += 1;
+    fadeOut() {
       const track = this.track;
       this.track = null;
       if (track) {
@@ -69,6 +70,24 @@
         this.fade(track, 0, now);
         track.source.stop(now + FADE);
       }
+    }
+
+    stop() {
+      const turn = ++this.generation;
+      this.fadeOut();
+      clearTimeout(this.idleTimer);
+      const ctx = this.context;
+      if (!ctx?.suspend) return;
+      this.idleTimer = setTimeout(() => {
+        this.idleTimer = null;
+        if (turn !== this.generation || ctx.state !== "running") return;
+        const pending = Promise.resolve().then(() => {
+          if (turn === this.generation && ctx.state === "running") return ctx.suspend();
+        }).catch(() => {}).finally(() => {
+          if (this.suspending === pending) this.suspending = null;
+        });
+        this.suspending = pending;
+      }, FADE * 1000 + 40);
     }
 
     async play(preset, volume = this.volume) {
@@ -79,13 +98,17 @@
       }
       if (preset === this.playing) { this.setVolume(volume); return true; }
       const turn = ++this.generation;
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
       try {
         const AudioContext = this.platform.AudioContext || this.platform.webkitAudioContext;
         if (!AudioContext) return false;
         const ctx = this.context ||= new AudioContext();
+        if (this.suspending) await this.suspending;
+        if (turn !== this.generation) return false;
         if (ctx.state === "suspended") await ctx.resume();
         if (turn !== this.generation) return false;
-        this.stop();
+        this.fadeOut();
         this.setVolume(volume);
         if (!this.buffers.has(preset)) {
           const data = synthesize(preset);
@@ -110,6 +133,7 @@
         this.fade(this.track, this.volume / 100, ctx.currentTime);
         return true;
       } catch {
+        if (turn === this.generation) this.stop();
         return false;
       }
     }

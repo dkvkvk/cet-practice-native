@@ -21,6 +21,37 @@
     dialog.querySelector(first)?.focus({ preventScroll: true });
   }
 
+  function ask({ title, message, label, confirmLabel = "确认", trigger = document.activeElement }) {
+    if (document.querySelector("dialog[open]")) return Promise.resolve(null);
+    const dialog = document.createElement("dialog");
+    dialog.className = "quick-dialog";
+    dialog.setAttribute("aria-label", title);
+    dialog.innerHTML = `
+      <form class="highlight-editor-form" method="dialog">
+        <h2 class="card-title"></h2><p></p>
+        <label><span></span><input class="input-control" type="password" maxlength="1024" required></label>
+        <div class="row"><button type="button" class="btn-quiet">取消</button><button class="btn-primary"></button></div>
+      </form>`;
+    dialog.querySelector("h2").textContent = title;
+    dialog.querySelector("p").textContent = message;
+    dialog.querySelector("label").hidden = !label;
+    dialog.querySelector("label span").textContent = label || "";
+    const input = dialog.querySelector("input");
+    input.disabled = !label;
+    dialog.querySelector(".btn-primary").textContent = confirmLabel;
+    dialog.querySelector(".btn-quiet").onclick = () => dialog.close();
+    document.body.append(dialog);
+    return new Promise((resolve) => {
+      let answer = null;
+      dialog.querySelector("form").onsubmit = () => { answer = label ? input.value : true; };
+      dialog.addEventListener("close", () => {
+        dialog.remove();
+        resolve(answer);
+      }, { once: true });
+      openDialog(dialog, label ? "input" : ".btn-quiet", trigger);
+    });
+  }
+
   function bindUpdates(worker = navigator.serviceWorker) {
     if (!worker) return;
     const bar = document.getElementById("update-notice");
@@ -54,5 +85,5 @@
     });
   }
 
-  root.VerbaExperience = { readingPicker, openDialog, bindUpdates, bindPrint };
+  root.VerbaExperience = { readingPicker, openDialog, ask, bindUpdates, bindPrint };
 })(window);

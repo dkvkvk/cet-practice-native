@@ -4,10 +4,14 @@ const scope = self.registration.scope;
 const cachePrefix = "verba-folio-shell:" + scope + ":";
 const cacheName = cachePrefix + SHELL_REVISION;
 const shellFiles = [
-  "index.html", "styles.css", "favicon.svg", "manifest.webmanifest", "pwa-icon-192.png", "pwa-icon-512.png",
+  "index.html", "styles-tokens.css", "styles-base.css", "styles.css", "styles-responsive.css",
+  "favicon.svg", "manifest.webmanifest", "pwa-icon-192.png", "pwa-icon-512.png",
   "sample-papers.js", "paper.schema.json", "vocab-core.js", "study-tools.js", "paper-builder.js", "vocab-study.js", "dicts-store.js", "dicts-catalog.json",
   "vocab-audio.js", "ambient-audio.js", "experience.js", "focus-timer.js", "palette.js", "listening.js", "assistant.js",
-  "sync.js", "sync-page.js", "highlights.js", "word-collector.js", "vocab-library.js", "vocab-quick.js", "workbench-page.js", "vocab-sheets.js", "vocab-page.js", "guide.js", "app.js",
+  "sync-envelope.js", "sync-merge.js", "sync-providers.js", "sync.js", "sync-page.js", "state-storage.js",
+  "highlights.js", "word-collector.js", "vocab-library.js", "vocab-quick.js", "workbench-reading.js", "workbench-writing.js", "workbench-page.js",
+  "vocab-sheets.js", "vocab-books.js", "vocab-typing.js", "vocab-page.js", "guide.js",
+  "app-appearance.js", "app-router.js", "app-review.js", "app-analytics.js", "app-assistant.js", "app.js",
 ];
 const urlFor = (path) => new URL(path, scope).href;
 const shellUrls = new Set([...shellFiles, "words.tsv"].map(urlFor));

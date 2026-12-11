@@ -7,6 +7,9 @@ on:
       - "web/**"
       - "scripts/check-vocab-web.cjs"
       - "scripts/check-vocab-browser.cjs"
+      - "scripts/check-responsive-browser.cjs"
+      - "scripts/check-web-learning.cjs"
+      - "scripts/check-web-state.cjs"
       - "qt_desktop/assets/words.tsv"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -42,7 +45,7 @@ jobs:
           node -e 'JSON.parse(require("node:fs").readFileSync("web/manifest.webmanifest", "utf8"))'
 
       - name: Run vocabulary regression tests before deployment
-        run: node --test scripts/check-vocab-web.cjs
+        run: node --test scripts/check-vocab-web.cjs scripts/check-web-state.cjs scripts/check-web-learning.cjs
 
       - name: Prepare static site assets
         run: |
@@ -57,6 +60,9 @@ jobs:
           npm install --no-save --package-lock=false playwright@1.65.2
           npx playwright install --with-deps chromium
           node scripts/check-vocab-browser.cjs
+
+      - name: Check responsive themes, focus and text contrast
+        run: node scripts/check-responsive-browser.cjs
 
       - name: Setup Pages
         uses: actions/configure-pages@v6

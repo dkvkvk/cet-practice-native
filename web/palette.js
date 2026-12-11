@@ -42,7 +42,9 @@
     };
     for (const button of document.querySelectorAll("[data-commands]")) button.onclick = () => open(button);
     document.addEventListener("keydown", (event) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k" && !event.isComposing) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k" &&
+          !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+          !document.querySelector("dialog[open]") && !event.target.closest?.("input, textarea, [contenteditable]")) {
         event.preventDefault();
         if (!event.repeat) open();
       }
@@ -55,7 +57,7 @@
     });
     search.oninput = render;
     search.onkeydown = (event) => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         dialog.close();
