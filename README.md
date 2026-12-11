@@ -1,4 +1,4 @@
-<p align="center"><img src="web/favicon.svg" width="76" alt="素笺研习 · Verba Folio 图标"></p>
+<p align="center"><img src="web/app-icon-192.png" width="76" alt="素笺研习 · Verba Folio 图标"></p>
 <h1 align="center">素笺研习 · Verba Folio</h1>
 <p align="center"><strong>离线优先的四六级 / 考研英语精读备考台 · Windows 原生桌面 + PWA 网页双端与端到端加密同步。</strong></p>
 <p align="center">

@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
-    <application android:label="素笺研习" android:icon="@drawable/folio_icon"
+    <application android:label="素笺研习" android:icon="@mipmap/folio_icon" android:roundIcon="@mipmap/folio_icon"
         android:theme="@style/Theme.Folio" android:allowBackup="false" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true" android:resizeableActivity="true">
             <intent-filter>

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'native/**'
+      - 'qt_desktop/assets/app.ico'
       - 'frontend/src/cet4ListeningCues.json'
       - 'frontend/src/cet6ListeningCues.json'
       - 'LICENSE-NOTICE.md'

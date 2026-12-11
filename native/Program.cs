@@ -34,7 +34,11 @@ namespace CetPractice.Desktop
                 {
                     using (Backend backend = new Backend(AppDomain.CurrentDomain.BaseDirectory, profile))
                     using (MainForm window = new MainForm(backend))
+                    using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath))
+                    {
+                        window.Icon = icon;
                         Application.Run(window);
+                    }
                 }
                 finally { mutex.ReleaseMutex(); }
             }

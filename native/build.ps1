@@ -12,9 +12,11 @@ $sources = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Sort-Object
 $media = Join-Path $framework 'WPF/PresentationCore.dll'
 $windowsBase = Join-Path $framework 'WPF/WindowsBase.dll'
 $speech = Get-ChildItem -Path "$env:WINDIR/Microsoft.NET/assembly/GAC_MSIL/System.Speech/*/System.Speech.dll" -File | Select-Object -First 1 -ExpandProperty FullName
-$cueRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'frontend/src'
+$repo = Split-Path -Parent $PSScriptRoot
+$cueRoot = Join-Path $repo 'frontend/src'
+$icon = Join-Path $repo 'qt_desktop/assets/app.ico'
 
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$output" `
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$output" "/win32icon:$icon" `
     /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll `
     /reference:System.Net.Http.dll /reference:System.IO.Compression.dll "/reference:$media" "/reference:$windowsBase" "/reference:$speech" `
     "/resource:$cueRoot/cet4ListeningCues.json,CET4ListeningCues.json" "/resource:$cueRoot/cet6ListeningCues.json,CET6ListeningCues.json" `

@@ -1,12 +1,12 @@
 /* Pages stamps SHELL_REVISION with a digest of the deployed assets. */
-const SHELL_REVISION = "web-assets-dev";
+const SHELL_REVISION = "web-assets-brand-icon-dev";
 const scope = self.registration.scope;
 const cachePrefix = "verba-folio-shell:" + scope + ":";
 const cacheName = cachePrefix + SHELL_REVISION;
 const contentCache = "verba-folio-content:" + scope;
 const shellFiles = [
   "index.html", "styles-tokens.css", "styles-base.css", "styles.css", "styles-responsive.css",
-  "favicon.svg", "manifest.webmanifest", "pwa-icon-192.png", "pwa-icon-512.png",
+  "app-icon-32.png", "manifest.webmanifest", "app-icon-192.png", "app-icon-512.png",
   "sample-papers.js", "paper.schema.json", "vocab-core.js", "study-tools.js", "paper-builder.js", "vocab-study.js", "dicts-store.js", "dicts-catalog.json",
   "assets-config.js", "web-content.js", "date-field.js", "listening-manifest.json",
   "vocab-audio.js", "ambient-audio.js", "experience.js", "focus-timer.js", "palette.js", "listening.js", "assistant.js",
