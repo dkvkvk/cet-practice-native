@@ -57,7 +57,8 @@
     toggle.className = "btn-secondary";
     toggle.textContent = "逐句听写";
     toggle.setAttribute("aria-expanded", "false");
-    panel.append(toggle, form);
+    panel.querySelector(".listening-actions").append(toggle);
+    panel.append(form);
     const find = (selector) => form.querySelector(selector);
     const entry = find("textarea");
     const result = find("[data-line-result]");
@@ -192,7 +193,7 @@
         : [...new Set([legacy, ...DEFAULT_MIRRORS].filter(Boolean))] };
   }
 
-  function buildCandidates(track, settings = getSource()) {
+  function buildCandidates(track, settings = getSource(), { defaultBase = "", sameOrigin = true } = {}) {
     if (!track || !AUDIO_FILE.test(track.filename) || !/^https:\/\/github\.com\/[\w./-]+$/.test(track.url)) return [];
     const candidates = [];
     function add(value, custom, label) {
@@ -205,7 +206,8 @@
       } catch { /* Ignore malformed settings from an older browser session. */ }
     }
     add(settings.base, true, "自定义音频源");
-    candidates.push({ id: "same-origin", url: "./content/audio/" + track.filename, label: "同源音频", priority: true });
+    add(defaultBase, true, "默认音频源");
+    if (sameOrigin) candidates.push({ id: "same-origin", url: "./content/audio/" + track.filename, label: "同源音频", priority: true });
     for (const [i, mirror] of (settings.mirrors || DEFAULT_MIRRORS).entries()) add(mirror, false, "镜像 " + (i + 1));
     candidates.push({ id: "release", url: track.url, label: "GitHub Release", priority: true });
     return candidates.filter((candidate, index) => candidates.findIndex((entry) => entry.url === candidate.url) === index);
@@ -216,9 +218,9 @@
     return index > 0 ? [candidates[index], ...candidates.slice(0, index), ...candidates.slice(index + 1)] : candidates;
   }
 
-  function rememberCandidate(candidate) {
+  function rememberCandidate(candidate, defaultBase) {
     if (!candidate?.priority) return;
-    preferred = { id: candidate.id, until: Date.now() + PRIORITY_TTL };
+    preferred = { id: candidate.id, until: Date.now() + PRIORITY_TTL, defaultBase };
     storeLocal(PRIORITY_KEY, preferred);
   }
 
@@ -288,12 +290,12 @@
       manifest = request.then((response) => {
         if (!response?.ok) throw new Error("听力目录暂不可用。");
         return response.json();
-      }).then((data) => data.tracks).catch((error) => { manifest = null; throw error; });
+      }).catch((error) => { manifest = null; throw error; });
     }
     return manifest;
   }
 
-  function sourceMarkup(id, withCache = false) {
+  function sourceMarkup(id) {
     return `<div class="form-grid">
       <label for="${id}-base">自定义 HTTPS 音频源</label>
       <input id="${id}-base" class="input-control" type="text" placeholder="https://audio.example.com/cet/" inputmode="url">
@@ -304,11 +306,11 @@
       <span id="${id}-status" role="status"></span>
     </div>
     <p class="muted">自定义源可填音频目录（自动附加文件名）或含 {url} 的反代模板。镜像按行尝试，可留空。GitHub 代理只适用于公开附件。</p>
-    ${withCache ? `<div class="row"><span id="${id}-usage" role="status">正在读取听力缓存…</span>
-      <button type="button" id="${id}-clear" class="btn-quiet" disabled>一键清理听力缓存</button></div>` : ""}`;
+    <div class="row"><span id="${id}-usage" role="status">正在读取听力缓存…</span>
+      <button type="button" id="${id}-clear" class="btn-quiet" disabled>一键清理听力缓存</button></div>`;
   }
 
-  function bindSource(panel, id, onSave = () => {}) {
+  function bindSource(panel, id) {
     const find = (name) => panel.querySelector("#" + id + "-" + name);
     const base = find("base");
     const mirrors = find("mirrors");
@@ -328,11 +330,9 @@
       preferred = {};
       storeLocal(PRIORITY_KEY, null);
       status.textContent = "已保存加速源。";
-      onSave();
     };
     const usage = find("usage");
     const clear = find("clear");
-    if (!usage || !clear) return;
     async function updateUsage() {
       try {
         const storage = await audioStorage();
@@ -364,18 +364,13 @@
     panel.className = "card listening-panel";
     panel.innerHTML = `
       <h2 class="card-title">听力精听</h2>
-      <span class="mono muted" data-audio-duration></span>
-      <audio controls preload="metadata" aria-label="听力音频" hidden></audio>
-      <div class="row">
+      <audio controls controlslist="nodownload noplaybackrate" preload="metadata" aria-label="听力音频" hidden></audio>
+      <div class="row listening-recovery">
         <span role="status" data-media-status></span>
-        <button type="button" data-audio-retry class="btn-secondary" hidden>重试当前源</button>
-        ${paper.listening_file ? '<button type="button" data-audio-mirror class="btn-quiet" aria-expanded="false">配置加速源</button>' : ""}
-        <button type="button" data-audio-open class="btn-quiet">选择本地 .m4a 音频</button>
-        <button type="button" data-audio-cache class="btn-secondary" hidden>缓存本套听力离线听</button>
-        <input type="file" accept="audio/*,.m4a" hidden>
+        <button type="button" data-audio-retry class="btn-quiet" hidden>重新加载</button>
+        <button type="button" data-audio-open class="btn-quiet" hidden>从本地选择音频</button>
       </div>
-      <p class="muted" data-cache-note role="status" hidden></p>
-      ${paper.listening_file ? `<div data-audio-sources hidden>${sourceMarkup("listening-source")}</div>` : ""}
+      <input type="file" accept="audio/*,.m4a" hidden>
       <div class="row listening-controls">
         <label>倍速 <select class="select-control" aria-label="听力播放速度" data-rate>
           <option value="0.75">0.75×</option><option value="1" selected>1.0×</option><option value="1.25">1.25×</option>
@@ -387,6 +382,10 @@
         <button type="button" class="btn-quiet" data-clear>清除复读</button>
         <span class="mono" data-range></span>
       </div>
+      <div class="row listening-actions">
+        <button type="button" data-audio-cache class="btn-secondary" hidden>离线缓存本套</button>
+      </div>
+      <span class="muted" data-cache-note role="status" hidden></span>
       <div role="status" data-audio-status></div>`;
     const audio = panel.querySelector("audio");
     const file = panel.querySelector('input[type="file"]');
@@ -409,10 +408,10 @@
     let frame = 0;
     let sourceRevision = 0;
     let sourceKind = "";
-    let track, current, lastAttempt, failover;
+    let track, current, failover;
+    let stored = false;
     let lastTime = 0;
     let resume = false;
-    const durationLabel = panel.querySelector("[data-audio-duration]");
     const active = () => ready() && a !== null && b !== null && b <= audio.duration;
     const position = (point) => Math.max(0, Math.min(point, audio.duration));
     const stamp = (time) => {
@@ -469,7 +468,7 @@
       openFile.hidden = false;
     }
 
-    async function playOnline(force = false, from = null) {
+    async function playOnline(force = false) {
       const revision = ++sourceRevision;
       const stale = () => revision !== sourceRevision || lifecycle.signal.aborted;
       failover?.stop();
@@ -479,72 +478,65 @@
       retry.hidden = true;
       openFile.hidden = true;
       cacheNote.hidden = true;
-      mediaStatus.textContent = "正在准备听力录音…";
+      stored = false;
+      mediaStatus.textContent = "正在加载听力…";
       let candidates;
+      let defaultBase = "";
       if (paper.audio_url) {
         candidates = [{ id: "imported", url: paper.audio_url, label: "试卷提供的音频" }];
       } else {
         const source = getSource();
         if (!paper.listening_file) {
-          unavailable("本卷未附录音。");
+          unavailable("本卷暂无听力录音。");
           return;
         }
         try {
-          track = (await loadManifest())?.[paper.listening_file.replaceAll("\\", "/")];
+          const data = await loadManifest();
           if (stale()) return;
-          candidates = buildCandidates(track, source);
+          track = data.tracks?.[paper.listening_file.replaceAll("\\", "/")];
+          defaultBase = typeof data.defaultBase === "string" ? data.defaultBase : "";
+          const mode = root.VerbaAssetsConfig?.listening;
+          candidates = buildCandidates(track, source, { defaultBase, sameOrigin: mode !== "release" });
           if (!candidates.length) {
-            unavailable("此试卷没有对应的在线录音。");
+            unavailable("本卷暂无听力录音。");
             return;
           }
-          if (track.duration > 0) durationLabel.textContent = "录音时长 " + stamp(track.duration).split(".")[0];
           const saved = root.caches ? await audioStorage().then((storage) => storage.match(cacheKey(track)))
             .then((response) => response?.blob()).catch(() => null) : null;
           if (stale()) return;
           if (saved) {
+            stored = true;
             url = URL.createObjectURL(saved);
             resetSource(url, "cached");
             return;
           }
           const localPreview = ["localhost", "127.0.0.1", "[::1]", ""].includes(root.location.hostname);
-          if (!force && localPreview && !root.VerbaAssetsConfig?.listening && !source.base && root.navigator?.onLine !== false) {
-            unavailable("此网页副本未附带在线录音。");
+          if (!force && localPreview && !mode && !source.base && !defaultBase && root.navigator?.onLine !== false) {
+            unavailable("本卷暂无听力录音。");
             return;
           }
         } catch {
-          if (!stale()) unavailable(root.navigator?.onLine === false ? "当前离线 · 本套听力尚未缓存" : "听力目录暂不可达");
+          if (!stale()) unavailable(root.navigator?.onLine === false ? "当前离线" : "当前网络较慢");
           return;
         }
       }
-      if (root.navigator?.onLine === false) { unavailable("当前离线 · 本套听力尚未缓存"); return; }
-      const remembered = from ? { id: from, until: Infinity } : preferred || readLocal(PRIORITY_KEY);
-      failover = createFailover(preferCandidate(candidates, remembered), {
+      if (root.navigator?.onLine === false) { unavailable("当前离线"); return; }
+      const remembered = preferred || readLocal(PRIORITY_KEY);
+      const recent = !force && (remembered?.defaultBase || "") === defaultBase ? remembered : null;
+      failover = createFailover(preferCandidate(candidates, recent), {
         hasMetadata: ready,
-        start(candidate, { previous, reason, index, total }) {
-          current = lastAttempt = candidate;
-          mediaStatus.textContent = previous ? `${previous.label}${reason}，已切换至${candidate.label} ${index}/${total}`
-            : `正在连接${candidate.label} ${index}/${total}…`;
+        onPlaying: (candidate) => rememberCandidate(candidate, defaultBase),
+        start(candidate) {
+          current = candidate;
+          mediaStatus.textContent = "正在加载听力…";
           resetSource(candidate.url, "online");
         },
-        exhausted() { unavailable("在线节点暂不可达"); },
+        exhausted() { unavailable("当前网络较慢"); },
       });
       failover.start();
     }
 
-    const mirrorButton = panel.querySelector("[data-audio-mirror]");
-    if (mirrorButton) {
-      const sources = panel.querySelector("[data-audio-sources]");
-      mirrorButton.onclick = () => {
-        sources.hidden = !sources.hidden;
-        mirrorButton.setAttribute("aria-expanded", String(!sources.hidden));
-        if (!sources.hidden) sources.querySelector('input[type="text"]').focus();
-      };
-      bindSource(sources, "listening-source", () => {
-        if (!sources.hidden) mirrorButton.click();
-        playOnline(true);
-      });
-    }
-    retry.onclick = () => playOnline(true, lastAttempt?.id);
+    retry.onclick = () => playOnline(true);
     openFile.onclick = () => file.click();
     file.onchange = () => {
       const selected = file.files[0];
@@ -556,10 +548,10 @@
       resume = false;
       if (url) URL.revokeObjectURL(url);
       url = URL.createObjectURL(selected);
-      durationLabel.textContent = "";
       mediaStatus.textContent = "正在读取本地音频…";
       cacheNote.hidden = true;
       retry.hidden = true;
+      openFile.hidden = true;
       clearMarkers();
       resetSource(url, "local");
     };
@@ -568,12 +560,16 @@
       const node = current;
       save.disabled = true;
       cacheNote.hidden = false;
-      cacheNote.textContent = "正在缓存本套听力…";
+      cacheNote.textContent = "正在保存听力…";
+      const revision = sourceRevision;
       try {
         await saveAudio(track, node.url, AbortSignal.any([lifecycle.signal, AbortSignal.timeout(90000)]));
-        cacheNote.textContent = "已缓存本套听力，断网也可播放。";
-        save.hidden = true;
+        if (sourceRevision !== revision) return;
+        stored = true;
+        cacheNote.hidden = true;
+        save.textContent = "已离线缓存";
       } catch (error) {
+        if (sourceRevision !== revision) return;
         if (error.name === "TypeError") {
           cacheNote.textContent = "当前来源暂不支持离线保存，可继续在线播放。";
           if (current === node) save.hidden = true;
@@ -583,7 +579,7 @@
           cacheNote.textContent = "离线缓存未完成，可继续在线播放。";
         }
       } finally {
-        save.disabled = false;
+        if (sourceRevision === revision) save.disabled = stored;
       }
     };
     rate.onchange = () => {
@@ -615,13 +611,12 @@
       if (!ready()) return;
       failover?.ready();
       audio.hidden = false;
-      openFile.hidden = false;
-      durationLabel.textContent = "录音时长 " + stamp(audio.duration).split(".")[0];
-      mediaStatus.textContent = sourceKind === "online" ? "在线音频已就绪 · " + current.label
-        : sourceKind === "cached" ? "正在使用离线缓存" : "已加载本地音频";
-      save.hidden = sourceKind !== "online" || !root.caches || !Number.isSafeInteger(track?.bytes) || track.bytes <= 0;
+      mediaStatus.textContent = "";
+      save.textContent = stored ? "已离线缓存" : "离线缓存本套";
+      save.disabled = stored;
+      save.hidden = !stored && (sourceKind !== "online" || !root.caches || !Number.isSafeInteger(track?.bytes) || track.bytes <= 0);
       if (lastTime) audio.currentTime = position(lastTime);
-      if (resume) audio.play().catch(() => { if (ready()) mediaStatus.textContent += " · 点击继续播放"; });
+      if (resume) audio.play().catch(() => {});
       refresh();
     }, options);
     audio.addEventListener("durationchange", refresh, options);

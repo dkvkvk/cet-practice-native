@@ -170,9 +170,17 @@ export default { async fetch(req, env) {
 
 ## 弱网与离线素材
 
-- **网页端自定义加速**。打开「书斋设置 → 听力音频来源」，把分轨 `.m4a` 放在 R2、Alist 或自建服务器的公开 HTTPS 目录，如 `https://audio.example.com/cet/`。填入目录并保存，网页会自动附加清单中的文件名。
-- **通过反代加速**。填入 `https://proxy.example.com/?url={url}`，网页会代入原始 Release 直链。GitHub 镜像也可以逐行编辑，节点超时会自动切换。近期成功播放的节点会优先尝试。
-- **缓存当前录音**。在线播放就绪后点「缓存本套听力离线听」。自定义跨域源需允许网页来源通过 CORS 读取文件。缓存占用和清理入口在同一个设置区。
+- **网页版**打开试卷即可播放，网络较慢时会自动换源。想断网听这一套，点「离线缓存本套」。
+- 真题、题图和 12 本词书在打开或选择后按需读取并自动缓存。
+
+<details>
+<summary>仅部署站点时需要的音频设置</summary>
+
+- 已有公开音频 CDN 时，只需在仓库 Actions Secrets 设置 `AUDIO_PUBLIC_BASE_URL`，如 `https://audio.example.com/`。Pages 构建会将这个公开地址写入听力清单，所有访客共用。
+- 需要自动同步到 R2 时，再设置 `R2_ENDPOINT`、`R2_BUCKET`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。分轨发布和 Pages 构建均可同步；文件已匹配时会直接跳过。R2 对象以清单中的文件名写入桶根目录。公开地址应映射到这些文件。
+- 使用 R2 跨域离线缓存时，为站点域名启用 GET CORS。个人用户有特殊需要时，可在「书斋设置 → 高级设置」填写 HTTPS 目录或 `https://proxy.example.com/?url={url}` 模板，也可查看和清理缓存。 [Cloudflare R2 CORS 设置](https://developers.cloudflare.com/r2/buckets/cors/)
+
+</details>
 
 Windows 桌面版下载中断时会在当次任务中续传。主素材源不可用时，自动尝试原作者的同版本发布包，文件通过 SHA-256 校验后才会进入缓存。[原作者备用源](https://github.com/o-Sakurajimamai-o/cet-practice/releases/tag/v1.5.0)
 

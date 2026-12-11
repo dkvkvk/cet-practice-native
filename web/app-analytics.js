@@ -52,8 +52,8 @@
           </div>
         </div>
         <div class="metrics-grid">
-          <div class="metric-card"><div class="metric-value">${s.attempts}</div><div class="metric-label">网页样卷作答</div></div>
-          <div class="metric-card"><div class="metric-value">${s.acc}</div><div class="metric-label">网页样卷正确率</div></div>
+          <div class="metric-card"><div class="metric-value">${s.attempts}</div><div class="metric-label">网页作答</div></div>
+          <div class="metric-card"><div class="metric-value">${s.acc}</div><div class="metric-label">网页正确率</div></div>
           <div class="metric-card"><div class="metric-value">${reviewedCards}</div><div class="metric-label">已温故词卡</div></div>
           <div class="metric-card"><div class="metric-value">${s.desktopSessions}</div><div class="metric-label">同步到的桌面练习</div></div>
         </div>

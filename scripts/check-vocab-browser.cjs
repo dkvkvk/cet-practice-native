@@ -122,10 +122,11 @@ function server() {
       let data = fixtureAudio ? fixture.wav : await readFile(filename === "words.tsv" && !process.env.VERBA_WEB_ROOT
         ? join(root, "qt_desktop/assets/words.tsv") : join(webRoot, filename));
       if (fixture && filename === "assets-config.js") {
-        data = 'window.VerbaAssetsConfig = { papers: false, listening: "same-origin" };';
+        data = "window.VerbaAssetsConfig = " + JSON.stringify({ papers: false, listening: fixture.mode }) + ";";
       }
       if (fixture && filename === "listening-manifest.json") {
         const manifest = JSON.parse(data);
+        manifest.defaultBase = fixture.defaultBase || "";
         for (const track of Object.values(manifest.tracks)) {
           Object.assign(track, { bytes: fixture.wav.length, sha256: fixture.sha256, duration: 6 });
         }
@@ -1855,6 +1856,13 @@ async function checkDirectAssets(browser, base) {
   assert.ok(reading && illustrated);
   const viewport = { width: 390, height: 844 };
   const context = await browser.newContext({ viewport, locale: "zh-CN", colorScheme: "light" });
+  await context.route("**/*", (route) => {
+    const request = route.request();
+    if (request.resourceType() === "media" && !request.url().startsWith(base)) {
+      return route.fulfill({ body: "Unavailable external recording", contentType: "audio/mp4" });
+    }
+    return route.continue();
+  });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const errors = [], requestedPapers = [];
@@ -1882,7 +1890,7 @@ async function checkDirectAssets(browser, base) {
     }
     await open.click();
     const audio = page.locator(".listening-panel audio");
-    await audio.waitFor();
+    await audio.waitFor({ state: "attached" });
     const mode = await page.evaluate(() => window.VerbaAssetsConfig.listening);
     if (mode === "same-origin") {
       await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.readyState >= 1);
@@ -1897,17 +1905,18 @@ async function checkDirectAssets(browser, base) {
       });
       await page.locator("[data-rate]").selectOption("1.25");
       assert.equal(await audio.evaluate((element) => element.playbackRate), 1.25);
-      await page.locator("[data-audio-cache]").click();
-      await page.locator("[data-cache-note]").filter({ hasText: "已缓存本套听力" }).waitFor();
     }
-    await page.locator("[data-audio-mirror]").click();
-    assert.equal(await page.locator("#listening-source-base").isEnabled(), true);
-    await page.locator("[data-audio-mirror]").click();
+    assert.equal(await page.locator(".listening-panel textarea[aria-label='逐句听写输入']").count(), 1);
+    assert.doesNotMatch(await page.locator(".listening-panel").innerText(), /镜像|自定义|cet[46]\//);
     if (screenshots) {
       await page.locator(".listening-panel").screenshot({ path: join(screenshots, "online-listening-light-390x844.png") });
       await page.emulateMedia({ colorScheme: "dark" });
       await page.locator(".listening-panel").screenshot({ path: join(screenshots, "online-listening-dark-390x844.png") });
       await page.emulateMedia({ colorScheme: "light" });
+    }
+    if (mode === "same-origin") {
+      await page.locator("[data-audio-cache]").click();
+      await page.locator("[data-audio-cache]").filter({ hasText: "已离线缓存" }).waitFor();
     }
     await page.locator(".option-btn").first().click();
     assert.match(await page.locator(".question-box").first().innerText(), /已作答/);
@@ -1947,7 +1956,7 @@ async function checkDirectAssets(browser, base) {
     }, dictionaries), dictionaries.length);
     if (mode === "same-origin") {
       await page.locator("#paper-picker").selectOption(reading.paper_key);
-      await page.locator("[data-media-status]").filter({ hasText: "正在使用离线缓存" }).waitFor();
+      await audio.waitFor();
       assert.match(await audio.getAttribute("src"), /^blob:/);
       await audio.evaluate((element) => { element.muted = true; return element.play(); });
       await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.currentTime > 0);
@@ -1962,21 +1971,20 @@ async function checkDirectAssets(browser, base) {
 
 async function checkListeningSources(browser, base, site) {
   const wav = listeningWav();
-  site.listeningFixture = { wav, sha256: createHash("sha256").update(wav).digest("hex") };
+  site.listeningFixture = { wav, sha256: createHash("sha256").update(wav).digest("hex"),
+    mode: "same-origin", defaultBase: "https://primary.example/" };
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
   const errors = [], attempted = [];
-  let slowRequest;
+  let slowRequest, primaryAvailable = false;
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text() + " " + message.location().url);
   });
-  await page.addInitScript(() => {
-    const key = "verba-listening-source";
-    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ base: "https://slow.example/", mirrors: [] }));
-  });
-  await context.route("https://slow.example/**", (route) => {
+  await context.route("https://primary.example/**", (route) => {
     attempted.push("slow");
+    if (primaryAvailable) return route.fulfill({ body: wav, contentType: "audio/wav",
+      headers: { "Access-Control-Allow-Origin": "*" } });
     return new Promise((resolve) => { slowRequest = () => route.abort().catch(() => {}).finally(resolve); });
   });
   await context.route("https://*.cors.example/**", (route) => {
@@ -1989,41 +1997,47 @@ async function checkListeningSources(browser, base, site) {
   page.on("request", (request) => {
     if (request.resourceType() === "media" && request.url().startsWith(base + "content/audio/")) attempted.push("same-origin");
   });
+  const openAdvanced = async () => {
+    await page.goto(base + "?page=settings");
+    assert.equal(await page.locator("#settings-audio-base").isVisible(), false);
+    await page.locator("#settings-advanced summary").click();
+  };
   try {
     await page.clock.install();
     await page.goto(base + "?page=workbench");
     const status = page.locator("[data-media-status]");
     const audio = page.locator(".listening-panel audio");
-    await status.filter({ hasText: "正在连接自定义音频源" }).waitFor();
-    await page.waitForFunction(() => document.querySelector("audio")?.currentSrc?.startsWith("https://slow.example/"));
+    await status.filter({ hasText: "正在加载听力…" }).waitFor();
+    await page.waitForFunction(() => document.querySelector("audio")?.currentSrc?.startsWith("https://primary.example/"));
     await page.clock.fastForward(7600);
-    await status.filter({ hasText: "在线音频已就绪 · 同源音频" }).waitFor();
+    await audio.waitFor();
+    assert.equal(await status.innerText(), "");
+    assert.equal(await page.locator("[data-audio-open]").isVisible(), false);
     assert.deepEqual(attempted, ["slow", "same-origin"]);
     await audio.evaluate((element) => { element.muted = true; return element.play(); });
     await page.waitForFunction(() => JSON.parse(localStorage.getItem("verba-listening-preferred-node"))?.id === "same-origin");
     await page.locator("[data-audio-cache]").click();
-    await page.locator("[data-cache-note]").filter({ hasText: "已缓存本套听力" }).waitFor();
+    await page.locator("[data-audio-cache]").filter({ hasText: "已离线缓存" }).waitFor();
     assert.equal(await page.evaluate(async () => (await caches.keys()).filter((key) => key.startsWith("verba-folio-listening:")).length), 1);
     await page.locator("#paper-picker").selectOption("cet4-2025-12-sample");
-    await status.filter({ hasText: "在线音频已就绪 · 同源音频" }).waitFor();
+    await audio.waitFor();
     assert.deepEqual(attempted, ["slow", "same-origin", "same-origin"]);
 
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.waitForFunction(() => navigator.serviceWorker.controller);
     await context.setOffline(true);
     await page.reload({ waitUntil: "domcontentloaded" });
-    await status.filter({ hasText: "当前离线 · 本套听力尚未缓存" }).waitFor();
+    await status.filter({ hasText: "当前离线" }).waitFor();
     assert.equal(await page.locator("[data-audio-retry]").isVisible(), true);
-    assert.equal(await page.locator("[data-audio-mirror]").isVisible(), true);
     assert.equal(await page.locator("[data-audio-open]").isVisible(), true);
     assert.equal(await audio.isVisible(), false);
     await page.locator("#paper-picker").selectOption("cet6-2025-12-sample");
-    await status.filter({ hasText: "正在使用离线缓存" }).waitFor();
+    await audio.waitFor();
     assert.match(await audio.getAttribute("src"), /^blob:/);
     await audio.evaluate((element) => { element.muted = true; return element.play(); });
     await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.currentTime > 0);
 
-    await page.goto(base + "?page=settings");
+    await openAdvanced();
     const usage = page.locator("#settings-audio-usage");
     await usage.filter({ hasText: "已缓存 1 套听力" }).waitFor();
     await page.locator("#settings-audio-clear").click();
@@ -2034,44 +2048,80 @@ async function checkListeningSources(browser, base, site) {
       ["https://proxy.example/?url={url}", "https://other.example/"]);
 
     await context.setOffline(false);
+    primaryAvailable = true;
+    await page.goto(base + "?page=workbench");
+    await audio.waitFor();
+    assert.match(await audio.getAttribute("src"), /^https:\/\/primary\.example\//);
+    assert.equal(await status.innerText(), "");
+    await openAdvanced();
     await page.locator("#settings-audio-base").fill("https://deny.cors.example/");
     await page.locator("#settings-audio-save").click();
     await page.goto(base + "?page=workbench");
-    await status.filter({ hasText: "在线音频已就绪 · 自定义音频源" }).waitFor();
+    await audio.waitFor();
+    assert.match(await audio.getAttribute("src"), /^https:\/\/deny\.cors\.example\//);
     await audio.evaluate((element) => { element.muted = true; return element.play(); });
     await page.locator("[data-audio-cache]").click();
     await page.locator("[data-cache-note]").filter({ hasText: "可继续在线播放" }).waitFor();
     assert.equal(await audio.evaluate((element) => element.paused), false);
 
-    await page.locator("[data-audio-mirror]").click();
-    await page.locator("#listening-source-base").fill("https://allow.cors.example/");
-    await page.locator("#listening-source-save").click();
+    await openAdvanced();
+    await page.locator("#settings-audio-base").fill("https://allow.cors.example/");
+    await page.locator("#settings-audio-save").click();
+    await page.goto(base + "?page=workbench");
     await page.waitForFunction(() => {
       const element = document.querySelector(".listening-panel audio");
       return element?.currentSrc.startsWith("https://allow.cors.example/") && element.readyState >= 1;
     });
     await page.locator("[data-audio-cache]").click();
-    await page.locator("[data-cache-note]").filter({ hasText: "已缓存本套听力" }).waitFor();
+    await page.locator("[data-audio-cache]").filter({ hasText: "已离线缓存" }).waitFor();
 
     const invalidMedia = (route) => route.fulfill({ body: "Unavailable recording", contentType: "audio/wav" });
     await context.route(base + "content/audio/**", invalidMedia);
+    await context.route("https://primary.example/**", invalidMedia);
     await context.route("https://bad.cors.example/**", invalidMedia);
     await context.route("https://github.com/dkvkvk/verba-folio/releases/**", invalidMedia);
-    await page.goto(base + "?page=settings");
+    await openAdvanced();
     await page.locator("#settings-audio-base").fill("https://bad.cors.example/");
     await page.locator("#settings-audio-mirrors").fill("");
     await page.locator("#settings-audio-save").click();
     await page.goto(base + "?page=workbench");
     await page.locator("#paper-picker").selectOption("cet4-2025-12-sample");
-    await status.filter({ hasText: "在线节点暂不可达" }).waitFor();
+    await status.filter({ hasText: "当前网络较慢" }).waitFor();
     assert.equal(await page.locator("[data-audio-retry]").isVisible(), true);
-    assert.equal(await page.locator("[data-audio-mirror]").isVisible(), true);
     assert.equal(await page.locator("[data-audio-open]").isVisible(), true);
     assert.equal(await audio.isVisible(), false);
     assert.deepEqual(errors.filter((error) => !(error.includes("deny.cors.example") && error.includes("net::ERR_FAILED"))), []);
     console.log("Listening sources: timed failover, node memory, CORS fallback, offline playback, cache controls and exhaustion passed");
   } finally {
     await slowRequest?.();
+    await context.close();
+    site.listeningFixture = null;
+  }
+}
+
+async function checkPublicListeningSources(browser, base, site) {
+  const wav = listeningWav();
+  site.listeningFixture = { wav, sha256: createHash("sha256").update(wav).digest("hex"), mode: "release" };
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const nodes = [];
+  try {
+    await context.route("**/*", (route) => {
+      const request = route.request();
+      if (request.resourceType() !== "media") return route.continue();
+      const host = new URL(request.url()).hostname;
+      nodes.push(host);
+      return route.fulfill({ contentType: "audio/wav", body: host === "github.com" ? wav : "Unavailable recording" });
+    });
+    await page.goto(base + "?page=workbench");
+    const audio = page.locator(".listening-panel audio");
+    await audio.waitFor();
+    assert.deepEqual(nodes, ["gh-proxy.com", "ghfast.top", "github.com"]);
+    assert.equal(await page.locator("[data-media-status]").innerText(), "");
+    assert.equal(await page.locator("[data-audio-open]").isVisible(), false);
+    assert.equal(await page.evaluate(() => localStorage.getItem("verba-listening-source")), null);
+    console.log("Listening sources: public release plays after default mirrors with zero configuration");
+  } finally {
     await context.close();
     site.listeningFixture = null;
   }
@@ -2093,6 +2143,7 @@ async function main() {
     }
     if (process.argv.includes("--listening-sources")) {
       await checkListeningSources(browser, base, site);
+      await checkPublicListeningSources(browser, base, site);
       return;
     }
     await run(browser, base, { width: 1366, height: 850 });
@@ -2119,6 +2170,7 @@ async function main() {
     await checkStorageRecovery(browser, base);
     await checkBackupPassphraseDialog(browser, base);
     await checkListeningSources(browser, base, site);
+    await checkPublicListeningSources(browser, base, site);
   } finally {
     if (browser) await browser.close();
     if (site.listening) await new Promise((resolve) => site.close(resolve));

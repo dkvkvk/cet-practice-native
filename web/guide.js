@@ -117,10 +117,11 @@
 
     const renderStep = () => {
       const currentExam = ctx && ctx.getExam ? ctx.getExam() : "cet6";
+      const fullCatalog = window.VerbaAssetsConfig?.papers;
       const pages = [
         `
           <h2 class="guide-title">欢迎使用素笺研习（网页版）</h2>
-          <p class="muted">无需安装即可在浏览器里背单词、精读四六级与考研样卷、使用 AI 助教，并可随时通过 GitHub 与 Windows 桌面版接力。花一分钟了解用法，随时可以跳过。</p>
+          <p class="muted">在浏览器里背词、练习四六级和考研${fullCatalog ? "真题" : "样卷"}、使用 AI 助教。学习进度可以与 Windows 桌面版同步。</p>
           <div class="guide-focus">
             <strong>先选择你要准备的考试</strong>
             <p class="muted" style="margin:4px 0 10px;">之后也可以在左侧栏顶部的「考试范围」随时切换。</p>
@@ -133,19 +134,13 @@
         `,
         `
           <h2 class="guide-title">网页版与桌面版分工</h2>
-          <p class="muted">网页版打开即用，适合随时背词与精读样卷；完整真题套卷与听力录音在 Windows 桌面版提供，两者数据可互通。</p>
+          <p class="muted">${fullCatalog ? "在案台选择年份和试卷即可做题。打开带录音的试卷，点击播放器即可在线精听。"
+            : "当前网页副本提供示例卷。打开案台即可体验做题和逐句听写。"}</p>
           <div class="guide-grid">
-            ${tipCard("拾词温故 · 开箱即用", "内置 30 个核心词条，支持自定义添加与 1 / 3 / 7 天间隔复习，并与桌面版单词本完全互通。", { label: "去背单词 →", page: "vocab" })}
-            ${tipCard("研习案台 · 精选样卷", "内置四级、六级与考研阅读样卷，可在线判分、划词入本、收藏题目与写随篇札记。", { label: "打开案台 →", page: "workbench" })}
-            ${tipCard("完整真题与听力 · 桌面版", "168 套完整真题、76 套听力录音、限时模考与 ESQ 题库在 Windows 桌面版提供，缓存后可离线练习。", { label: "下载桌面版 ↗", href: RELEASES_URL })}
-            ${tipCard("双端接力 · 进度合并", "在电脑用桌面版刷套题，出门用网页版温故词卡，通过 GitHub 云端同步即可合并进度。", { label: "去云端互通 →", page: "sync" })}
-          </div>
-          <div class="guide-focus row space-between">
-            <div>
-              <strong>需要完整题库和听力练习？</strong>
-              <div class="muted">可先体验网页版，随时前往 Releases 下载 Windows 安装版。</div>
-            </div>
-            <a class="btn-secondary" style="text-decoration:none;" href="${RELEASES_URL}" target="_blank" rel="noopener">下载 Windows 桌面版 ↗</a>
+            ${tipCard("拾词温故", "选择精选词书即可开始练习，载入后可离线复习。", { label: "去背单词 →", page: "vocab" })}
+            ${tipCard("研习案台", fullCatalog ? "选一套试卷，即可做题、看题图、划词和写札记。听力可单套离线缓存。"
+              : "示例卷可作答、划词入本、收藏题目与写随篇札记。", { label: "打开案台 →", page: "workbench" })}
+            ${tipCard("双端接力", "通过云端互通合并网页和 Windows 桌面版的学习进度。", { label: "去云端互通 →", page: "sync" })}
           </div>
         `,
         `
@@ -296,7 +291,7 @@
           ${tipsBox("双端同步内容对照", [
             "单词本（拾词温故词卡）：网页版与桌面版完全双向合并，新词和较新的复习进度都会保留。",
             "桌面端真题练习记录：经云端或备份带到网页版后，会安全保留并在「学情析微」展示，回到桌面版不会丢失。",
-            "网页样卷作答、收藏与札记：可在多个浏览器之间同步；桌面端双向同步时会自动保留，不会覆盖。",
+            "网页作答、收藏与札记可以在多个浏览器之间同步，桌面端双向同步时也会保留这些记录。",
             "不会同步：完整题库与听力录音（在桌面版按需下载）、AI API Key 与云端凭据。主题与阅读字号可同步。",
           ])}
         `,

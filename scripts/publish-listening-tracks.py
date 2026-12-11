@@ -1,17 +1,80 @@
 """Prepare verified M4A files and publish them as individual Release assets."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
 import subprocess
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG = "cet-listening-tracks-v1.5.0"
 REPO = "dkvkvk/verba-folio"
+R2_KEYS = ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+
+
+def https_base(value, variable):
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        url = urlsplit(value)
+        if (url.scheme.lower() == "https" and url.hostname and not re.search(r"[\s\\?#]", value)
+                and not any(c in value for c in "{}") and "@" not in url.netloc and url.port != 0):
+            return value.rstrip("/") + "/"
+    except ValueError:
+        pass
+    raise ValueError(f"{variable} must be an HTTPS base address without credentials, query or fragment")
+
+
+def with_default(source, public_base):
+    manifest = {key: value for key, value in source.items() if key != "defaultBase"}
+    base = https_base(public_base, "AUDIO_PUBLIC_BASE_URL")
+    if base:
+        manifest["defaultBase"] = base
+    return manifest
+
+
+def sync_r2(output, tracks, secrets):
+    if not all(secrets.get(key, "").strip() for key in R2_KEYS):
+        print("R2 synchronization skipped; object storage is optional.")
+        return
+    endpoint = https_base(secrets["R2_ENDPOINT"], "R2_ENDPOINT")
+    bucket = secrets["R2_BUCKET"].strip()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
+        raise ValueError("R2_BUCKET is not a valid bucket name")
+    env = dict(os.environ, AWS_ACCESS_KEY_ID=secrets["R2_ACCESS_KEY_ID"],
+               AWS_SECRET_ACCESS_KEY=secrets["R2_SECRET_ACCESS_KEY"], AWS_DEFAULT_REGION="auto", AWS_REGION="auto",
+               AWS_EC2_METADATA_DISABLED="true", AWS_PAGER="", AWS_REQUEST_CHECKSUM_CALCULATION="when_required",
+               AWS_RESPONSE_CHECKSUM_VALIDATION="when_required")
+    env.pop("AWS_SESSION_TOKEN", None)
+
+    def s3(action, filename, *args):
+        return subprocess.run(["aws", "--endpoint-url", endpoint, "s3api", action, "--bucket", bucket,
+                               "--key", filename, *args], env=env, capture_output=True, text=True, timeout=180)
+
+    def upload(track):
+        name = track["filename"]
+        head = s3("head-object", name, "--output", "json")
+        if head.returncode == 0:
+            info = json.loads(head.stdout)
+            if info.get("Metadata", {}).get("sha256") == track["sha256"] and info.get("ContentLength") == track["bytes"]:
+                return
+        elif not re.search(r"\(404\)|\bNotFound\b|\bNoSuchKey\b", head.stderr):
+            raise RuntimeError(f"R2 metadata lookup failed for {name}; check bucket access and endpoint")
+        put = s3("put-object", name, "--body", str(output / name), "--content-type", "audio/mp4",
+                 "--cache-control", "public, max-age=86400", "--metadata", "sha256=" + track["sha256"])
+        if put.returncode:
+            raise RuntimeError(f"R2 upload failed for {name}; check bucket write permission")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(upload, tracks.values()))
+    print(f"R2 synchronization verified for {len(tracks)} recordings.")
 
 
 def gh(*args):
@@ -109,18 +172,29 @@ def publish(repo, output, tracks):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("archive", type=Path, nargs="?")
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--manifest", type=Path, default=ROOT / "web/listening-manifest.json")
     parser.add_argument("--repo", default=REPO)
     parser.add_argument("--upstream-app-zip", action="store_true", help="Test using an original Windows WithAudio archive")
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--sync-r2", action="store_true")
+    parser.add_argument("--manifest-only", action="store_true", help="Inject the public base into an existing manifest")
     args = parser.parse_args()
-    tracks = prepare(args.archive, args.output, args.repo, args.upstream_app_zip)
-    if args.publish:
-        publish(args.repo, args.output, tracks)
-    args.manifest.write_text(json.dumps({"version": 1, "tracks": tracks}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Prepared {len(tracks)} verified tracks")
+    if args.manifest_only:
+        source = json.loads(args.manifest.read_text(encoding="utf-8"))
+    else:
+        if not args.archive or not args.output:
+            parser.error("archive and --output are required to prepare audio")
+        source = {"version": 1, "tracks": prepare(args.archive, args.output, args.repo, args.upstream_app_zip)}
+    manifest = with_default(source, os.environ.get("AUDIO_PUBLIC_BASE_URL", ""))
+    if not args.manifest_only:
+        if args.sync_r2:
+            sync_r2(args.output, source["tracks"], os.environ)
+        if args.publish:
+            publish(args.repo, args.output, source["tracks"])
+    args.manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Prepared manifest for {len(manifest['tracks'])} tracks")
 
 
 if __name__ == "__main__":

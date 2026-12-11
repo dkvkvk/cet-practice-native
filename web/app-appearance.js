@@ -154,10 +154,11 @@
           </div>
         </div>
 
-        <section class="card">
-          <h2 class="card-title">听力音频来源</h2>
-          ${window.VerbaListening.sourceMarkup("settings-audio", true)}
-        </section>
+        <details class="card" id="settings-advanced">
+          <summary class="card-title">高级设置</summary>
+          <h3>听力音频来源</h3>
+          ${window.VerbaListening.sourceMarkup("settings-audio")}
+        </details>
         <div class="card">
           <h2 class="card-title">帮助与关于</h2>
           <p class="muted" style="margin-top:0;">随时重新查看首次引导，或了解如何通过 GitHub / JSON 与 Windows 桌面版互通记录。</p>

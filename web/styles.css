@@ -289,8 +289,11 @@
 
 .listening-panel audio:not([hidden]) { display: block; width: 100%; margin: 12px 0 8px; }
 .listening-panel .row > * { min-width: 0; }
-.listening-panel [data-audio-status]:empty { display: none; }
-.listening-panel [data-cache-note] { margin-block: 4px 8px; }
+.listening-panel :is([data-audio-status], [data-media-status]):empty { display: none; }
+.listening-recovery:has([data-media-status]:empty):not(:has(button:not([hidden]))),
+.listening-actions:not(:has(button:not([hidden]))) { display: none; }
+.listening-actions { margin-block: 8px; }
+.listening-panel [data-cache-note]:not([hidden]) { display: block; margin-block: 4px 8px; }
 
 .selection-card {
   position: fixed;
@@ -1131,8 +1134,7 @@ html[data-theme="dark"] .qwerty-key[data-level="3"] { border-color: var(--bad); 
 .date-field svg { flex: none; pointer-events: none; }
 .paper-image { display: block; max-width: 100%; height: auto; margin-block: 12px; }
 #paper-picker { min-width: 0; max-width: 100%; }
-.listening-panel .form-grid { margin-block: 10px; }
-.listening-panel .form-grid :is(input, textarea) { min-width: 0; max-width: 100%; }
+#settings-advanced .form-grid :is(input, textarea) { min-width: 0; max-width: 100%; }
 :is(.readiness-grid, .period-report-grid, .srs-stage-grid) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 10px 0 0; }
 :is(.readiness-grid, .period-report-grid, .srs-stage-grid) > div { padding: 10px; background: var(--surface-alt); border-radius: 12px; }
 :is(.readiness-grid, .period-report-grid, .srs-stage-grid) dd { margin: 4px 0 0; font-size: 1.2rem; font-weight: 600; }

@@ -57,6 +57,7 @@
 
   let focusControls;
   let hadStoredState = false;
+  let paperChosen = false;
   let lastSavedState = null;
   let lastWriteParent;
   let storageMergeCount = 0;
@@ -275,7 +276,9 @@
 
   function renderWorkbench(root) {
     const paper = paperLibrary.get(state.activePaperKey);
-    if (loadingCatalog && !paper && !allPapers().some((entry) => entry.paper_key === state.activePaperKey)) {
+    const waitingForDefault = !hadStoredState && !paperChosen;
+    const waitingForSelected = !paper && !allPapers().some((entry) => entry.paper_key === state.activePaperKey);
+    if (loadingCatalog && (waitingForDefault || waitingForSelected)) {
       root.innerHTML = '<h1 class="page-title">研习案台</h1><section class="card"><p role="status">正在读取真题目录…</p></section>';
       return;
     }
@@ -562,6 +565,7 @@
   }
 
   async function openPaperCommand(paper) {
+    paperChosen = true;
     state.exam = paper.exam;
     document.getElementById("exam-select").value = paper.exam;
     workbenchPage.showObjectives();
@@ -584,8 +588,9 @@
       if (state.page === "workbench") renderPage();
       return;
     }
-    if (!hadStoredState && state.page === "today" && state.activePaperKey === defaultState().activePaperKey) {
+    if (!hadStoredState && !paperChosen) {
       state.activePaperKey = rows.find((row) => row.exam === state.exam)?.paper_key || state.activePaperKey;
+      saveInMemoryOnFailure();
     }
     if (["today", "workbench", "mistakes", "analytics"].includes(state.page)) renderPage();
 

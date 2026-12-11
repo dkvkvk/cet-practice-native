@@ -12,6 +12,7 @@ on:
       - "scripts/check-web-state.cjs"
       - "scripts/build-web-content.py"
       - "scripts/publish-listening-tracks.py"
+      - "scripts/check-listening-publish.py"
       - "qt_desktop/assets/words.tsv"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -55,6 +56,9 @@ jobs:
       - name: Run vocabulary regression tests before deployment
         run: node --test scripts/check-vocab-web.cjs scripts/check-web-state.cjs scripts/check-web-learning.cjs
 
+      - name: Verify optional listening publication settings
+        run: python -B scripts/check-listening-publish.py
+
       - name: Check desktop and mobile layouts, workflows and offline shell
         run: |
           npm install --no-save --package-lock=false playwright@1.65.2
@@ -68,17 +72,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_RELEASE: ${{ github.event.repository.private }}
+          AUDIO_PUBLIC_BASE_URL: ${{ secrets.AUDIO_PUBLIC_BASE_URL }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           gh release download cet-content-v1.5.0 --repo "$GITHUB_REPOSITORY" \
             --pattern cet-question-bank-v1.5.0.zip --dir "$RUNNER_TEMP"
           audio_args=()
+          audio_output="$RUNNER_TEMP/listening-tracks"
           if [[ "$PRIVATE_RELEASE" == "true" ]]; then
             audio_args+=(--same-origin-audio)
+            audio_output=web/content/audio
+          fi
+          if [[ "$PRIVATE_RELEASE" == "true" || ( -n "$R2_ENDPOINT" && -n "$R2_BUCKET" &&
+              -n "$R2_ACCESS_KEY_ID" && -n "$R2_SECRET_ACCESS_KEY" ) ]]; then
             gh release download cet-content-v1.5.0 --repo "$GITHUB_REPOSITORY" \
               --pattern cet-listening-v1.5.0.zip --dir "$RUNNER_TEMP"
             python scripts/publish-listening-tracks.py "$RUNNER_TEMP/cet-listening-v1.5.0.zip" \
-              --output web/content/audio --repo "$GITHUB_REPOSITORY"
+              --output "$audio_output" --repo "$GITHUB_REPOSITORY" --sync-r2
+          else
+            python scripts/publish-listening-tracks.py --manifest-only
           fi
           python scripts/build-web-content.py "$RUNNER_TEMP/cet-question-bank-v1.5.0.zip" \
             --include-dicts "${audio_args[@]}"

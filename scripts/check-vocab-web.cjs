@@ -1473,6 +1473,9 @@ test("listening source candidates follow custom, same-origin, edited mirrors and
   ]);
   assert.deepEqual(buildCandidates({ ...listeningTrack, filename: "../escape.m4a" }, settings), []);
   assert.deepEqual(buildCandidates({ ...listeningTrack, url: "https://github.com.example/asset.m4a" }, settings), []);
+  assert.deepEqual(buildCandidates(listeningTrack, { base: "", mirrors: ["https://mirror.example/"] },
+    { defaultBase: "https://site-cdn.example/cet/", sameOrigin: false }).map(({ url }) => url),
+  ["https://site-cdn.example/cet/" + listeningTrack.filename, "https://mirror.example/" + listeningTrack.url, listeningTrack.url]);
 });
 
 test("custom listening bases reject injected URLs, credentialed URLs and unsafe template placements", () => {
