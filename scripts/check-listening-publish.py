@@ -13,6 +13,30 @@ spec.loader.exec_module(publisher)
 
 
 class PublishChecks(unittest.TestCase):
+    def test_new_release_uses_the_creation_response_id_without_waiting_for_list_refresh(self):
+        commands = []
+        track = {"filename": "track.m4a", "sha256": "a" * 64, "bytes": 200}
+        uploaded = False
+
+        def gh(*args):
+            nonlocal uploaded
+            commands.append(args)
+            if args[:2] == ("api", "--paginate"):
+                return "[[]]"
+            if args[:3] == ("api", "--method", "POST"):
+                return "123"
+            if args == ("api", "repos/owner/repo/releases/123/assets?per_page=100"):
+                return json.dumps([{"name": track["filename"], "size": track["bytes"], "state": "uploaded",
+                                    "digest": "sha256:" + track["sha256"]}]) if uploaded else "[]"
+            uploaded = uploaded or args[:2] == ("release", "upload")
+            return ""
+
+        with patch.object(publisher, "gh", side_effect=gh):
+            publisher.publish("owner/repo", Path("audio"), {"track": track})
+        self.assertTrue(uploaded)
+        self.assertEqual(sum(cmd[:2] == ("api", "--paginate") for cmd in commands), 1)
+        self.assertEqual(commands[-1][:2], ("release", "edit"))
+
     def test_public_default_is_refreshed_or_removed(self):
         source = {"version": 1, "defaultBase": "https://old.example/", "tracks": {}}
         result = publisher.with_default(source, "https://cdn.example/cet")

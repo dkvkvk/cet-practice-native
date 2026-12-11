@@ -143,12 +143,15 @@ def prepare(archive, output, repo, upstream):
 
 
 def publish(repo, output, tracks):
-    releases = ["api", "--paginate", f"repos/{repo}/releases"]
-    release_id = gh(*releases, "--jq", f'.[] | select(.tag_name == "{TAG}") | .id')
+    releases = f"repos/{repo}/releases"
+    pages = json.loads(gh("api", "--paginate", "--slurp", releases))
+    release_id = next((str(item["id"]) for page in pages for item in page if item["tag_name"] == TAG), "")
     if not release_id:
-        gh("release", "create", TAG, "--repo", repo, "--draft", "--latest=false",
-           "--title", "CET 听力分轨 · v1.5.0", "--notes-file", str(ROOT / "LICENSE-NOTICE.md"))
-        release_id = gh(*releases, "--jq", f'.[] | select(.tag_name == "{TAG}") | .id')
+        release_id = gh("api", "--method", "POST", releases, "-f", f"tag_name={TAG}",
+                        "-f", "name=CET 听力分轨 · v1.5.0", "-F", "draft=true", "-f", "make_latest=false",
+                        "-F", f"body=@{ROOT / 'LICENSE-NOTICE.md'}", "--jq", ".id")
+    if not re.fullmatch(r"[0-9]+", release_id):
+        raise ValueError("GitHub did not return a numeric ID for the listening release")
 
     def assets():
         endpoint = f"repos/{repo}/releases/{release_id}/assets?per_page=100"
