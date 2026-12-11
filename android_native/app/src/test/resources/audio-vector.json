@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "defaultBase": "https://static.example/",
+  "tracks": {
+    "cet4/2025-12/第1套/听力/听力音频.m4a": {
+      "filename": "cet4-2025-12-set1.m4a",
+      "url": "https://github.com/dkvkvk/verba-folio/releases/download/cet-listening-tracks-v1.5.0/cet4-2025-12-set1.m4a",
+      "bytes": 9000000,
+      "duration": 1440.0,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

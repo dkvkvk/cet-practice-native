@@ -1,0 +1,42 @@
+{
+  "passphrase": "素笺-Folio-🔑",
+  "payload": {
+    "format": "verba-folio-sync-1",
+    "snapshot": {
+      "format": "cet-lan-snapshot-1",
+      "study": null,
+      "vocabulary": [
+        {
+          "term": "folio",
+          "meaning": "素笺 🌱",
+          "stage": 2,
+          "due": 1760000000,
+          "updated_at": 1750000000,
+          "tags": [
+            "研习"
+          ]
+        }
+      ]
+    },
+    "web_records": {
+      "notes": [
+        {
+          "uid": "2025-12-1",
+          "paper_key": "2025-12-1",
+          "note": "第 26 题",
+          "updated_at": 1750000000
+        }
+      ]
+    }
+  },
+  "envelope": {
+    "format": "verba-folio-encrypted-1",
+    "version": 1,
+    "kdf": "PBKDF2-SHA256",
+    "iterations": 210000,
+    "salt": "AAECAwQFBgcICQoLDA0ODw==",
+    "cipher": "AES-256-GCM",
+    "iv": "EBESExQVFhcYGRob",
+    "ciphertext": "oAvXl5x1bChgpP4bfjlL2Ite00ay5M4XQ7/xLLOdrpAJEQM0EQVjWxGZ7Z+EeLRbf0TO99Aamy8ngzv2IFVv9bb8FW/Pi5viM+AMNel4cTauFI9CQG1MFXSrxTUS2jSKL28qMqkrrsXl37FRp0QIU4zAhUNklmunFA+jLSFfLOTgccJS1dSc1nr310IkeuGGGgMmTaYU6LagIwcwqNxiAMcGI1W+NFRB9FODTOFpCktdnnM53P7ecvGwaWR1KlabFT34VueZmSAw6eOBQLJNdTYW07YRhIikdet9YgVfDfqvhuSiepu01yED4pgbe/FOMGu+6BMs+ltleUvpnec9jlkJgO4LalNxHrkFqm+qn4fKQle/6jROqLYn45LSi0dVt9penbwaVmltbiI74gqwo6t/wKRxIY/J/i6wj1LF1mxKeMDUPn6E1n7F6/ABhgIUwqouKu5T"
+  }
+}

@@ -1,0 +1,75 @@
+name: Build Verba Folio Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android_native/**'
+      - '.github/workflows/android-native.yml'
+      - 'qt_desktop/assets/words.tsv'
+      - 'web/dicts-catalog.json'
+      - 'web/listening-manifest.json'
+  pull_request:
+    paths:
+      - 'android_native/**'
+      - '.github/workflows/android-native.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android_native
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Build APK and verify signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEYSTORE_ALIAS: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_ALIAS || '' }}
+          ANDROID_KEYSTORE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/verba-android"
+          mkdir -p "$artifact"
+          version=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          [[ "$version" =~ ^[0-9][a-zA-Z0-9.-]+$ ]]
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" &&
+                -n "$ANDROID_KEYSTORE_ALIAS" && -n "$ANDROID_KEYSTORE_KEY_PASSWORD" ]]; then
+            umask 077
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/verba-signing.p12"
+            trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+            unset ANDROID_KEYSTORE_BASE64
+            ./gradlew --no-daemon assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk "$artifact/VerbaFolio-$version-android-arm64.apk"
+          else
+            unset ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEYSTORE_ALIAS ANDROID_KEYSTORE_KEY_PASSWORD
+            ./gradlew --no-daemon assembleRelease assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "$artifact/VerbaFolio-$version-android-debug.apk"
+          fi
+          cd "$artifact"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --min-sdk-version 26 ./*.apk
+          sha256sum ./*.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VerbaFolio-Android
+          path: ${{ runner.temp }}/verba-android/
+          if-no-files-found: error
