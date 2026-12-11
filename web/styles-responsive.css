@@ -48,7 +48,7 @@
   .page-root > .card, .workbench-grid .card { padding: 14px; }
   .listening-panel :is(button, select), .phrasebook-card button { min-height: 40px; }
   .sprint-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; }
-  .sprint-fields > :is(select, input[type="date"]) { width: 100%; }
+  .sprint-fields > :is(select, .date-field) { width: 100%; min-width: 0; }
   .vocab-sheet { max-height: calc(100dvh - 28px); }
   .vocab-sheet-main { flex-basis: 0; }
   .vocab-sheet-actions button { padding-inline: 8px; white-space: nowrap; }

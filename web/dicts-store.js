@@ -70,19 +70,21 @@
     return core.dictionaryWords(JSON.parse(raw.replace(/^\uFEFF/, "")), bookId);
   }
 
-  async function fetchText(url) {
+  async function fetchText(url, onProgress = () => {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
       const response = await fetch(url, { signal: controller.signal, credentials: "omit" });
       if (!response.ok) throw new Error("HTTP " + response.status);
-      if (Number(response.headers.get("Content-Length")) > core.MAX_DICT_BYTES) {
+      const total = Number(response.headers.get("Content-Length")) || 0;
+      if (total > core.MAX_DICT_BYTES) {
         throw new Error("词书文件超过 12 MiB。");
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder("utf-8", { fatal: true });
       const parts = [];
       let size = 0;
+      let nextProgress = 0;
       while (true) {
         const result = await reader.read();
         if (result.done) break;
@@ -92,8 +94,13 @@
           throw new Error("词书文件超过 12 MiB。");
         }
         parts.push(decoder.decode(result.value, { stream: true }));
+        if (size >= nextProgress) {
+          onProgress(size, total);
+          nextProgress = size + 64 * 1024;
+        }
       }
       parts.push(decoder.decode());
+      onProgress(size, total || size);
       return parts.join("");
     } finally {
       clearTimeout(timeout);
@@ -203,7 +210,7 @@
     }
   }
 
-  async function openBook(book, mirror = "", replace = false) {
+  async function openBook(book, mirror = "", replace = false, onProgress = () => {}) {
     if (!core.validBookId(book.id)) throw new Error("词书编号无效。");
     const { directory, single } = core.parseMirror(mirror);
     if (!replace && !single) {
@@ -216,9 +223,16 @@
     }
     if (!book.url) throw new Error("本地词书需在此设备重新导入原始 JSON。");
     let failure;
-    for (const url of core.sourceUrls(book, single || directory)) {
+    const urls = single ? [single] : [
+      ...(directory ? core.sourceUrls(book, directory) : []),
+      ...(window.VerbaAssetsConfig?.dicts ? ["./content/dicts/" + encodeURIComponent(book.id) + ".json"] : []),
+      ...core.sourceUrls(book, ""),
+    ];
+    for (const [index, url] of [...new Set(urls)].entries()) {
       try {
-        const raw = await fetchText(url);
+        const progress = (bytes, total) => onProgress({ bytes, total, source: index + 1 });
+        progress(0, 0);
+        const raw = await fetchText(url, progress);
         return await store(book.id, raw, validate(raw, book.id));
       } catch (error) {
         failure = error;

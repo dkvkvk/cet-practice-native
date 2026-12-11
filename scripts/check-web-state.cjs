@@ -114,8 +114,9 @@ test("simultaneous updates to the same device counter are flagged without changi
 test("all checked-in static assets are listed in the offline shell", () => {
   const web = join(__dirname, "../web");
   const worker = readFileSync(join(web, "sw.js"), "utf8");
-  assert.match(worker, /^const SHELL_REVISION = "3\.5\.1-dev";$/m);
+  assert.match(worker, /^const SHELL_REVISION = "[\w.-]+-dev";$/m);
   const list = worker.match(/const shellFiles = \[([^\]]+)\]/)[1];
   const assets = readdirSync(web).filter((file) => /\.(html|js|css|json|svg|png|webmanifest)$/.test(file) && file !== "sw.js");
   for (const file of assets) assert.ok(list.includes(JSON.stringify(file)), `cache list omits ${file}`);
+  assert.doesNotMatch(list, /content\//);
 });

@@ -11,6 +11,7 @@ const files = {
   ".html": "text/html", ".js": "text/javascript", ".json": "application/json",
   ".css": "text/css", ".tsv": "text/plain", ".svg": "image/svg+xml", ".png": "image/png",
   ".webmanifest": "application/manifest+json",
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".m4a": "audio/mp4",
 };
 const sourceRows = [
   { name: "echo", trans: ["回声"], usphone: "ˈekoʊ", ukphone: "ˈekəʊ", rawTestMarker: "never-sync-raw" },
@@ -107,7 +108,9 @@ function server() {
       });
       return;
     }
-    if (pathname !== "/" && !/^\/[a-z0-9.-]+\.(html|js|css|json|tsv|svg|png|webmanifest)$/i.test(pathname)) {
+    const topLevel = /^\/[a-z0-9.-]+\.(html|js|css|json|tsv|svg|png|webmanifest)$/i.test(pathname);
+    const content = /^\/content\/(?:(?:papers|images|dicts|audio)\/)?[a-z0-9_-]+\.(json|png|jpe?g|gif|webp|m4a)$/i.test(pathname);
+    if (pathname !== "/" && !topLevel && !content) {
       response.writeHead(404).end();
       return;
     }
@@ -122,6 +125,18 @@ function server() {
         data = data.toString().replace("</head>", '<meta name="shell-test-build" content="next"></head>');
       }
       const mime = files[filename.slice(filename.lastIndexOf("."))];
+      if (mime === "audio/mp4") {
+        const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range || "");
+        if (range) {
+          const start = Number(range[1]), end = range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1;
+          if (start > end) { response.writeHead(416, { "Content-Range": "bytes */" + data.length }).end(); return; }
+          response.writeHead(206, { "Content-Type": mime, "Content-Range": `bytes ${start}-${end}/${data.length}`,
+            "Content-Length": end - start + 1, "Accept-Ranges": "bytes" }).end(data.subarray(start, end + 1));
+          return;
+        }
+        response.writeHead(200, { "Content-Type": mime, "Content-Length": data.length, "Accept-Ranges": "bytes" }).end(data);
+        return;
+      }
       response.writeHead(200, { "Content-Type": mime === "image/png" ? mime : mime + "; charset=utf-8" }).end(data);
     } catch {
       response.writeHead(404).end();
@@ -652,7 +667,7 @@ async function checkListening(page) {
   wav.write("data", 36);
   wav.writeUInt32LE(samples * 2, 40);
   const player = page.locator(".listening-panel audio");
-  await page.locator(".listening-panel input").setInputFiles({ name: "listening.wav", mimeType: "audio/wav", buffer: wav });
+  await page.locator('.listening-panel input[type="file"]').setInputFiles({ name: "listening.wav", mimeType: "audio/wav", buffer: wav });
   await page.locator("[data-seek='3']:enabled").waitFor();
   await page.getByLabel("听力播放速度").selectOption("1.25");
   assert.equal(await player.evaluate((audio) => audio.playbackRate), 1.25);
@@ -1009,12 +1024,14 @@ async function checkVersion30Sprint(browser, base, viewport, useMobile) {
       return VerbaVocabStudy.localDay(day);
     });
     await select("#sprint-target").selectOption("kaoyan2");
+    assert.equal(await select("[data-date-label]").innerText(), "选择年 / 月 / 日");
     await select("#sprint-date").fill(exam);
     await select("#sprint-date").press("Tab");
     assert.match(await select("#sprint-countdown").textContent(), /还有 5 天/);
     await page.reload();
     assert.equal(await select("#sprint-target").inputValue(), "kaoyan2");
     assert.equal(await select("#sprint-date").inputValue(), exam);
+    assert.match(await select("[data-date-label]").innerText(), /^\d{4} 年 \d{1,2} 月 \d{1,2} 日$/);
     assert.match(await select("#sprint-countdown").textContent(), /还有 5 天/);
     assert.equal(await step(0).getAttribute("data-done"), "true");
     assert.equal(await step(1).getAttribute("data-done"), "true");
@@ -1806,6 +1823,116 @@ async function checkBackupPassphraseDialog(browser, base) {
   }
 }
 
+async function checkDirectAssets(browser, base) {
+  const index = JSON.parse(await readFile(join(webRoot, "content/papers-index.json"), "utf8"));
+  assert.deepEqual([...new Set(index.map((row) => row.exam))].sort(), ["cet4", "cet6", "kaoyan"]);
+  const reading = index.find((row) => row.paper_key === "2025-12-1");
+  let illustrated;
+  for (const row of index.filter(({ exam }) => exam === "kaoyan")) {
+    const paper = JSON.parse(await readFile(join(webRoot, "content/papers", row.paper_key + ".json"), "utf8"));
+    const task = paper.tasks.find((entry) => entry.images?.length);
+    if (task) { illustrated = { paper, task }; break; }
+  }
+  assert.ok(reading && illustrated);
+  const viewport = { width: 390, height: 844 };
+  const context = await browser.newContext({ viewport, locale: "zh-CN", colorScheme: "light" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const errors = [], requestedPapers = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text() + " " + message.location().url);
+  });
+  page.on("request", (request) => {
+    if (request.url().includes("/content/papers/")) requestedPapers.push(new URL(request.url()).pathname);
+  });
+  try {
+    await page.goto(base + "?page=today");
+    const open = page.locator(`[data-paper="${reading.paper_key}"]`);
+    await open.waitFor();
+    assert.deepEqual(requestedPapers, [], "catalog must not request paper bodies");
+    const screenshots = process.env.VERBA_SCREENSHOTS;
+    if (screenshots) {
+      await mkdir(screenshots, { recursive: true });
+      await page.locator(".sprint-card").first().screenshot({ path: join(screenshots, "date-zh-light-390x844.png") });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator("#sprint-date").fill("2026-12-19");
+      assert.equal(await page.locator("[data-date-label]").innerText(), "2026 年 12 月 19 日");
+      await page.locator(".sprint-card").first().screenshot({ path: join(screenshots, "date-zh-dark-390x844.png") });
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+    await open.click();
+    const audio = page.locator(".listening-panel audio");
+    await audio.waitFor();
+    const mode = await page.evaluate(() => window.VerbaAssetsConfig.listening);
+    if (mode === "same-origin") {
+      await page.waitForFunction(() => document.querySelector(".listening-panel audio")?.readyState >= 1);
+      assert.match(await audio.getAttribute("src"), /content\/audio\/cet6-2025-12-set1\.m4a$/);
+      assert.ok(await audio.evaluate((element) => element.duration > 600 && element.seekable.length > 0));
+      await audio.evaluate((element) => { element.muted = true; return element.play(); });
+      await page.waitForFunction(() => document.querySelector(".listening-panel audio").currentTime > 0);
+      await audio.evaluate((element) => { element.pause(); element.currentTime = 300; });
+      await page.waitForFunction(() => {
+        const element = document.querySelector(".listening-panel audio");
+        return !element.seeking && element.currentTime === 300;
+      });
+      await page.locator("[data-rate]").selectOption("1.25");
+      assert.equal(await audio.evaluate((element) => element.playbackRate), 1.25);
+    }
+    await page.locator("[data-audio-mirror]").click();
+    await page.locator("#listening-source-kind").selectOption("custom");
+    assert.equal(await page.locator("#listening-source-base").isEnabled(), true);
+    await page.locator("[data-audio-mirror]").click();
+    if (screenshots) {
+      await page.locator(".listening-panel").screenshot({ path: join(screenshots, "online-listening-light-390x844.png") });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.locator(".listening-panel").screenshot({ path: join(screenshots, "online-listening-dark-390x844.png") });
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+    await page.locator(".option-btn").first().click();
+    assert.match(await page.locator(".question-box").first().innerText(), /已作答/);
+    assert.deepEqual(requestedPapers, ["/content/papers/" + reading.paper_key + ".json"]);
+
+    await page.locator("#paper-picker").selectOption(illustrated.paper.paper_key);
+    await page.locator("#workshop-toggle").click();
+    await page.locator("#workshop-task").selectOption(illustrated.task.uid);
+    await page.waitForFunction(() => document.querySelector(".paper-image")?.naturalWidth > 0);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await page.waitForFunction(async () => {
+      const image = document.querySelector(".paper-image");
+      return !!await caches.match(image.src);
+    });
+    const dictionaries = await page.evaluate(async () => {
+      if (!window.VerbaAssetsConfig.dicts) return [];
+      const catalog = await window.VerbaDicts.catalog();
+      return Promise.all(catalog.map(async (book) => {
+        let transferred = 0;
+        const result = await window.VerbaDicts.openBook(book, "", false, ({ bytes }) => { transferred = bytes; });
+        if (!result.cached || !result.words.length || !transferred) throw Error("Dictionary not cached: " + book.id);
+        return book.id;
+      }));
+    });
+    if (await page.evaluate(() => window.VerbaAssetsConfig.dicts)) assert.equal(dictionaries.length, 12);
+    await page.evaluate(() => history.replaceState(null, "", location.pathname));
+    await context.setOffline(true);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const workshop = page.locator("#workshop-toggle");
+    await workshop.click();
+    await page.locator("#workshop-task").selectOption(illustrated.task.uid);
+    await page.waitForFunction(() => document.querySelector(".paper-image")?.naturalWidth > 0);
+    assert.equal(await page.evaluate(async (ids) => {
+      const results = await Promise.all(ids.map((id) => window.VerbaDicts.loadCached(id)));
+      return results.filter((book) => book?.words.length).length;
+    }, dictionaries), dictionaries.length);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+    assert.deepEqual(errors, [], "direct assets produced console or page errors");
+    console.log(`Direct assets: ${index.length} papers, ${mode} listening, offline paper, image and ${dictionaries.length} dictionaries passed`);
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const site = server();
   let browser;
@@ -1813,8 +1940,13 @@ async function main() {
     await new Promise((ready, fail) => { site.once("error", fail); site.listen(0, "127.0.0.1", ready); });
     const engine = process.env.PLAYWRIGHT_ENGINE === "webkit" ? webkit : chromium;
     browser = await engine.launch({ headless: true,
+      channel: engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_CHANNEL : undefined,
       executablePath: engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined : undefined });
     const base = "http://127.0.0.1:" + site.address().port + "/";
+    if (process.argv.includes("--direct-assets")) {
+      await checkDirectAssets(browser, base);
+      return;
+    }
     await run(browser, base, { width: 1366, height: 850 });
     await run(browser, base, { width: 360, height: 780 }, true);
     await run(browser, base, { width: 375, height: 780 }, true);

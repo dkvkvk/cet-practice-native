@@ -1125,7 +1125,14 @@ html[data-theme="dark"] .qwerty-key[data-level="3"] { border-color: var(--bad); 
 [data-done="true"] .sprint-check { color: var(--ok); }
 .sprint-fields { align-items: end; }
 .sprint-fields > :is(input, select) { max-width: 100%; }
-.sprint-fields input[type="date"] { width: min(100%, 12rem); }
+.date-field { position: relative; display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; width: min(100%, 13rem); }
+.date-field input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.date-field:focus-within { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 2px; }
+.date-field svg { flex: none; pointer-events: none; }
+.paper-image { display: block; max-width: 100%; height: auto; margin-block: 12px; }
+#paper-picker { min-width: 0; max-width: 100%; }
+.listening-panel .form-grid { margin-block: 10px; }
+.listening-panel .form-grid :is(input, select) { min-width: 0; max-width: 100%; }
 :is(.readiness-grid, .period-report-grid, .srs-stage-grid) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 10px 0 0; }
 :is(.readiness-grid, .period-report-grid, .srs-stage-grid) > div { padding: 10px; background: var(--surface-alt); border-radius: 12px; }
 :is(.readiness-grid, .period-report-grid, .srs-stage-grid) dd { margin: 4px 0 0; font-size: 1.2rem; font-weight: 600; }

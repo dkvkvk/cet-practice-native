@@ -234,7 +234,8 @@ async function main() {
   try {
     await new Promise((ready, reject) => { site.once("error", reject); site.listen(0, "127.0.0.1", ready); });
     const base = "http://127.0.0.1:" + site.address().port + "/";
-    browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
+    browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL,
+      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
     if (screenshots) await mkdir(screenshots, { recursive: true });
     for (const preset of presets) for (const scheme of schemes) for (const [width, height] of sizes) {
       const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme,

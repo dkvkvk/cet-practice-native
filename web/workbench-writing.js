@@ -45,6 +45,7 @@
             </select>
           </div>
           <p class="workshop-pre">${escapeHtml(task.prompt)}</p>
+          ${window.VerbaWebContent.imagesMarkup(task.images, escapeHtml, "作文题图")}
           <div class="row"><span id="workshop-countdown" class="mono"></span>
             <button id="workshop-clock" class="btn-secondary" type="button"></button></div>
         </div>

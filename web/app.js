@@ -4,6 +4,8 @@
   const tools = window.VerbaStudyTools;
   const assistant = window.VerbaAssistant;
   const skills = window.VerbaVocabStudy;
+  const paperLibrary = window.VerbaWebContent.create({ enabled: window.VerbaAssetsConfig.papers });
+  let loadingCatalog = window.VerbaAssetsConfig.papers;
   const ambient = new window.VerbaAmbientAudio.AmbientAudio();
   const ambientPresets = window.VerbaAmbientAudio.PRESETS;
   const collectorSpeech = new window.VerbaPronunciation((message) => showToast(message));
@@ -80,11 +82,10 @@
   const { recordAnswer, currentMistakes, startRedo, renderMistakes } = window.VerbaAppReview.create({
     state, tools, allPapers, paperByKey, questionLookup, showToast, saveState, escapeHtml, questionAiButtons, bindQuestionAI,
     navigate: (page) => navigate(page), renderPage: () => renderPage(),
-    openHighlight: (row) => {
+    openHighlight: async (row) => {
       const paper = allPapers().find((paper) => paper.paper_key === row.paper_key);
       if (!paper) { showToast("此设备没有对应试卷。"); return; }
-      openPaperCommand(paper);
-      workbenchPage.locateHighlight(row);
+      if (await openPaperCommand(paper)) workbenchPage.locateHighlight(row);
     },
   });
   const { renderAnalytics } = window.VerbaAppAnalytics.create({
@@ -98,10 +99,10 @@
     mergeSavedProgress,
     toast: showToast,
     paperKnown: (key) => allPapers().some((paper) => paper.paper_key === key),
-    openPaper: (key, uid) => {
+    openPaper: async (key, uid) => {
       const paper = allPapers().find((item) => item.paper_key === key);
       if (!paper) { showToast("此设备没有对应试卷。"); return; }
-      openPaperCommand(paper);
+      if (!await openPaperCommand(paper)) return;
       const question = Array.from(document.querySelectorAll(".question-box")).find((card) => card.dataset.uid === uid);
       const source = question || document.getElementById(uid?.endsWith("::dictation") ? "workbench-listening" : "passage-area");
       source?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
@@ -118,7 +119,7 @@
   const workbenchPage = window.VerbaWorkbenchPage.create({
     state, allPapers, allPapersForExam, paperByKey, readingScale, experience, saveState, scheduleSave, flushSave,
     renderPage: () => renderPage(),
-    escapeHtml, showToast, openAssistant, questionAiButtons, bindQuestionAI, recordAnswer, startRedo,
+    escapeHtml, showToast, openPaperCommand, openAssistant, questionAiButtons, bindQuestionAI, recordAnswer, startRedo,
     tools, skills, study, assistant, collectorSpeech, mergeSavedProgress,
   });
 
@@ -130,7 +131,7 @@
       leaveVocab: () => vocabularyPage.leave(), leaveWorkbench: () => workbenchPage.leave(),
       renderers: {
         today: renderToday, vocab: (root) => vocabularyPage.render(root),
-        workbench: workbenchPage.render, mistakes: renderMistakes, analytics: renderAnalytics,
+        workbench: renderWorkbench, mistakes: renderMistakes, analytics: renderAnalytics,
         assistant: renderAssistant, settings: renderSettings,
         sync: (root) => window.VerbaSyncPage.render(root,
           { state, openSyncHelp, saveState, showToast, applyAppearance, exportBackup, syncController,
@@ -269,7 +270,43 @@
 
 
   function allPapers() {
-    return [...window.VERBA_SAMPLE_PAPERS, ...state.customPapers];
+    return [...paperLibrary.entries(), ...window.VERBA_SAMPLE_PAPERS, ...state.customPapers];
+  }
+
+  function renderWorkbench(root) {
+    const paper = paperLibrary.get(state.activePaperKey);
+    if (loadingCatalog && !paper && !allPapers().some((entry) => entry.paper_key === state.activePaperKey)) {
+      root.innerHTML = '<h1 class="page-title">研习案台</h1><section class="card"><p role="status">正在读取真题目录…</p></section>';
+      return;
+    }
+    if (!paper?.online) { workbenchPage.render(root); return; }
+    workbenchPage.leave();
+    const key = paper.paper_key;
+    const active = () => state.page === "workbench" && state.activePaperKey === key && status.isConnected;
+    root.innerHTML = `
+      <div class="page-header"><div><h1 class="page-title">研习案台</h1><p class="page-sub">${escapeHtml(paper.title)}</p></div>
+        <select id="paper-picker" class="select-control" aria-label="研习试卷">${allPapers().map((entry) =>
+          `<option value="${escapeHtml(entry.paper_key)}" ${entry.paper_key === key ? "selected" : ""}>${escapeHtml(entry.title)}</option>`).join("")}</select>
+      </div>
+      <section class="card"><p id="paper-load-status" role="status">正在加载本套真题…</p>
+        <div class="row"><button type="button" class="btn-secondary" id="paper-retry" hidden>重新加载</button>
+        <button type="button" class="btn-quiet" id="paper-sample">打开示例卷</button></div></section>`;
+    const status = root.querySelector("#paper-load-status");
+    const retry = root.querySelector("#paper-retry");
+    root.querySelector("#paper-sample").onclick = () => openPaperCommand(
+      window.VERBA_SAMPLE_PAPERS.find((entry) => entry.exam === paper.exam) || window.VERBA_SAMPLE_PAPERS[0]);
+    root.querySelector("#paper-picker").onchange = (event) => openPaperCommand(paperByKey(event.target.value));
+    const load = () => {
+      retry.hidden = true;
+      status.textContent = "正在加载本套真题…";
+      return paperLibrary.loadPaper(key).then(() => { if (active()) renderPage(); }).catch(() => {
+        if (!active()) return;
+        status.textContent = "无法加载本套真题。联网打开后，这套题可供离线练习。";
+        retry.hidden = false;
+      });
+    };
+    retry.onclick = load;
+    load();
   }
 
   function updateSyncBadge() {
@@ -414,7 +451,7 @@
               `<option value="${id}" ${target === id ? "selected" : ""}>${title}</option>`).join("")}
           </select>
           <label for="sprint-date">考试日期</label>
-          <input id="sprint-date" class="input-control" type="date" min="0001-01-01" max="9999-12-31" value="${escapeHtml(examDate)}">
+          ${window.VerbaDateField.markup("sprint-date", examDate, escapeHtml)}
         </div>
       </section>
       <section class="card sprint-card">
@@ -452,7 +489,7 @@
           <div class="row space-between" style="padding:10px 0; border-bottom:1px solid var(--border);">
             <div>
               <strong>${escapeHtml(p.title)}</strong>
-              <div class="muted">${p.questions.length} 道精读题 · 可随时向 AI 研习助教按卷追问</div>
+              <div class="muted">${p.count ?? p.questions.length + (p.tasks?.length || 0)} 道题</div>
             </div>
             <button class="btn-primary open-paper-btn" data-paper="${escapeHtml(p.paper_key)}">打开案台</button>
           </div>`
@@ -464,14 +501,13 @@
       skills.setSetting(state.snapshot.vocab_study ||= scores.normalize({}), "exam_target", event.target.value);
       saveState();
     };
-    root.querySelector("#sprint-date").onchange = (event) => {
-      if (!event.target.validity.valid) return;
-      skills.setSetting(state.snapshot.vocab_study ||= scores.normalize({}), "exam_date", event.target.value);
+    window.VerbaDateField.bind(root.querySelector("#sprint-date"), (value) => {
+      skills.setSetting(state.snapshot.vocab_study ||= scores.normalize({}), "exam_date", value);
       saveState();
-      const left = tools.countdown(event.target.value, scores.localDay());
+      const left = tools.countdown(value, scores.localDay());
       root.querySelector("#sprint-countdown").textContent = left === null ? "设置日期后显示倒计时" :
         left > 0 ? `距考试还有 ${left} 天` : left === 0 ? "今天考试" : `考试日期已过 ${-left} 天`;
-    };
+    });
     const actions = [() => {
       if (s.due) { openReviewQueue({}); return; }
       vocabularyPage.library = false;
@@ -499,10 +535,7 @@
     document.getElementById("go-sync-top").onclick = () => navigate("sync");
     document.getElementById("go-practice-top").onclick = () => navigate("workbench");
     root.querySelectorAll(".open-paper-btn").forEach((btn) => {
-      btn.onclick = () => {
-        state.activePaperKey = btn.dataset.paper;
-        navigate("workbench");
-      };
+      btn.onclick = () => openPaperCommand(paperByKey(btn.dataset.paper));
     });
   }
 
@@ -528,12 +561,42 @@
     vocabularyPage.setMode(letter ? "spelling" : "quick-flash", rows.slice(0, window.VerbaVocabCore.CHAPTER_SIZE));
   }
 
-  function openPaperCommand(paper) {
+  async function openPaperCommand(paper) {
     state.exam = paper.exam;
     document.getElementById("exam-select").value = paper.exam;
     workbenchPage.showObjectives();
     state.activePaperKey = paper.paper_key;
     navigate("workbench");
+    if (!paper.online) return true;
+    try {
+      await paperLibrary.loadPaper(paper.paper_key);
+      return state.page === "workbench" && state.activePaperKey === paper.paper_key;
+    } catch {
+      return false;
+    }
+  }
+
+  async function loadPaperCatalog() {
+    if (!loadingCatalog) return;
+    const rows = await paperLibrary.loadIndex();
+    loadingCatalog = false;
+    if (!rows.length) {
+      if (state.page === "workbench") renderPage();
+      return;
+    }
+    if (!hadStoredState && state.page === "today" && state.activePaperKey === defaultState().activePaperKey) {
+      state.activePaperKey = rows.find((row) => row.exam === state.exam)?.paper_key || state.activePaperKey;
+    }
+    if (["today", "workbench", "mistakes", "analytics"].includes(state.page)) renderPage();
+
+    const known = new Set([
+      ...state.webRecords.attempts, ...state.webRecords.bookmarks, ...state.webRecords.highlights,
+      ...(state.snapshot.study?.wrong_book || []),
+    ].map((row) => row.paper_key).filter((key) => paperLibrary.get(key)?.online));
+    if (known.size) {
+      await Promise.allSettled([...known].map((key) => paperLibrary.loadPaper(key, true)));
+      if (["today", "mistakes", "analytics"].includes(state.page)) renderPage();
+    }
   }
 
   function ambientSettings() {
@@ -763,6 +826,7 @@
     });
     const requestedPage = requestedRoute(window.location);
     navigate(state.page);
+    loadPaperCatalog();
     if (window.VerbaGuide) {
       if (!hadStoredState && !requestedPage) {
         openWelcomeGuide();

@@ -147,18 +147,92 @@
     return stop;
   }
 
+  const SOURCE_KEY = "verba-listening-source";
+  const mirrors = { ghproxy: "https://gh-proxy.com/", ghfast: "https://ghfast.top/" };
+  let preference;
+  let manifest;
+
+  function getSource() {
+    if (preference) return preference;
+    try { return JSON.parse(root.localStorage.getItem(SOURCE_KEY)) || {}; } catch { return {}; }
+  }
+
+  function customBase(value) {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error();
+    return url.href.replace(/\/+$/, "") + "/";
+  }
+
+  function trackUrl(track, source = {}, mode = "release") {
+    if (!track || !/^[a-z0-9-]+\.m4a$/.test(track.filename)) return "";
+    if (source.kind === "custom") return customBase(source.base) + track.filename;
+    if (typeof track.url !== "string" || !track.url.startsWith("https://github.com/")) return "";
+    if (Object.hasOwn(mirrors, source.kind)) return mirrors[source.kind] + track.url;
+    return mode === "same-origin" ? "./content/audio/" + track.filename : track.url;
+  }
+
+  function loadManifest() {
+    if (!manifest) {
+      manifest = fetch("./listening-manifest.json", { signal: AbortSignal.timeout(10000) }).then((response) => {
+        if (!response.ok) throw new Error("听力目录暂不可用。");
+        return response.json();
+      }).then((data) => data.tracks).catch((error) => { manifest = null; throw error; });
+    }
+    return manifest;
+  }
+
+  function sourceMarkup(id, mode = root.VerbaAssetsConfig?.listening) {
+    const privateRelease = mode === "same-origin";
+    return `<div class="form-grid">
+      <label for="${id}-kind">音频来源</label><select id="${id}-kind" class="select-control">
+        <option value="direct">${privateRelease ? "本站直连" : "GitHub Release 直连"}</option>
+        <option value="ghproxy">GitHub 镜像 · gh-proxy.com</option>
+        <option value="ghfast">GitHub 镜像 · ghfast.top</option>
+        <option value="custom">自定义音频目录</option>
+      </select>
+      <label for="${id}-base">HTTPS 目录地址</label>
+      <input id="${id}-base" class="input-control" type="url" placeholder="https://audio.example.com/cet/" inputmode="url">
+      <button type="button" id="${id}-save" class="btn-secondary">应用音频来源</button>
+      <span id="${id}-status" role="status"></span>
+    </div>
+    <p class="muted">${privateRelease ? "当前素材库位于私有仓库。GitHub 代理需要可公开访问的附件。 " : ""}自定义目录需提供相同文件名，可使用 R2、Alist 或 WebDAV 的 HTTPS 直链目录。</p>`;
+  }
+
+  function bindSource(panel, id, onSave = () => {}) {
+    const find = (name) => panel.querySelector("#" + id + "-" + name);
+    const kind = find("kind");
+    const base = find("base");
+    const status = find("status");
+    const saved = getSource();
+    kind.value = ["custom", ...Object.keys(mirrors)].includes(saved.kind) ? saved.kind : "direct";
+    base.value = saved.base || "";
+    kind.onchange = () => { base.disabled = kind.value !== "custom"; };
+    kind.onchange();
+    find("save").onclick = () => {
+      try {
+        preference = { kind: kind.value, base: kind.value === "custom" ? customBase(base.value.trim()) : "" };
+      } catch {
+        status.textContent = "请输入可直接访问的 HTTPS 音频目录。";
+        return;
+      }
+      try { root.localStorage.setItem(SOURCE_KEY, JSON.stringify(preference)); } catch {}
+      status.textContent = "已应用音频来源。";
+      onSave();
+    };
+  }
+
   function createListeningPanel(paper, escapeHtml, collectWord) {
     const panel = document.createElement("section");
     panel.className = "card listening-panel";
     panel.innerHTML = `
       <h2 class="card-title">听力精听</h2>
       <div class="row">
-        <button type="button" data-audio-open class="btn-secondary">打开听力音频</button>
+        ${paper.listening_file ? '<button type="button" data-audio-mirror class="btn-secondary" aria-expanded="false">切换镜像</button>' : ""}
+        <button type="button" data-audio-open class="btn-quiet">导入本地音频</button>
         <input type="file" accept="audio/*,.m4a" hidden>
-        ${paper.listening_file ? `<a class="sidebar-help-btn" href="https://github.com/dkvkvk/verba-folio/releases/tag/cet-content-v1.5.0"
-          target="_blank" rel="noopener">下载听力素材</a>
-        <span class="mono listening-file">${escapeHtml(paper.listening_file)}</span>` : ""}
       </div>
+      ${paper.listening_file ? `<div data-audio-sources hidden>${sourceMarkup("listening-source")}</div>` : ""}
+      <span class="mono muted" data-audio-duration></span>
       <audio controls preload="metadata" aria-label="听力音频"></audio>
       <div class="row listening-controls">
         <label>倍速 <select class="select-control" aria-label="听力播放速度" data-rate>
@@ -173,7 +247,6 @@
       </div>
       <div role="status" data-audio-status></div>`;
     const audio = panel.querySelector("audio");
-    if (paper.audio_url) audio.src = paper.audio_url;
     const file = panel.querySelector('input[type="file"]');
     const rate = panel.querySelector("[data-rate]");
     const jumps = Array.from(panel.querySelectorAll("[data-seek]"));
@@ -187,6 +260,10 @@
     let b = null;
     let url = "";
     let frame = 0;
+    let timeout;
+    let sourceRevision = 0;
+    let sourceKind = "";
+    const durationLabel = panel.querySelector("[data-audio-duration]");
     const active = () => ready() && a !== null && b !== null && b <= audio.duration;
     const position = (point) => Math.max(0, Math.min(point, audio.duration));
     const stamp = (time) => {
@@ -218,18 +295,95 @@
       syncLoop();
     }
     const stopSpeech = attachDictation(panel, paper, { audio, rate, ready, active, status, collectWord });
+    const lifecycle = new AbortController();
+    const options = { signal: lifecycle.signal };
+
+    function resetSource(src, kind) {
+      clearTimeout(timeout);
+      stopSpeech();
+      audio.pause();
+      sourceKind = kind;
+      if (src) audio.src = src;
+      else audio.removeAttribute("src");
+      audio.load();
+      audio.playbackRate = Number(rate.value);
+      clearMarkers();
+    }
+
+    function waitForAudio(message) {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => { status.textContent = message; }, 12000);
+    }
+
+    async function playOnline() {
+      const revision = ++sourceRevision;
+      if (url) URL.revokeObjectURL(url);
+      url = "";
+      durationLabel.textContent = "";
+      if (root.navigator?.onLine === false && (paper.audio_url || paper.listening_file)) {
+        resetSource("", "");
+        status.textContent = "当前离线。联网后可在线播放，也可导入本地音频。";
+        return;
+      }
+      if (paper.audio_url) {
+        resetSource(paper.audio_url, "online");
+      } else {
+        resetSource("", "");
+        const mode = root.VerbaAssetsConfig?.listening;
+        const source = getSource();
+        if (!paper.listening_file) {
+          if (paper.transcript) status.textContent = "本卷未附录音，可导入本地音频或使用逐句听写。";
+          return;
+        }
+        if (!mode && source.kind !== "custom") {
+          status.textContent = "此网页副本未附带在线录音，可导入本地音频。";
+          return;
+        }
+        status.textContent = "正在查找本卷录音…";
+        try {
+          const track = (await loadManifest())?.[paper.listening_file.replaceAll("\\", "/")];
+          if (revision !== sourceRevision || lifecycle.signal.aborted) return;
+          const src = trackUrl(track, source, mode);
+          if (!src) {
+            status.textContent = "此试卷没有对应的在线录音，可导入本地音频。";
+            return;
+          }
+          if (track.duration > 0) durationLabel.textContent = "录音时长 " + stamp(track.duration).split(".")[0];
+          resetSource(src, "online");
+        } catch {
+          if (revision === sourceRevision && !lifecycle.signal.aborted) {
+            status.textContent = "听力目录加载失败，请重试或导入本地音频。";
+          }
+          return;
+        }
+      }
+      status.textContent = "正在加载在线音频…";
+      waitForAudio("在线音频加载超时，可切换镜像或导入本地音频。");
+    }
+
+    const mirrorButton = panel.querySelector("[data-audio-mirror]");
+    if (mirrorButton) {
+      const sources = panel.querySelector("[data-audio-sources]");
+      mirrorButton.onclick = () => {
+        sources.hidden = !sources.hidden;
+        mirrorButton.setAttribute("aria-expanded", String(!sources.hidden));
+        if (!sources.hidden) sources.querySelector("select").focus();
+      };
+      bindSource(sources, "listening-source", () => {
+        if (!sources.hidden) mirrorButton.click();
+        playOnline();
+      });
+    }
     panel.querySelector("[data-audio-open]").onclick = () => file.click();
     file.onchange = () => {
       const selected = file.files[0];
       if (!selected) return;
       file.value = "";
-      stopSpeech();
-      audio.pause();
+      sourceRevision++;
       if (url) URL.revokeObjectURL(url);
       url = URL.createObjectURL(selected);
-      audio.src = url;
-      audio.playbackRate = Number(rate.value);
-      clearMarkers();
+      durationLabel.textContent = "";
+      resetSource(url, "local");
     };
     rate.onchange = () => {
       audio.defaultPlaybackRate = audio.playbackRate = Number(rate.value);
@@ -256,9 +410,12 @@
       syncLoop();
     };
     clear.onclick = clearMarkers;
-    const lifecycle = new AbortController();
-    const options = { signal: lifecycle.signal };
-    audio.addEventListener("loadedmetadata", refresh, options);
+    audio.addEventListener("loadedmetadata", () => {
+      clearTimeout(timeout);
+      durationLabel.textContent = "录音时长 " + stamp(audio.duration).split(".")[0];
+      status.textContent = sourceKind === "online" ? "在线音频已就绪。" : "已加载本地音频。";
+      refresh();
+    }, options);
     audio.addEventListener("durationchange", refresh, options);
     audio.addEventListener("timeupdate", () => { if (!audio.paused) repeat(); }, options);
     audio.addEventListener("play", () => {
@@ -273,14 +430,26 @@
         audio.play().catch(() => {});
       }
     }, options);
-    audio.addEventListener("error", () => { status.textContent = "无法播放此音频，请选择其他文件。"; }, options);
+    audio.addEventListener("waiting", () => {
+      if (sourceKind === "online" && !audio.paused) waitForAudio("在线音频缓冲超时，可切换镜像或导入本地音频。");
+    }, options);
+    audio.addEventListener("playing", () => { clearTimeout(timeout); status.textContent = ""; }, options);
+    audio.addEventListener("error", () => {
+      clearTimeout(timeout);
+      if (!sourceKind) return;
+      status.textContent = sourceKind === "online" ? "在线音频加载失败，可切换镜像或导入本地音频。"
+        : "无法播放此音频，请选择其他文件。";
+    }, options);
+    root.addEventListener("online", () => { if (!sourceKind) playOnline(); }, options);
     refresh();
+    playOnline();
     return {
       panel,
       key: paper.paper_key,
       pause: () => { audio.pause(); stopSpeech(); },
       dispose: () => {
         lifecycle.abort();
+        clearTimeout(timeout);
         stopSpeech();
         audio.pause();
         cancelAnimationFrame(frame);
@@ -292,5 +461,5 @@
     };
   }
 
-  root.VerbaListening = { createListeningPanel, diffTranscript, transcriptSentences };
+  root.VerbaListening = { createListeningPanel, diffTranscript, transcriptSentences, trackUrl, sourceMarkup, bindSource, getSource };
 })(typeof window === "undefined" ? globalThis : window);

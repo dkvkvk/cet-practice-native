@@ -8,7 +8,7 @@
   }
 
   function create({ state, allPapers, allPapersForExam, paperByKey, readingScale, experience,
-                    saveState, renderPage, escapeHtml, showToast, openAssistant, questionAiButtons,
+                    saveState, renderPage, escapeHtml, showToast, openPaperCommand, openAssistant, questionAiButtons,
                     bindQuestionAI, recordAnswer, startRedo, tools, skills, study, assistant,
                     collectorSpeech, mergeSavedProgress }, writing) {
     let mock = null;
@@ -150,6 +150,7 @@
           <div class="card">
             <h2 class="card-title">原文精读</h2>
             <div id="passage-area" class="passage-body" data-word-source data-highlight-target="passage"></div>
+            ${window.VerbaWebContent.imagesMarkup(paper.images, escapeHtml)}
             ${paper.transcript ? '<details><summary>听力原文</summary><div data-word-source data-highlight-target="transcript" class="passage-body"></div></details>' : ""}
             <hr class="divider" />
             ${noteObj?.note ? `<div class="print-only print-note">随篇札记
@@ -189,7 +190,7 @@
                 const bookmarked = bookmarks.has(q.uid);
                 return `
                   <div class="question-box" id="paper-question-${q.q_no}" data-uid="${escapeHtml(q.uid)}">
-                    <div class="question-stem">第 ${q.q_no} 题 · <span data-word-source>${escapeHtml(q.stem)}</span></div>
+                    <div class="question-stem">${q.section_title ? escapeHtml(q.section_title) + " · " : ""}第 ${q.q_no} 题 · <span data-word-source>${escapeHtml(q.stem)}</span></div>
                     ${q.options
                       .map((opt) => {
                         const letter = opt.trim().slice(0, 1);
@@ -247,12 +248,7 @@
         shelf.appendChild(listeningPanel.panel);
       }
 
-      document.getElementById("paper-picker").onchange = (e) => {
-        state.activePaperKey = e.target.value;
-        workshopOpen = false;
-        saveState();
-        renderPage();
-      };
+      document.getElementById("paper-picker").onchange = (event) => openPaperCommand(paperByKey(event.target.value));
 
       disposeCollector = window.VerbaWordCollector.bind(root, paper, {
         state, tools, collectorSpeech, skills, study, saveState, showToast, sync: window.VerbaSync, mergeSavedProgress,
@@ -363,7 +359,7 @@
             state.webRecords.bookmarks.push({
               uid,
               paper_key: paper.paper_key,
-              section: paper.section,
+              section: q.section || paper.section,
               q_no: q.q_no,
               updated_at: Math.floor(Date.now() / 1000),
             });

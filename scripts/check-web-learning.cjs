@@ -1,11 +1,97 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 
 global.window = globalThis;
-for (const file of ["vocab-core", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "vocab-library"]) {
+for (const file of ["vocab-core", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "vocab-library",
+  "listening", "web-content", "date-field"]) {
   require("../web/" + file + ".js");
 }
 const core = VerbaVocabCore;
+
+test("listening manifest covers all source keys with verified metadata and safe mirror URLs", () => {
+  const json = (name) => JSON.parse(readFileSync(join(__dirname, "..", name), "utf8"));
+  const tracks = json("web/listening-manifest.json").tracks;
+  const catalog = json("native/ListeningCatalog.json");
+  assert.equal(Object.keys(tracks).length, 76);
+  assert.deepEqual(Object.keys(tracks).sort(), Object.keys(catalog).sort());
+  assert.equal(new Set(Object.values(tracks).map(({ filename }) => filename)).size, 76);
+  for (const [key, track] of Object.entries(tracks)) {
+    assert.equal(track.bytes, catalog[key].bytes);
+    assert.equal(track.sha256, catalog[key].sha256);
+    assert.ok(Number.isFinite(track.duration) && track.duration > 0);
+    assert.ok(track.url.endsWith("/" + track.filename));
+  }
+  const track = Object.values(tracks).find((row) => row.filename === "cet4-2025-12-set1.m4a");
+  const { trackUrl } = VerbaListening;
+  assert.equal(trackUrl(track), track.url);
+  assert.equal(trackUrl(track, { kind: "direct" }, "same-origin"), "./content/audio/" + track.filename);
+  assert.equal(trackUrl(track, { kind: "ghfast" }), "https://ghfast.top/" + track.url);
+  assert.equal(trackUrl(track, { kind: "ghproxy" }), "https://gh-proxy.com/" + track.url);
+  assert.equal(trackUrl(track, { kind: "custom", base: "https://cdn.example/dav/folder" }),
+    "https://cdn.example/dav/folder/" + track.filename);
+  assert.throws(() => trackUrl(track, { kind: "custom", base: "https://user:pass@cdn.example/" }));
+  assert.equal(trackUrl({ ...track, filename: "../outside.m4a" }), "");
+});
+
+test("paper catalog requests only the selected paper, caches it and handles an absent build", async () => {
+  const saved = new Map();
+  const requests = [];
+  const card = { paper_key: "2025-12-1", exam: "cet6", title: "六级真题", count: 1 };
+  const paper = { ...card, passage: "Text", questions: [{ uid: "1" }], tasks: [] };
+  const indexPath = "./content/papers-index.json";
+  const paperPath = "./content/papers/2025-12-1.json";
+  const options = { enabled: true, cache: async () => ({
+    match: async (path) => saved.get(path)?.clone(), put: async (path, response) => saved.set(path, response),
+  }), fetchAsset: async (path) => {
+    requests.push(path);
+    return Response.json(path === indexPath ? [card] : paper);
+  } };
+  const store = VerbaWebContent.create(options);
+  assert.deepEqual(await store.loadIndex(), [card]);
+  assert.deepEqual(requests, [indexPath]);
+  assert.equal(store.get(card.paper_key).online, true);
+  await assert.rejects(store.loadPaper("../bad"));
+  const job = store.loadPaper(card.paper_key);
+  assert.equal(store.loadPaper(card.paper_key), job);
+  assert.deepEqual(await job, paper);
+  assert.deepEqual(requests, [indexPath, paperPath]);
+  const offline = VerbaWebContent.create({ ...options, fetchAsset: async () => { throw Error("offline"); } });
+  assert.deepEqual(await offline.loadIndex(), [card]);
+  assert.deepEqual(await offline.loadPaper(card.paper_key, true), paper);
+  assert.deepEqual(await VerbaWebContent.create({ ...options, enabled: false }).loadIndex(), []);
+  const missing = VerbaWebContent.create({ enabled: true, cache: async () => null,
+    fetchAsset: async () => new Response(null, { status: 404 }) });
+  assert.deepEqual(await missing.loadIndex(), []);
+});
+
+test("the date field displays Chinese labels and saves validated ISO dates and clearing", () => {
+  const { markup, bind } = VerbaDateField;
+  assert.match(markup("sprint-date", "", String), /选择年 \/ 月 \/ 日/);
+  assert.match(markup("sprint-date", "2026-12-19", String), /2026 年 12 月 19 日/);
+  const label = {};
+  const input = new EventTarget();
+  input.parentElement = { querySelector: () => label };
+  input.validity = { valid: true };
+  let opened = false;
+  input.showPicker = () => { opened = true; };
+  const saved = [];
+  bind(input, (value) => saved.push(value));
+  input.dispatchEvent(new Event("click"));
+  assert.equal(opened, true);
+  input.value = "2026-01-02";
+  input.dispatchEvent(new Event("change"));
+  assert.equal(label.textContent, "2026 年 1 月 2 日");
+  input.validity.valid = false;
+  input.dispatchEvent(new Event("change"));
+  input.validity.valid = true;
+  const clear = new Event("keydown");
+  clear.key = "Delete";
+  input.dispatchEvent(clear);
+  assert.deepEqual(saved, ["2026-01-02", ""]);
+  assert.equal(label.textContent, "选择年 / 月 / 日");
+});
 
 test("spelling feedback aligns insertions, omissions and swaps without marking an unfinished suffix", () => {
   const mismatches = (expected, typed, options) =>

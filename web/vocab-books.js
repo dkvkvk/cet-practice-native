@@ -190,7 +190,13 @@
         };
         const download = (replace) => load(async () => {
           const book = selected();
-          return { book, result: await dicts.openBook(book, book.url ? checkMirror(true) : "", replace) };
+          const result = await dicts.openBook(book, book.url ? checkMirror(true) : "", replace,
+            ({ bytes, total, source }) => {
+              const detail = total ? ` · ${Math.min(100, Math.round(bytes * 100 / total))}%`
+                : bytes ? ` · 已收 ${Math.ceil(bytes / 1024)} KiB` : "";
+              status.textContent = `正在加载词书${source > 1 ? " · 正在尝试备用来源" : ""}${detail}`;
+            });
+          return { book, result };
         });
         select.onchange = update;
         open.onclick = () => download(false);

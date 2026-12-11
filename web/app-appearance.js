@@ -154,6 +154,10 @@
           </div>
         </div>
 
+        <section class="card">
+          <h2 class="card-title">听力音频来源</h2>
+          ${window.VerbaListening.sourceMarkup("settings-audio")}
+        </section>
         <div class="card">
           <h2 class="card-title">帮助与关于</h2>
           <p class="muted" style="margin-top:0;">随时重新查看首次引导，或了解如何通过 GitHub / JSON 与 Windows 桌面版互通记录。</p>
@@ -165,6 +169,7 @@
         </div>
       `;
 
+      window.VerbaListening.bindSource(root, "settings-audio");
       document.getElementById("settings-open-guide").onclick = () => openWelcomeGuide();
       document.getElementById("settings-open-sync-help").onclick = () => openSyncHelp("overview");
       document.getElementById("settings-go-sync").onclick = () => navigate("sync");
