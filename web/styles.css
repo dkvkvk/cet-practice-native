@@ -222,10 +222,45 @@
 
 /* Reading, answers, listening and selection */
 .workbench-grid {
+  --workbench-pane-height: min(calc(100dvh - 32px), 780px);
   display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-  gap: 18px;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
   align-items: start;
+}
+.workbench-grid > * { min-width: 0; overflow-wrap: anywhere; }
+.workbench-one-column { grid-template-columns: minmax(0, 1fr); }
+.workbench-one-column, .workbench-subjective { max-width: 920px; margin-inline: auto; }
+.workbench-subjective .workshop-grid { grid-template-columns: minmax(0, 1fr); }
+.workbench-section { margin-bottom: 18px; }
+.paper-section-nav { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+.paper-section-tabs { scroll-margin-top: 16px; gap: 6px; }
+.paper-section-tabs button { border-radius: 999px; padding-inline: 12px; }
+.paper-section-tabs button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.section-progress { margin-inline-start: 4px; font: 0.82em var(--font-mono); }
+.section-pager { margin: 10px 0 18px; }
+.workbench-notes { margin-top: 14px; }
+.workbench-mode[hidden], .workbench-passage-jump { display: none; }
+.workbench-listening-shelf:not([hidden]) { position: sticky; top: 12px; z-index: 3; }
+.workbench-listening-shelf .listening-panel { max-height: calc(62dvh - 16px); overflow: auto; overscroll-behavior: contain; }
+.listening-transcript { margin-bottom: 12px; }
+@media (min-width: 960px) {
+  .workbench-passage-card {
+    position: sticky;
+    top: 16px;
+    max-height: var(--workbench-pane-height);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .workbench-passage-card[data-passage-section] { display: flex; flex-direction: column; }
+  .workbench-passage-text { min-height: 4rem; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .workbench-paired .workbench-questions { max-height: var(--workbench-pane-height); overflow-y: auto; scrollbar-gutter: stable; }
+}
+@media (max-width: 959px) {
+  .workbench-grid { grid-template-columns: minmax(0, 1fr); }
+  .workbench-passage-jump { display: inline-flex; position: fixed; bottom: 14px; right: 16px; z-index: 4; box-shadow: var(--shadow); }
+  .workbench-listening-shelf:not([hidden]) { top: 0; }
+  .workbench-listening-shelf .listening-panel { max-height: min(52dvh, 400px); }
 }
 
 .passage-body {
@@ -237,15 +272,40 @@
 .question-box {
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 14px 16px;
-  margin-bottom: 12px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
   background: var(--surface-alt);
 }
 
 .question-stem {
   font-family: var(--font-reading);
   font-weight: 600;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
+}
+.question-box, .passage-body { scroll-margin-top: 18px; }
+.question-tools { margin-top: 4px; gap: 4px; }
+.question-tools .row { gap: 2px; }
+.question-tools button { padding: 4px 6px; min-height: 28px; }
+.question-number { padding: 3px 6px; }
+.question-number[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.option-grid { display: grid; gap: 4px; }
+.option-grid-chips { grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr)); }
+.option-grid-letters { grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); }
+@media (min-width: 1280px) {
+  .option-grid-letters { grid-template-columns: repeat(var(--letter-count), minmax(0, 1fr)); }
+}
+.option-grid .option-btn { margin: 0; min-width: 0; }
+.option-grid-chips .option-btn { padding: 4px 6px; overflow-wrap: anywhere; font: 13px var(--font-ui); }
+.option-grid-letters .option-btn { padding: 3px; min-height: 32px; text-align: center; border-radius: 999px; }
+.shared-bank { min-width: 0; margin: 14px 0 0; padding: 10px; border: 1px solid var(--border); border-radius: 12px; }
+.shared-bank legend { font-weight: 650; }
+.shared-bank label { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.option-btn.bank-used { color: var(--muted); border-style: dashed; }
+.option-btn.bank-used:disabled { opacity: 1; }
+.bank-use { font-weight: 650; color: var(--accent); }
+@media (max-width: 959px) {
+  .option-grid-chips .option-btn { min-height: 36px; }
+  .option-grid-letters .option-btn { min-height: 40px; }
 }
 
 .option-btn {
@@ -253,7 +313,7 @@
   width: 100%;
   text-align: left;
   margin-bottom: 6px;
-  padding: 9px 13px;
+  padding: 6px 10px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface);

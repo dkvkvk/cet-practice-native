@@ -2,7 +2,7 @@
 (function (root) {
   "use strict";
 
-  function bind(root, paper, { state, tools, collectorSpeech, skills, study, saveState, showToast, sync, mergeSavedProgress }) {
+  function bind(root, paper, { state, tools, collectorSpeech, skills, study, saveState, showToast, sync, mergeSavedProgress, openHighlight }) {
     const panel = root.querySelector("#workbench-collector");
     const meaning = panel.querySelector("input");
     let current = null;
@@ -17,6 +17,7 @@
       },
       download: tools.download,
       hideCollector: hide,
+      openHighlight,
     });
     const collect = () => {
       if (!panel.isConnected || document.querySelector("dialog[open]")) return;
@@ -40,9 +41,10 @@
       leading.setEnd(range.startContainer, range.startOffset);
       const from = leading.toString().length;
       const question = source.closest(".question-box");
-      const context = { paper_key: paper.paper_key, title: paper.title, uid: question?.dataset.uid || paper.paper_key,
+      const context = { paper_key: paper.paper_key, title: paper.title, uid: question?.dataset.uid || source.dataset.sourceUid || paper.paper_key,
         sentence: tools.selectionSentence(source.textContent, from, from + range.toString().length), section: paper.section };
-      const anchor = highlightable ? { target, start: from, end: from + text.length, text } : null;
+      const offset = Number(source.dataset.highlightStart || 0);
+      const anchor = highlightable ? { target, start: offset + from, end: offset + from + text.length, text } : null;
       if (!panel.hidden && current?.term === term && current.source === source && current.from === from && current.text === text) return;
       const card = current = { term, context, anchor, source, from, text };
       panel.querySelector("[data-collect-word]").hidden = !lookup;

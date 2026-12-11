@@ -130,6 +130,7 @@
       complete.onclick = () => {
         updateWorkshop(paper, task, { completed_at: Date.now() / 1000 });
         showToast("已完成本篇练习");
+        if (paper.sections?.length) renderPage();
       };
       grade.onclick = () => {
         const text = draft.value;
@@ -151,6 +152,18 @@
 
     return {
       render: renderWorkshop,
+      select(uid) { workshopTask = uid; },
+      overview(paper, tasks, title) {
+        return `<section class="card workshop-overview"><h2 class="card-title">${escapeHtml(title)}</h2>
+          ${tasks.map((task) => {
+            const record = workshopRecord(paper, task);
+            return `<article><h3>第 ${task.q_no} 题</h3><p class="workshop-pre">${escapeHtml(task.prompt)}</p>
+              ${window.VerbaWebContent.imagesMarkup(task.images, escapeHtml, "作文题图")}
+              ${record.draft ? `<h4>我的作答</h4><p class="workshop-pre">${escapeHtml(record.draft)}</p>` : ""}
+              ${task.reference ? `<details><summary>参考作答</summary><p class="workshop-pre">${escapeHtml(task.reference)}</p></details>` : ""}
+              <button type="button" class="btn-secondary" data-overview-task="${escapeHtml(task.uid)}">打开第 ${task.q_no} 题</button></article>`;
+          }).join("")}</section>`;
+      },
       clearClock() { clearInterval(workshopTimer); workshopTimer = null; },
     };
   }

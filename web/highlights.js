@@ -74,8 +74,14 @@
 
   function locate(view, row) {
     const source = [...view.querySelectorAll("[data-highlight-target]")]
-      .find((node) => node.dataset.highlightTarget === row.target);
-    if (!source || source.textContent.slice(row.start, row.end) !== row.text) return false;
+      .find((node) => {
+        const base = Number(node.dataset.highlightStart || 0);
+        return node.dataset.highlightTarget === row.target && row.start >= base &&
+          node.textContent.slice(row.start - base, row.end - base) === row.text;
+      });
+    if (!source) return false;
+    const base = Number(source.dataset.highlightStart || 0);
+    const start = row.start - base, finish = row.end - base;
     for (let detail = source.closest("details"); detail; detail = detail.parentElement?.closest("details")) detail.open = true;
     const document = source.ownerDocument;
     const platform = document.defaultView;
@@ -86,12 +92,12 @@
     let offset = 0, started = false;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const end = offset + node.length;
-      if (!started && row.start < end) {
-        range.setStart(node, row.start - offset);
+      if (!started && start < end) {
+        range.setStart(node, start - offset);
         started = true;
       }
-      if (started && row.end <= end) {
-        range.setEnd(node, row.end - offset);
+      if (started && finish <= end) {
+        range.setEnd(node, finish - offset);
         break;
       }
       offset = end;
@@ -99,7 +105,12 @@
     if (mark) mark.scrollIntoView({ block: "center", behavior });
     else {
       const rect = range.getBoundingClientRect();
-      platform.scrollBy({ top: rect.top - platform.innerHeight / 2, behavior });
+      const pane = source.closest("[data-passage-scroll]");
+      if (pane && pane.scrollHeight > pane.clientHeight && platform.getComputedStyle(pane).overflowY === "auto") {
+        const box = pane.getBoundingClientRect();
+        pane.scrollBy({ top: rect.top - box.top - box.height / 2, behavior });
+        if (box.top < 0 || box.bottom > platform.innerHeight + 1) pane.scrollIntoView({ block: "nearest", behavior });
+      } else platform.scrollBy({ top: rect.top - platform.innerHeight / 2, behavior });
     }
     view.querySelector(".highlight-located")?.classList.remove("highlight-located");
     (mark || source).classList.add("highlight-located");
@@ -124,7 +135,7 @@
       paperNote && "## 随篇札记\n\n" + quote(paperNote)].filter(Boolean).join("\n\n") + "\n";
   }
 
-  function bind(root, paper, { rows, commit, download, hideCollector }) {
+  function bind(root, paper, { rows, commit, download, hideCollector, openHighlight = (row) => locate(root, row) }) {
     const summary = root.querySelector("#highlight-list");
     const exportButton = root.querySelector("#export-highlights");
     const dialog = root.querySelector("#highlight-editor");
@@ -141,11 +152,17 @@
       const all = records();
       for (const source of sources) {
         const target = source.dataset.highlightTarget;
-        const items = all.filter((row) => row.target === target);
+        const text = paper[target] || "";
+        const start = Number(source.dataset.highlightStart || 0), end = Number(source.dataset.highlightEnd ?? text.length);
+        const items = all.filter((row) => row.target === target && row.start >= start && row.end <= end)
+          .map((row) => ({ ...row, start: row.start - start, end: row.end - start }));
         const signature = JSON.stringify(items.map(({ id, start, end, text, color, updated_at }) => [id, start, end, text, color, updated_at]));
         if (rendered.get(source) === signature) continue;
         rendered.set(source, signature);
-        render(source, paper[target] || "", items, (row, trigger) => edit(records().find((current) => current.id === row.id) || row, trigger));
+        render(source, text.slice(start, end), items, (row, trigger) => {
+          const original = records().find((current) => current.id === row.id);
+          if (original) edit(original, trigger);
+        });
       }
       summary.replaceChildren(...all.map((row) => {
         const item = document.createElement("li");
@@ -154,7 +171,7 @@
         button.className = "btn-quiet highlight-entry";
         button.textContent = row.text;
         button.dataset.highlightId = row.id;
-        button.onclick = () => locate(root, row);
+        button.onclick = () => openHighlight(row);
         const editor = document.createElement("button");
         editor.type = "button";
         editor.className = "btn-quiet";

@@ -26,12 +26,16 @@
           if (!paper) return;
           const previous = state.webRecords.attempts.reduce((latest, row) =>
             row.uid === question.uid && (!latest || row.submitted_at >= latest.submitted_at) ? row : latest, null);
-          const passage = paper.passage || paper.transcript || "";
+          const part = paper.sections?.find((entry) => entry.id === question.section_id);
+          const passage = part?.type === "listening" ? paper.transcript || "" :
+            part ? part.passages.map(([start, end]) => paper.passage.slice(start, end)).join("\n\n") :
+            paper.passage || paper.transcript || "";
           const index = selected ? passage.indexOf(selected) : -1;
           const sentence = event.detail && index >= 0 ? tools.selectionSentence(passage, index, index + selected.length)
             : event.detail && selected ? selected : "";
           const mode = button.dataset.aiMode;
-          openAssistant(mode, paper.paper_key, assistant.questionPrompt(mode, paper, question, chosen ?? previous?.chosen, sentence));
+          openAssistant(mode, paper.paper_key,
+            assistant.questionPrompt(mode, { ...paper, passage }, question, chosen ?? previous?.chosen, sentence));
         };
       });
     }

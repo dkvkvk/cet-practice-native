@@ -5,10 +5,29 @@ const { join } = require("node:path");
 
 global.window = globalThis;
 for (const file of ["vocab-core", "vocab-audio", "ambient-audio", "focus-timer", "highlights", "vocab-library",
-  "listening", "web-content", "date-field"]) {
+  "listening", "web-content", "date-field", "workbench-reading"]) {
   require("../web/" + file + ".js");
 }
 const core = VerbaVocabCore;
+
+test("practice sections partition questions and tasks by passage and recognize compact options", () => {
+  const { practiceSections, optionLayout } = VerbaWorkbenchReading;
+  const reading1 = { section_id: "reading1-text_1", uid: "21" };
+  const reading2 = { section_id: "reading1-text_2", uid: "26" };
+  const essay = { section_id: "writing", uid: "51" };
+  const parts = practiceSections({
+    sections: [{ id: "reading1-text_1" }, { id: "reading1-text_2" }, { id: "writing" }],
+    questions: [reading1, reading2], tasks: [essay],
+  });
+  assert.deepEqual(parts.map(({ questions, tasks }) => [questions, tasks]), [
+    [[reading1], []], [[reading2], []], [[], [essay]],
+  ]);
+  assert.equal(optionLayout({ options: ["A. word", "B. word", "C. word", "D. word"] }), "single");
+  assert.equal(optionLayout({ options: ["A. at", "B. on", "C. above", "D. about", "E. out", "F. of"] }), "chips");
+  assert.equal(optionLayout({ options: [..."ABCDEFGHIJKLMNOP"] }), "letters");
+  assert.equal(optionLayout({ qtype: "match", options: [..."ABCDEF"].map((letter) => letter + ". 对应段落") }), "letters");
+  assert.equal(optionLayout({ options: [..."ABCDEF"].map((letter) => letter + ". A long answer with many distinct words") }), "single");
+});
 
 test("listening manifest covers all source keys with verified metadata", () => {
   const json = (name) => JSON.parse(readFileSync(join(__dirname, "..", name), "utf8"));
@@ -54,6 +73,27 @@ test("paper catalog requests only the selected paper, caches it and handles an a
   const missing = VerbaWebContent.create({ enabled: true, cache: async () => null,
     fetchAsset: async () => new Response(null, { status: 404 }) });
   assert.deepEqual(await missing.loadIndex(), []);
+});
+
+test("reviewing old cached questions does not prevent fetching their sectioned version", async () => {
+  const row = { paper_key: "paper", title: "Test", exam: "cet6", count: 1 };
+  const old = { ...row, passage: "", tasks: [], questions: [{ uid: "q" }] };
+  const updated = { ...old, sections: [] };
+  const requests = [];
+  const store = VerbaWebContent.create({ enabled: true, revision: "sections-1", cache: async () => ({
+    match: async (path) => path.endsWith("/paper.json") ? Response.json(old) : undefined,
+    put: async () => {},
+  }), fetchAsset: async (path) => {
+    requests.push(path);
+    return Response.json(path.includes("papers-index") ? [row] : updated);
+  } });
+  await store.loadIndex();
+  assert.deepEqual(await store.loadPaper(row.paper_key, true), old);
+  assert.equal(store.get(row.paper_key).online, true);
+  assert.deepEqual(store.get(row.paper_key).questions, old.questions);
+  assert.deepEqual(await store.loadPaper(row.paper_key), updated);
+  assert.deepEqual(requests, ["./content/papers-index.json", "./content/papers/paper.json?v=sections-1"]);
+  assert.equal(store.get(row.paper_key).online, undefined);
 });
 
 test("the date field displays Chinese labels and saves validated ISO dates and clearing", () => {

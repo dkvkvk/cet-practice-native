@@ -73,15 +73,17 @@
     }).catch((error) => console.warn("离线功能暂不可用。", error));
   }
 
-  function bindPrint() {
+  function bindPrint(prepare, finish) {
     let opened = [];
     root.addEventListener("beforeprint", () => {
+      prepare?.();
       opened = [...document.querySelectorAll("#objective-workbench details:not([open])")];
       opened.forEach((node) => { node.open = true; });
     });
     root.addEventListener("afterprint", () => {
       opened.forEach((node) => { node.open = false; });
       opened = [];
+      finish?.();
     });
   }
 

@@ -107,6 +107,10 @@
   }
   body, .main-wrap, .page-root { color: black !important; background: white !important; }
   .app-shell, .main-wrap, .page-root, .workbench-grid, .workshop-grid { display: block; width: auto; max-width: none; padding: 0; margin: 0; }
+  .workbench-passage-card, .workbench-passage-text, .workbench-paired .workbench-questions, .workbench-listening-shelf:not([hidden]) {
+    position: static; max-height: none; overflow: visible;
+  }
+  .paper-section-nav, .section-pager, #workbench-listening, .shared-bank { display: none !important; }
   :is(#sidebar, .mobile-bar, .mobile-sync-state, .zen-toolbar, .page-header > .row, .update-notice,
       dialog, audio, #toast, #workbench-listening, #workbench-collector, .workbench-mode, .storage-warning,
       #paper-note, label[for="paper-note"], #objective-workbench .explain-box,

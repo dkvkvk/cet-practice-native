@@ -1889,6 +1889,7 @@ async function checkDirectAssets(browser, base) {
       await page.emulateMedia({ colorScheme: "light" });
     }
     await open.click();
+    await page.locator('[data-paper-section="listening"]').click();
     const audio = page.locator(".listening-panel audio");
     await audio.waitFor({ state: "attached" });
     const mode = await page.evaluate(() => window.VerbaAssetsConfig.listening);
@@ -1923,7 +1924,7 @@ async function checkDirectAssets(browser, base) {
     assert.deepEqual(requestedPapers, ["/content/papers/" + reading.paper_key + ".json"]);
 
     await page.locator("#paper-picker").selectOption(illustrated.paper.paper_key);
-    await page.locator("#workshop-toggle").click();
+    await page.locator(`[data-paper-section="${illustrated.task.type}"]`).click();
     await page.locator("#workshop-task").selectOption(illustrated.task.uid);
     await page.waitForFunction(() => document.querySelector(".paper-image")?.naturalWidth > 0);
     await page.evaluate(() => navigator.serviceWorker.ready);
@@ -1946,8 +1947,7 @@ async function checkDirectAssets(browser, base) {
     await page.evaluate(() => history.replaceState(null, "", location.pathname));
     await context.setOffline(true);
     await page.reload({ waitUntil: "domcontentloaded" });
-    const workshop = page.locator("#workshop-toggle");
-    await workshop.click();
+    await page.locator(`[data-paper-section="${illustrated.task.type}"]`).click();
     await page.locator("#workshop-task").selectOption(illustrated.task.uid);
     await page.waitForFunction(() => document.querySelector(".paper-image")?.naturalWidth > 0);
     assert.equal(await page.evaluate(async (ids) => {
@@ -1956,6 +1956,7 @@ async function checkDirectAssets(browser, base) {
     }, dictionaries), dictionaries.length);
     if (mode === "same-origin") {
       await page.locator("#paper-picker").selectOption(reading.paper_key);
+      await page.locator('[data-paper-section="listening"]').click();
       await audio.waitFor();
       assert.match(await audio.getAttribute("src"), /^blob:/);
       await audio.evaluate((element) => { element.muted = true; return element.play(); });
@@ -1967,6 +1968,121 @@ async function checkDirectAssets(browser, base) {
   } finally {
     await context.close();
   }
+}
+
+async function checkSections(browser, base) {
+  const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, reducedMotion: "reduce" });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await page.goto(base + "?page=workbench");
+    await page.locator("#paper-picker").selectOption("2025-12-1");
+    const tab = (id) => page.locator(`[data-paper-section="${id}"]`);
+    const question = (n) => page.locator("#paper-question-" + n);
+    const active = async (id) => assert.equal(await tab(id).getAttribute("aria-pressed"), "true");
+    await tab("writing").click();
+    const draft = page.locator("#workshop-draft");
+    await draft.fill("A draft that survives changing sections.");
+    await page.locator("#workshop-complete").click();
+    assert.match(await tab("writing").innerText(), /✓/);
+    await page.locator("[data-section-step='1']").click();
+    await active("listening");
+    await question(20).evaluate((node) => node.scrollIntoView({ block: "center" }));
+    const shelf = await page.locator("#workbench-listening").evaluate((node) => ({
+      position: getComputedStyle(node).position, top: node.getBoundingClientRect().top,
+    }));
+    assert.equal(shelf.position, "sticky");
+    assert.ok(Math.abs(shelf.top - 12) <= 1, JSON.stringify(shelf));
+    await tab("cloze").click();
+    assert.equal(await page.locator(".question-box").count(), 10);
+    assert.match(await tab("cloze").innerText(), /0\/10/);
+    const bank = page.locator(".shared-bank");
+    assert.match(await bank.locator("legend").innerText(), /A–O/);
+    await question(26).locator('[data-letter="A"]').click();
+    assert.match(await tab("cloze").innerText(), /1\/10/);
+    assert.match(await bank.locator('[data-letter="A"]').innerText(), /26/);
+    assert.equal(await bank.locator('[data-letter="A"]').isDisabled(), true);
+    assert.equal(await question(27).locator('[data-letter="A"]').isDisabled(), true);
+    await question(34).getByRole("button", { name: "第 34 题" }).click();
+    const target = page.locator("[data-bank-target]");
+    assert.match(await target.inputValue(), /:34$/);
+    await bank.locator('[data-letter="B"]').click();
+    assert.match(await bank.locator('[data-letter="B"]').innerText(), /34/);
+    assert.match(await tab("cloze").innerText(), /2\/10/);
+    const layout = await question(34).locator(".option-grid").evaluate((grid) => {
+      const first = grid.firstElementChild;
+      return { columns: getComputedStyle(grid).gridTemplateColumns.split(" ").length,
+        reduction: 1 - grid.offsetHeight / (grid.children.length * (first.offsetHeight + 4)) };
+    });
+    assert.ok(layout.columns >= 3 && layout.reduction >= 0.70, JSON.stringify(layout));
+    await tab("matching").click();
+    assert.equal(await page.locator(".question-box").count(), 10);
+    assert.equal(await question(36).locator(".option-grid").evaluate((grid) =>
+      new Set([...grid.children].map((item) => item.offsetTop)).size), 1);
+    assert.match(await question(36).locator(".option-btn").first().innerText(), /^A$/);
+    await question(36).locator('[data-letter="A"]').click();
+    assert.match(await page.locator('.shared-bank [data-letter="A"]').innerText(), /36/);
+    assert.equal(await question(37).locator('[data-letter="A"]').isEnabled(), true);
+    await tab("reading1").click();
+    assert.equal(await page.locator(".question-box").count(), 5);
+    const firstPassage = await page.locator("#passage-area").innerText();
+    await tab("reading2").click();
+    assert.equal(await page.locator(".question-box").count(), 5);
+    assert.notEqual(await page.locator("#passage-area").innerText(), firstPassage);
+    await tab("writing").click();
+    assert.equal(await draft.inputValue(), "A draft that survives changing sections.");
+    await tab("cloze").click();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await tab("cloze").waitFor();
+    await active("cloze");
+
+    const highlighted = await page.locator("#passage-area").evaluate((node) => {
+      const range = document.createRange();
+      range.setStart(node.firstChild, 0);
+      range.setEnd(node.firstChild, 16);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return range.toString();
+    });
+    await page.locator("#grab-selection-btn").click();
+    await page.locator('[data-mark-color="yellow"]').click();
+    await tab("reading2").click();
+    await navigate(page, "错题拾遗", false);
+    await page.locator("#mistake-paper").selectOption("2025-12-1");
+    await page.getByRole("button", { name: "查看原题" }).first().click();
+    await question(26).waitFor();
+    await active("cloze");
+    assert.match(await question(26).innerText(), /已作答/);
+    await tab("reading2").click();
+    await navigate(page, "错题拾遗", false);
+    await page.locator('[data-mistakes-tab="phrases"]').click();
+    await page.locator("[data-phrase-open]").first().click();
+    await page.locator("#passage-area mark").filter({ hasText: highlighted }).waitFor();
+    await active("cloze");
+    await tab("reading2").click();
+    await page.keyboard.press("Control+k");
+    await page.locator("#command-query").fill("2025-12-1:cloze:34");
+    await page.locator("#command-results [role=option]").first().click();
+    await question(34).waitFor();
+    await active("cloze");
+    await page.getByRole("button", { name: "展开整卷" }).click();
+    assert.equal(await page.locator(".question-box").count(), 55);
+    await page.getByRole("button", { name: "返回分题" }).click();
+    await active("cloze");
+    assert.equal(await page.locator(".question-box").count(), 10);
+    await tab("cloze").click();
+    await page.evaluate(() => window.dispatchEvent(new Event("beforeprint")));
+    assert.equal(await page.locator(".question-box").count(), 55);
+    await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+    assert.equal(await page.locator(".question-box").count(), 10);
+    await page.locator("#paper-picker").selectOption("2026-kaoyan-1");
+    await tab("reading1-text_4").click();
+    assert.equal(await page.locator(".question-box").count(), 5);
+    assert.match(await page.locator("#passage-area").innerText(), /Tom Swetnam/);
+    assert.deepEqual(errors, []);
+    console.log("Workbench sections: compact options, reserved words, progress, drafts, navigation, highlights and print passed");
+  } finally { await context.close(); }
 }
 
 async function checkListeningSources(browser, base, site) {
@@ -2139,6 +2255,7 @@ async function main() {
     const base = "http://127.0.0.1:" + site.address().port + "/";
     if (process.argv.includes("--direct-assets")) {
       await checkDirectAssets(browser, base);
+      await checkSections(browser, base);
       return;
     }
     if (process.argv.includes("--listening-sources")) {
