@@ -1,5 +1,7 @@
 package io.github.dkvkvk.verbafolio.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -9,9 +11,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.dkvkvk.verbafolio.data.AppUpdater
+import io.github.dkvkvk.verbafolio.data.UpdateUiState
 import java.time.LocalDate
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -24,6 +29,8 @@ internal fun SettingsPage(model: FolioModel) {
     val gist by model.gist.collectAsStateWithLifecycle()
     val audioBase by model.audioBase.collectAsStateWithLifecycle()
     val loading by model.loading.collectAsStateWithLifecycle()
+    val updateState by model.updateState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var passphrase by remember { mutableStateOf("") }
     var cloudPhrase by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
@@ -91,6 +98,50 @@ internal fun SettingsPage(model: FolioModel) {
             OutlinedTextField(cloudPhrase, { cloudPhrase = it }, label = { Text("与其他设备相同的同步口令") },
                 modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(), singleLine = true)
             Button({ model.sync(cloudMode, target, username, token, cloudPhrase) }, enabled = !loading) { Text("加密同步") }
+        }
+        StudyCard {
+            Text("软件更新", style = MaterialTheme.typography.titleLarge)
+            Text("当前版本 ${io.github.dkvkvk.verbafolio.BuildConfig.VERSION_NAME} · 从 GitHub Releases 检查正式版并校验 SHA-256。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when (val st = updateState) {
+                is UpdateUiState.Idle -> {}
+                is UpdateUiState.Checking -> Text("正在检查更新…")
+                is UpdateUiState.UpToDate -> Text("当前已是最新版本（${st.current}）。", color = MaterialTheme.colorScheme.primary)
+                is UpdateUiState.Available -> {
+                    Text("发现新版本 ${st.update.version}（${st.update.tag}）", style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary)
+                    if (st.update.notes.isNotBlank()) {
+                        Text(st.update.notes, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button({ model.downloadUpdate(st.update) }) { Text("下载并校验更新") }
+                        OutlinedButton({
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(st.update.releaseUrl))) }
+                        }) { Text("查看详情") }
+                    }
+                }
+                is UpdateUiState.Downloading -> {
+                    Text("正在下载 ${st.update.version}（${(st.progress * 100).toInt()}%）…")
+                    LinearProgressIndicator(progress = { st.progress }, modifier = Modifier.fillMaxWidth())
+                }
+                is UpdateUiState.Ready -> {
+                    Text("新版本 ${st.update.version} 已通过 SHA-256 校验，可覆盖安装（保留学习数据）。",
+                        color = MaterialTheme.colorScheme.primary)
+                    Button({
+                        runCatching { AppUpdater.launchInstaller(context, st.file) }
+                            .onFailure { model.messages.tryEmit("无法拉起安装器，请点击「打开 Releases」手动安装。") }
+                    }) { Text("安装更新") }
+                }
+                is UpdateUiState.Error -> Text(st.message, color = MaterialTheme.colorScheme.error)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({ model.checkUpdate() },
+                    enabled = updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading) { Text("检查更新") }
+                OutlinedButton({
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.RELEASES_URL))) }
+                }) { Text("打开 Releases") }
+            }
         }
         StudyCard {
             TextButton({ advanced = !advanced }) { Text(if (advanced) "收起高级设置" else "高级设置") }

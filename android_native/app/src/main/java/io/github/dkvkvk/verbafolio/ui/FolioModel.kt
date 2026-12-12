@@ -74,6 +74,8 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     val nodes = MutableStateFlow(emptyList<String>())
     val cached = MutableStateFlow<String?>(null)
     val draftChoices = MutableStateFlow(emptyMap<String, String>())
+    val updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    private var updateJob: Job? = null
     private var currentLoad: Job? = null
     private var trackLoad: Job? = null
     private var libraryLoad: Job? = null
@@ -458,6 +460,38 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
                 if (mode == "gist" && locator.isNotBlank()) { gist.value = locator; prefs.edit().putString("gist", locator).apply() }
                 messages.tryEmit("加密同步完成。")
             } finally { loading.value = false }
+        }
+    }
+    fun checkUpdate() {
+        if (updateState.value is UpdateUiState.Checking || updateState.value is UpdateUiState.Downloading) return
+        updateState.value = UpdateUiState.Checking
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            runCatching { AppUpdater.checkLatest() }
+                .onSuccess { found ->
+                    updateState.value = if (found != null) UpdateUiState.Available(found)
+                    else UpdateUiState.UpToDate(io.github.dkvkvk.verbafolio.BuildConfig.VERSION_NAME)
+                }
+                .onFailure { err ->
+                    updateState.value = UpdateUiState.Error(err.message?.take(120) ?: "检查更新失败，请检查网络连接。")
+                }
+        }
+    }
+    fun downloadUpdate(update: AppUpdate) {
+        if (updateState.value is UpdateUiState.Downloading) return
+        updateState.value = UpdateUiState.Downloading(update, 0f)
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            runCatching {
+                AppUpdater.downloadAndVerify(getApplication<Application>().cacheDir, update) { progress ->
+                    updateState.value = UpdateUiState.Downloading(update, progress)
+                }
+            }.onSuccess { file ->
+                updateState.value = UpdateUiState.Ready(update, file)
+                messages.tryEmit("安装包已通过 SHA-256 校验，点击「安装更新」即可升级。")
+            }.onFailure { err ->
+                updateState.value = UpdateUiState.Error(err.message?.take(120) ?: "下载更新失败，请重试。")
+            }
         }
     }
 }
