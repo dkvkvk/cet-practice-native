@@ -46,4 +46,11 @@ JVM 测试覆盖现有 Web Crypto 实现生成的中文与 emoji 向量、加密
 | `ANDROID_KEYSTORE_ALIAS` | 签名密钥别名 |
 | `ANDROID_KEYSTORE_KEY_PASSWORD` | 签名密钥密码 |
 
-配置四项后生成 `VerbaFolio-<VERSION>-android-arm64.apk`。未配置时生成使用 Android Debug 密钥签名、可安装的 `VerbaFolio-<VERSION>-android-debug.apk`。正式版本升级时使用同一密钥。签名文件及密码只通过 GitHub Secrets 或本机环境变量传入。
+上游仓库 `dkvkvk/verba-folio` 的 `main` 构建生成 `VerbaFolio-<VERSION>-android-arm64.apk`。工作流在 Gradle 编译结束后单独调用 `apksigner` 签名。缺少签名配置、签名不符或包名不符时会停止上传。拉取请求、其他分支和派生仓库生成 Debug 测试包。
+
+### 正式版覆盖更新
+
+- 从旧 Debug 版迁移时，在「设置 → 文件备份」导出 JSON 至系统文档目录，确认文件已保存并记住备份口令，再卸载旧版、安装正式版并导入。卸载会清除本机应用数据，题库等离线素材可重新下载。
+- 后续更新安装较新构建的正式版即可。应用 ID 固定为 `io.github.dkvkvk.verbafolio`。正式证书 SHA-256 为 `a606d779fbc92003d28a55d413251cf84ca07a4689a6281623e9e57b3d6d60f7`。用 Android SDK 的 `apksigner verify --print-certs <APK>` 可复核证书。每个 APK 的文件校验值记录在 `SHA256SUMS.txt` 中。
+- CI 的 `versionCode` 为 Gradle 中的基础版本号加上工作流运行编号。发布时保持基础版本号不降低。同一次运行的重试沿用原编号，如需新编号，请在 `main` 上发起新运行。迁移或重建工作流时，先核对上一次发布的版本号，必要时提高基础值。
+- 密钥库、别名和口令须独立备份。恢复 Secrets 后通过 `workflow_dispatch` 在 `main` 验证，确认签名一致再分发。

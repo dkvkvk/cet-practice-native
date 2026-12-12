@@ -22,6 +22,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      PRODUCTION_BUILD: ${{ github.repository == 'dkvkvk/verba-folio' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      VERBA_ANDROID_BUILD_NUMBER: ${{ github.run_number }}
     defaults:
       run:
         working-directory: android_native
@@ -41,35 +44,58 @@ jobs:
           "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
       - name: Run JVM tests
         run: ./gradlew --no-daemon testDebugUnitTest
-      - name: Build APK and verify signing
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
-          ANDROID_KEYSTORE_ALIAS: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_ALIAS || '' }}
-          ANDROID_KEYSTORE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_KEY_PASSWORD || '' }}
+      - name: Build APK without signing credentials
         run: |
           set -euo pipefail
-          artifact="$RUNNER_TEMP/verba-android"
-          mkdir -p "$artifact"
           version=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
           [[ "$version" =~ ^[0-9][a-zA-Z0-9.-]+$ ]]
-          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" &&
-                -n "$ANDROID_KEYSTORE_ALIAS" && -n "$ANDROID_KEYSTORE_KEY_PASSWORD" ]]; then
-            umask 077
-            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/verba-signing.p12"
-            trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
-            unset ANDROID_KEYSTORE_BASE64
+          mkdir -p "$RUNNER_TEMP/verba-android"
+          if [[ "$PRODUCTION_BUILD" == true ]]; then
             ./gradlew --no-daemon assembleRelease
-            cp app/build/outputs/apk/release/app-release.apk "$artifact/VerbaFolio-$version-android-arm64.apk"
+            filename="VerbaFolio-$version-android-arm64.apk"
           else
-            unset ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEYSTORE_ALIAS ANDROID_KEYSTORE_KEY_PASSWORD
             ./gradlew --no-daemon assembleRelease assembleDebug
-            cp app/build/outputs/apk/debug/app-debug.apk "$artifact/VerbaFolio-$version-android-debug.apk"
+            filename="VerbaFolio-$version-android-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verba-android/$filename"
           fi
-          cd "$artifact"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --min-sdk-version 26 ./*.apk
-          sha256sum ./*.apk > SHA256SUMS.txt
+          echo "APK_NAME=$filename" >> "$GITHUB_ENV"
+      - name: Sign main release
+        if: env.PRODUCTION_BUILD == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEYSTORE_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Missing keystore}" "${ANDROID_KEYSTORE_ALIAS:?Missing alias}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing store password}" "${ANDROID_KEYSTORE_KEY_PASSWORD:?Missing key password}"
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/verba-signing.XXXXXXXX")
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset ANDROID_KEYSTORE_BASE64
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$keystore" --ks-key-alias "$ANDROID_KEYSTORE_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_KEY_PASSWORD \
+            --v4-signing-enabled false --out "$RUNNER_TEMP/verba-android/$APK_NAME" \
+            app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Verify application identity and certificate
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verba-android"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          certs=$("$tools/apksigner" verify --min-sdk-version 26 --print-certs "$APK_NAME")
+          digest=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}' <<< "$certs")
+          package=$("$tools/aapt2" dump badging "$APK_NAME" | sed -n '1p')
+          [[ "$package" == "package: name='io.github.dkvkvk.verbafolio' "* ]]
+          if [[ "$PRODUCTION_BUILD" == true && "$digest" != "a606d779fbc92003d28a55d413251cf84ca07a4689a6281623e9e57b3d6d60f7" ]]; then
+            echo "::error::Unexpected Android signing certificate. Restore the original keystore."
+            exit 1
+          fi
+          echo "$package"
+          echo "Signing certificate SHA-256: $digest"
+          sha256sum "$APK_NAME" > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: VerbaFolio-Android
