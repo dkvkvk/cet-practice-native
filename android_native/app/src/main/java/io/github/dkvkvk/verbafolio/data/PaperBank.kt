@@ -3,54 +3,56 @@ package io.github.dkvkvk.verbafolio.data
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
-import io.github.dkvkvk.verbafolio.data.Assets.Companion.copyBounded
+
 import io.github.dkvkvk.verbafolio.domain.*
 import kotlinx.serialization.json.*
 import java.io.File
 import java.io.InputStream
-import java.util.zip.ZipInputStream
+
 
 class PaperBank(context: Context) {
-    private val dir = File(context.filesDir, "bank-v1.5.0").also { it.mkdirs() }
+    private val dir = File(context.filesDir, "bank-v1.5.0")
     private val database = File(dir, "cet6.db")
     val ready get() = database.isFile
     fun image(name: String) = File(dir, name).takeIf { imageName.matches(name) && it.isFile }
-    fun install(input: InputStream) {
-        if (ready) { input.close(); return }
-        val stage = File(dir, "import-db.part")
-        try {
-            val seen = mutableSetOf<String>()
-            val images = mutableListOf<Pair<File, File>>()
-            ZipInputStream(input.buffered()).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    val name = entry.name
-                    if (entry.isDirectory) continue
-                    if (name == "seed/cet6.db" || name == "CET-Practice/_internal/seed/cet6.db") {
-                        require(seen.add("db")) { "压缩包含重复题库。" }
-                        stage.outputStream().use { zip.copyBounded(it, 100L * 1024 * 1024) }
-                    } else if (name.startsWith("kaoyan-assets/") || name.startsWith("CET-Practice/_internal/frontend/dist/kaoyan-assets/")) {
-                        val file = name.substringAfterLast('/')
-                        require(imageName.matches(file) && seen.add(file) && images.size < 500) { "题图文件名无效。" }
-                        val temporary = File(dir, file + ".part")
-                        temporary.outputStream().use { zip.copyBounded(it, 5L * 1024 * 1024) }
-                        images += temporary to File(dir, file)
+    fun install(input: InputStream, stageChanged: (String) -> Unit = {}) = synchronized(installLock) {
+        input.use {
+            if (ready) return@synchronized
+            val staging = File(dir, "install")
+            staging.deleteRecursively()
+            check(staging.mkdirs()) { "无法创建安装目录，请检查存储空间。" }
+            try {
+                stageChanged("正在解压题库")
+                val stage = BankArchive.unpack(it, staging)
+                stageChanged("正在检查试卷与题图")
+                open(stage).use { db ->
+                    db.rawQuery("PRAGMA quick_check(1)", null).use { cursor ->
+                        require(cursor.moveToFirst() && cursor.getString(0) == "ok") { "题库损坏，请重新下载。" }
                     }
+                    require(db.rows("SELECT exam_type FROM papers GROUP BY exam_type").toSet() == setOf("cet4", "cet6", "kaoyan"))
+                    require(db.rows("SELECT count(*) FROM papers").single() == "168" &&
+                        db.rows("SELECT count(*) FROM questions").single() == "8341") { "题库版本不匹配，请使用 v1.5.0。" }
+                    db.rows("SELECT uid, options_json, analysis_text, group_key FROM questions LIMIT 1")
+                    db.rows("SELECT section, content_json FROM section_materials LIMIT 1")
                 }
+                // The database is the commit marker. Readers cannot see a partly installed bank.
+                staging.listFiles().orEmpty().filter { imageName.matches(it.name) }.forEach { file ->
+                    Assets.move(file, File(dir, file.name))
+                }
+                Assets.move(stage, database)
+            } finally {
+                staging.deleteRecursively()
             }
-            require(stage.isFile) { "压缩包中没有 SQLite 真题库。" }
-            open(stage).use { db ->
-                db.rawQuery("PRAGMA quick_check(1)", null).use { require(it.moveToFirst() && it.getString(0) == "ok") }
-                require(db.rows("SELECT exam_type FROM papers GROUP BY exam_type").toSet() == setOf("cet4", "cet6", "kaoyan"))
-                db.rows("SELECT uid, options_json, analysis_text, group_key FROM questions LIMIT 1")
-                db.rows("SELECT section, content_json FROM section_materials LIMIT 1")
-            }
-            for ((source, target) in images) Assets.move(source, target)
-            Assets.move(stage, database)
-        } finally {
-            dir.listFiles { file -> file.name.endsWith(".part") }?.forEach { it.delete() }
         }
     }
+
+    fun clear() = synchronized(installLock) {
+        check(!database.exists() || database.delete()) { "无法清理题库。" }
+        dir.listFiles().orEmpty().filter { imageName.matches(it.name) }.forEach { it.delete() }
+    }
+
+    fun size() = dir.listFiles().orEmpty().sumOf { it.length() }
+
     fun list(exam: String): List<PaperHeader> = if (!ready) emptyList() else open(database).use { db ->
         db.read("SELECT id,paper_key,exam_type,year,month,set_no,audio_path FROM papers WHERE exam_type=? ORDER BY year DESC,month DESC,set_no",
             arrayOf(exam)) {
@@ -139,5 +141,8 @@ class PaperBank(context: Context) {
     private fun SQLiteDatabase.rows(sql: String) = read(sql, emptyArray()) { text(0) }
     private fun <T> SQLiteDatabase.read(sql: String, args: Array<String>, map: Cursor.() -> T): List<T> =
         rawQuery(sql, args).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.map()) } }
-    companion object { private val imageName = Regex("[A-Za-z0-9_.-]+\\.(png|jpe?g|gif|webp)", RegexOption.IGNORE_CASE) }
+    companion object {
+        private val installLock = Any()
+        private val imageName = Regex("[A-Za-z0-9_.-]+\\.(png|jpe?g|gif|webp)", RegexOption.IGNORE_CASE)
+    }
 }

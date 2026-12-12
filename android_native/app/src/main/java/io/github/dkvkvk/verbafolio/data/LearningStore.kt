@@ -2,6 +2,9 @@ package io.github.dkvkvk.verbafolio.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import io.github.dkvkvk.verbafolio.BuildConfig
 import io.github.dkvkvk.verbafolio.domain.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -12,22 +15,37 @@ import java.util.UUID
 @Entity(tableName = "learning_snapshot")
 data class SnapshotRow(@PrimaryKey val id: Int = 1, val payload: String)
 
+@Entity(tableName = "exercise")
+data class ExerciseRow(@PrimaryKey val paper: String, val answers: String, val submitted: String) {
+    fun choices() = Json.decodeFromString<Map<String, String>>(answers)
+    fun graded() = Json.decodeFromString<Set<String>>(submitted)
+}
+
 @Dao
 interface SnapshotDao {
     @Query("SELECT * FROM learning_snapshot WHERE id=1") fun observe(): Flow<SnapshotRow?>
     @Query("SELECT * FROM learning_snapshot WHERE id=1") suspend fun read(): SnapshotRow?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun write(row: SnapshotRow)
+    @Query("SELECT * FROM exercise") fun exercises(): Flow<List<ExerciseRow>>
+    @Query("SELECT * FROM exercise WHERE paper=:paper") suspend fun exercise(paper: String): ExerciseRow?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun save(row: ExerciseRow)
 }
 
-@Database(entities = [SnapshotRow::class], version = 1, exportSchema = false)
+@Database(entities = [SnapshotRow::class, ExerciseRow::class], version = 2, exportSchema = false)
 abstract class LearningDatabase : RoomDatabase() { abstract fun snapshots(): SnapshotDao }
 
 class LearningStore(context: Context) {
-    private val database = Room.databaseBuilder(context, LearningDatabase::class.java, "folio-learning.db").build()
+    private val database = Room.databaseBuilder(context, LearningDatabase::class.java, "folio-learning.db")
+        .addMigrations(object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS exercise (paper TEXT NOT NULL PRIMARY KEY, answers TEXT NOT NULL, submitted TEXT NOT NULL)")
+            }
+        }).build()
     private val dao = database.snapshots()
     val prefs = context.getSharedPreferences("folio", Context.MODE_PRIVATE)
     private val device = prefs.getString("replica", null) ?: ("a-" + UUID.randomUUID().toString().replace("-", "").take(22))
         .also { prefs.edit().putString("replica", it).apply() }
+    val exercises = dao.exercises()
     val data = dao.observe().map(::decode)
     private fun decode(row: SnapshotRow?) = row?.let { Json.parseToJsonElement(it.payload).jsonObject } ?: SyncMerge.empty
     suspend fun snapshot() = decode(dao.read())
@@ -39,13 +57,64 @@ class LearningStore(context: Context) {
     suspend fun merge(other: JsonObject) = mutate { SyncMerge.merge(it, other) }
     fun wire(payload: JsonObject) = JsonObject(payload + mapOf(
         "lan_format" to JsonPrimitive(SyncMerge.SNAPSHOT), "client" to JsonPrimitive("android"),
-        "version" to JsonPrimitive("0.1.0"), "user" to JsonPrimitive(""), "updated_at" to JsonPrimitive(System.currentTimeMillis() / 1000)))
+        "version" to JsonPrimitive(BuildConfig.VERSION_NAME), "user" to JsonPrimitive(""), "updated_at" to JsonPrimitive(System.currentTimeMillis() / 1000)))
 
-    suspend fun answer(paper: String, question: Question, choice: String) = append("attempts", buildJsonObject {
-        put("uid", question.uid); put("paper_key", paper); put("q_no", question.number)
-        put("chosen", choice); put("answer", question.answer.orEmpty()); put("is_correct", if (choice == question.answer) 1 else 0)
-        put("submitted_at", stamp())
-    })
+    suspend fun exercise(key: String) = dao.exercise(key)
+    suspend fun saveExercise(key: String, choices: Map<String, String>, graded: Set<String>) =
+        dao.save(ExerciseRow(key, Json.encodeToString(choices), Json.encodeToString(graded)))
+
+    suspend fun submit(paper: Paper, ids: Set<String>, choices: Map<String, String>) = database.withTransaction {
+        val prior = dao.exercise(paper.header.key)?.graded().orEmpty()
+        val newlyGraded = ids - prior
+        if (newlyGraded.isEmpty()) return@withTransaction
+        val questions = paper.parts.filter { it.id in newlyGraded }.flatMap(Part::items)
+        val time = stamp()
+        val attempts = questions.filter { it.options.isNotEmpty() && !it.answer.isNullOrEmpty() }.map { question ->
+            val choice = choices[question.uid].orEmpty()
+            buildJsonObject {
+                put("uid", question.uid); put("paper_key", paper.header.key); put("q_no", question.number)
+                put("chosen", choice); put("answer", question.answer)
+                put("is_correct", if (choice == question.answer) 1 else 0)
+                put("submitted_at", time); put("round_finished", true)
+            }
+        }
+        val mistakes = attempts.filter { it.str("chosen").isNotEmpty() && it.str("chosen") != it.str("answer") }
+            .map { it.str("uid") }.toSet()
+        mutate { payload ->
+            val records = payload.obj("web_records")
+            val mastery = records.rows("mastery").filterNot { it.str("uid") in mistakes } +
+                mistakes.map { uid -> buildJsonObject { put("uid", uid); put("resolved", false); put("updated_at", time) } }
+            val next = JsonObject(records + mapOf(
+                "attempts" to JsonArray(records.rows("attempts") + attempts), "mastery" to JsonArray(mastery)))
+            JsonObject(payload + ("web_records" to next))
+        }
+        saveExercise(paper.header.key, choices, prior + newlyGraded)
+    }
+
+    suspend fun redo(paper: String, question: Question, choice: String) = database.withTransaction {
+        append("attempts", buildJsonObject {
+            put("uid", question.uid); put("paper_key", paper); put("q_no", question.number)
+            put("chosen", choice); put("answer", question.answer)
+            put("is_correct", if (choice == question.answer) 1 else 0)
+            put("submitted_at", stamp()); put("round_finished", true)
+        })
+        mastery(question.uid, choice == question.answer)
+    }
+
+    suspend fun bookmark(key: String, question: Question, active: Boolean) = mutate { payload ->
+        val records = payload.obj("web_records")
+        val kept = records.rows("bookmarks").filterNot { it.str("uid") == question.uid }
+        val rows = if (!active) kept else kept + buildJsonObject {
+            put("uid", question.uid); put("paper_key", key); put("q_no", question.number)
+            put("section", question.section); put("updated_at", stamp())
+        }
+        JsonObject(payload + ("web_records" to JsonObject(records + ("bookmarks" to JsonArray(rows)))))
+    }
+
+    suspend fun editMark(row: JsonObject, note: String, color: String, deleted: Boolean) =
+        append("highlights", JsonObject(row + mapOf("note" to JsonPrimitive(note.take(4000)), "color" to JsonPrimitive(color),
+            "deleted" to JsonPrimitive(deleted), "updated_at" to JsonPrimitive(stamp()))), "id")
+
     suspend fun mastery(uid: String, resolved: Boolean) = append("mastery", buildJsonObject {
         put("uid", uid); put("resolved", resolved); put("updated_at", stamp())
     }, "uid")

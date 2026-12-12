@@ -2,7 +2,7 @@ package io.github.dkvkvk.verbafolio.domain
 
 import java.util.Locale
 
-data class PaperHeader(val id: Long, val key: String, val exam: String, val title: String, val audio: String?)
+data class PaperHeader(val id: Long, val key: String, val exam: String, val title: String, val audio: String?, val count: Int = 0)
 data class Option(val key: String, val label: String)
 data class Question(val uid: String, val number: Int, val section: String, val group: String,
     val type: String, val stem: String, val answer: String?, val explanation: String, val options: List<Option>, val images: List<String> = emptyList())

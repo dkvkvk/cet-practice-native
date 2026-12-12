@@ -73,22 +73,26 @@ fun FolioApp(model: FolioModel) {
     val expanded = width == WindowWidthSizeClass.EXPANDED
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(model) { model.messages.collect { snackbar.showSnackbar(it) } }
-    BackHandler(page != Destination.Today) { model.page.value = Destination.Today }
+    val paper by model.paper.collectAsStateWithLifecycle()
+    val offline by model.offline.collectAsStateWithLifecycle()
+    val immersive = offline || page == Destination.Workbench && paper != null
+    val savedPages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    BackHandler(page != Destination.Today && !immersive) { model.page.value = Destination.Today }
     val icons = listOf(Icons.Default.Home, Icons.AutoMirrored.Filled.List, Icons.Default.Edit, Icons.Default.Refresh, Icons.Default.Settings)
     val body: @Composable () -> Unit = {
-        when (page) {
+        if (offline) OfflinePage(model) else savedPages.SaveableStateProvider(page.name) { when (page) {
             Destination.Today -> Dashboard(model, expanded)
             Destination.Workbench -> Workbench(model, expanded)
             Destination.Words -> WordsPage(model)
             Destination.Review -> ReviewPage(model)
             Destination.Settings -> SettingsPage(model)
-        }
+        } }
     }
     FolioTheme(palette, dark) {
         Scaffold(containerColor = MaterialTheme.colorScheme.background, snackbarHost = { SnackbarHost(snackbar) },
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
-                if (compact) NavigationBar {
+                if (compact && !immersive) NavigationBar {
                     Destination.entries.forEachIndexed { index, item ->
                         NavigationBarItem(page == item, { model.page.value = item },
                             icon = { Icon(icons[index], null) }, label = { Text(item.label) })
@@ -96,14 +100,14 @@ fun FolioApp(model: FolioModel) {
                 }
             }) { padding ->
             Row(Modifier.fillMaxSize().padding(padding)) {
-                if (!compact) NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                if (!compact && !immersive) NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                     Spacer(Modifier.height(12.dp))
                     Destination.entries.forEachIndexed { index, item ->
                         NavigationRailItem(page == item, { model.page.value = item },
                             icon = { Icon(icons[index], null) }, label = { Text(item.label) })
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) { body() }
+                Box(Modifier.weight(1f).fillMaxHeight().imePadding()) { body() }
             }
         }
     }
@@ -219,7 +223,7 @@ private fun ReviewPage(model: FolioModel) {
     androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(PageSpace),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Heading("复习", "整理错题与到期词卡") }
-        item { Button({ model.page.value = Destination.Words }) { Text("开始间隔复习") } }
+        item { Button({ model.reviewDue.value = true; model.page.value = Destination.Words }) { Text("开始间隔复习") } }
         if (mistakes.isEmpty()) item { StudyCard { Text("当前没有待复习的错题。") } }
         items(mistakes.size, key = { mistakes[it].str("uid") }) { index ->
             val row = mistakes[index]

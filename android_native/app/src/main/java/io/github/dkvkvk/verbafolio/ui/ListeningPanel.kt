@@ -32,7 +32,8 @@ internal fun ListeningPanel(model: FolioModel, paper: Paper) {
     val track by model.track.collectAsStateWithLifecycle()
     val nodes by model.nodes.collectAsStateWithLifecycle()
     val cached by model.cached.collectAsStateWithLifecycle()
-    val transfer by model.transfer.collectAsStateWithLifecycle()
+    val jobs by model.library.transfers.collectAsStateWithLifecycle()
+    val transfer = jobs[track?.filename]?.takeIf { it.active }?.percent?.div(100f)
     var player by remember { mutableStateOf<MediaController?>(null) }
     var index by remember(paper.header.key, nodes) { mutableIntStateOf(0) }
     var revision by remember { mutableIntStateOf(0) }
@@ -45,7 +46,7 @@ internal fun ListeningPanel(model: FolioModel, paper: Paper) {
     var b by rememberSaveable(paper.header.key) { mutableLongStateOf(-1L) }
     var speed by rememberSaveable { mutableFloatStateOf(1f) }
     var transcript by rememberSaveable(paper.header.key) { mutableStateOf(false) }
-    val local = remember(paper.header.key, nodes) { cached }
+    val local = cached
     val candidates = remember(local, nodes) { listOfNotNull(local?.let { Uri.fromFile(File(it)).toString() }) + nodes }
     val source = candidates.getOrNull(index)
     DisposableEffect(context) {
@@ -131,7 +132,7 @@ internal fun ListeningPanel(model: FolioModel, paper: Paper) {
                     { Text(value.toString() + "×") })
             }
             if (cached != null) TextButton({}, enabled = false) { Text("已离线缓存") }
-            else if (source != null && track != null) TextButton({ model.cacheAudio(source) }, enabled = transfer == null) {
+            else if (source != null && track != null) TextButton({ model.cacheAudio() }, enabled = transfer == null) {
                 Text(if (transfer == null) "离线缓存本套" else "正在缓存 ${(transfer!! * 100).toInt()}%")
             }
             if (paper.transcript.isNotBlank()) TextButton({ transcript = true }) { Text("听力原文") }

@@ -9,16 +9,18 @@ import io.github.dkvkvk.verbafolio.data.Assets.Companion.copyBounded
 import io.github.dkvkvk.verbafolio.domain.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.io.ByteArrayOutputStream
 
-enum class Destination(val label: String) { Today("今日"), Workbench("研习"), Words("拾词"), Review("复习"), Settings("设置") }
+data class Progress(val count: Int, val complete: Boolean)
+
+enum class Destination(val label: String) { Today("今日"), Workbench("真题"), Words("背词"), Review("复习"), Settings("我的") }
 
 class FolioModel(app: Application) : AndroidViewModel(app) {
     private val resolver = app.contentResolver
     private val store = LearningStore(app)
-    private val prefs = store.prefs
-    val bank = PaperBank(app)
+    internal val prefs = store.prefs
     val assets = Assets(app)
     val archive = store.data.stateIn(viewModelScope, SharingStarted.Eagerly, SyncMerge.empty)
     val page = MutableStateFlow(Destination.Today)
@@ -28,8 +30,28 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     val part = MutableStateFlow("")
     val targetQuestion = MutableStateFlow("")
     val loading = MutableStateFlow(false)
-    val transfer = MutableStateFlow<Float?>(null)
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val repository = PaperRepository(app, assets)
+    val paperProgress = combine(store.exercises, archive) { exercises, payload ->
+        val records = payload.obj("web_records")
+        val tasks = records.rows("compositions").filter { it.num("completed_at") > 0 }.groupBy { it.str("paper_key") }
+        exercises.associate { row ->
+            val count = row.choices().values.count { it.isNotEmpty() } + tasks[row.paper].orEmpty().size
+            row.paper to Progress(count, count == repository.header(row.paper)?.count && row.graded().isNotEmpty())
+        }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    val offline = MutableStateFlow(false)
+    val library = LibraryState(viewModelScope, app, assets, repository) { messages.tryEmit(it) }
+    val opening = MutableStateFlow<PaperHeader?>(null)
+    val failedPaper = MutableStateFlow<PaperHeader?>(null)
+    val imageRevision = MutableStateFlow(0)
+    val graded = MutableStateFlow(emptySet<String>())
+    val redoUid = MutableStateFlow("")
+    val markTarget = MutableStateFlow<Int?>(null)
+    val reviewDue = MutableStateFlow(false)
+    val loadingBook = MutableStateFlow<Book?>(null)
+    val bookProgress = MutableStateFlow(-1f)
+    private val saveLock = kotlinx.coroutines.sync.Mutex()
     val theme = MutableStateFlow(prefs.getString("palette", "paper") ?: "paper")
     val mode = MutableStateFlow(prefs.getString("appearance", "system") ?: "system")
     val scale = MutableStateFlow(prefs.getFloat("reading-scale", 1f))
@@ -52,7 +74,15 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refreshList()
-        loadBook(null)
+        val savedBook = prefs.getString("book-id", "")
+        loadBook(assets.books.find { it.id == savedBook }, personal = savedBook == "personal")
+        viewModelScope.launch(Dispatchers.IO) { runCatching { assets.refreshManifest() } }
+        viewModelScope.launch {
+            library.resources.collect { rows ->
+                val active = track.value ?: return@collect
+                cached.value = if (rows.any { it.id == active.filename && it.ready }) assets.audioFile(active).path else null
+            }
+        }
         viewModelScope.launch {
             archive.collect { payload ->
                 val settings = payload.obj("snapshot").obj("vocab_study").obj("settings")
@@ -79,6 +109,8 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     fun selectExam(value: String) {
         if (value == exam.value) return
         currentLoad?.cancel()
+        opening.value = null
+        failedPaper.value = null
         trackLoad?.cancel()
         paper.value = null; track.value = null; nodes.value = emptyList(); cached.value = null
         exam.value = value
@@ -89,56 +121,86 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     private fun refreshList() {
         val selected = exam.value
         run {
-            val list = withContext(Dispatchers.IO) { bank.list(selected) }
+            val list = withContext(Dispatchers.IO) { repository.list(selected) }
             if (selected == exam.value) papers.value = list
         }
     }
-    fun install(uri: Uri? = null) {
-        if (loading.value) return
-        loading.value = true
-        run {
-            try {
-                withContext(Dispatchers.IO) {
-                    val input = if (uri == null) assets.bankArchive { transfer.value = it }.inputStream()
-                        else resolver.openInputStream(uri) ?: error("无法打开题库文件。")
-                    bank.install(input)
-                }
-                refreshList()
-                messages.tryEmit("题库已安装，可断网使用。")
-            } finally { transfer.value = null; loading.value = false }
-        }
-    }
-    fun open(header: PaperHeader, uid: String = "") {
+    private var returnTo = Destination.Workbench
+    fun closePaper() {
         currentLoad?.cancel()
+        trackLoad?.cancel()
+        opening.value = null
+        failedPaper.value = null
+        paper.value = null
+        redoUid.value = ""
+        page.value = returnTo
+        returnTo = Destination.Workbench
+    }
+
+    fun open(header: PaperHeader, uid: String = "", redo: Boolean = false, offset: Int? = null) {
+        currentLoad?.cancel()
+        if (page.value != Destination.Workbench) returnTo = page.value
+        selectExam(header.exam)
         page.value = Destination.Workbench
+        opening.value = header
+        failedPaper.value = null
+        paper.value = null
         currentLoad = run {
-            val loaded = withContext(Dispatchers.IO) { bank.paper(header) }
-            paper.value = loaded
-            lastPaper.value = header.key
-            prefs.edit().putString("paper", header.key).putString("paper-exam", header.exam).apply()
-            val requested = loaded.parts.find { section -> section.items.any { it.uid == uid } }?.id
-            val saved = prefs.getString("part-" + header.key, "")
-            choosePart(requested ?: loaded.parts.find { it.id == saved }?.id.orEmpty().ifBlank { loaded.parts.first().id })
-            targetQuestion.value = uid
-            resolveAudio()
+            try {
+                val loaded = withContext(Dispatchers.IO) { repository.open(header.key) }
+                val exercise = saveLock.withLock { store.exercise(header.key) }
+                val requested = loaded.parts.find { section ->
+                    if (offset != null) section.passages.any { offset in it.offset until it.offset + it.text.length }
+                    else section.items.any { it.uid == uid }
+                }
+                val saved = prefs.getString("part-" + header.key, "")
+                val active = requested ?: loaded.parts.find { it.id == saved } ?: loaded.parts.first()
+                draftChoices.value = exercise?.choices() ?: archive.value.obj("web_records").rows("attempts")
+                    .filter { it.str("paper_key") == header.key }.sortedBy { it.num("submitted_at") }
+                    .associate { it.str("uid") to it.str("chosen") }
+                graded.value = exercise?.graded().orEmpty()
+                targetQuestion.value = uid
+                redoUid.value = if (redo) uid else ""
+                markTarget.value = offset
+                part.value = active.id
+                paper.value = loaded
+                lastPaper.value = header.key
+                prefs.edit().putString("paper", header.key).putString("paper-exam", header.exam)
+                    .putString("part-" + header.key, active.id).apply()
+                resolveAudio()
+                opening.value = null
+                try {
+                    withContext(Dispatchers.IO) { repository.cacheFigures(loaded) }
+                } catch (error: CancellationException) { throw error }
+                catch (_: Exception) { messages.tryEmit("题图尚未下载完成，点图可重试。") }
+                imageRevision.value++
+                library.refresh()
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) { failedPaper.value = header }
+            finally { if (isActive) opening.value = null }
         }
     }
+
+    fun retryImages() = run {
+        val current = paper.value ?: return@run
+        withContext(Dispatchers.IO) { repository.cacheFigures(current) }
+        imageRevision.value++
+        library.refresh()
+    }
+
     fun resumePaper() {
-        val previousExam = prefs.getString("paper-exam", exam.value) ?: exam.value
-        if (previousExam != exam.value) selectExam(previousExam)
-        page.value = Destination.Workbench
         val key = lastPaper.value
-        if (key.isNotBlank()) run {
-            withContext(Dispatchers.IO) { bank.list(previousExam).find { it.key == key } }?.let { open(it) }
-        }
+        if (key.isEmpty()) page.value = Destination.Workbench
+        else run { withContext(Dispatchers.IO) { repository.header(key) }?.let { open(it) } }
     }
-    fun openWrong(row: JsonObject) = run {
+
+    fun openWrong(row: JsonObject, redo: Boolean = false, highlight: Boolean = false) = run {
         val key = row.str("paper_key").ifBlank { row.str("uid").substringBefore(':') }
-        val type = when { key.startsWith("cet4-") -> "cet4"; key.contains("-kaoyan-") -> "kaoyan"; else -> "cet6" }
-        val found = withContext(Dispatchers.IO) { bank.list(type).find { it.key == key } }
-        if (found == null) messages.tryEmit("请先安装对应试卷。")
-        else { selectExam(type); open(found, row.str("uid")) }
+        val found = withContext(Dispatchers.IO) { repository.header(key) }
+        if (found == null) messages.tryEmit("找不到对应的真题。")
+        else open(found, row.str("uid"), redo, if (highlight) row.num("start").toInt() else null)
     }
+
     fun choosePart(id: String) {
         part.value = id
         paper.value?.let { prefs.edit().putString("part-" + it.header.key, id).apply() }
@@ -157,27 +219,63 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun cacheAudio(source: String) {
+    fun cacheAudio() {
         val selected = track.value ?: return
-        if (transfer.value != null) return
-        transfer.value = 0f
-        run {
-            try {
-                val file = withContext(Dispatchers.IO) { assets.saveAudio(selected, source) { transfer.value = it } }
-                if (track.value == selected) cached.value = file.path
-                messages.tryEmit("本套听力已离线缓存。")
-            } finally { transfer.value = null }
-        }
+        library.download(listOf(Resource(selected.filename, paper.value?.header?.title ?: "听力", selected.bytes)))
     }
+
+    private fun saveExercise(current: Paper) {
+        val answers = draftChoices.value
+        val submitted = graded.value
+        run { saveLock.withLock { store.saveExercise(current.header.key, answers, submitted) } }
+    }
+
     fun answer(question: Question, choice: String) {
         val current = paper.value ?: return
-        val saved = archive.value.obj("web_records").rows("attempts").associate { it.str("uid") to it.str("chosen") }
-        val selected = saved + draftChoices.value
-        if (question.type == "blank" && current.parts.find { question in it.items }?.items.orEmpty()
-            .any { it.uid != question.uid && selected[it.uid] == choice }) return
-        draftChoices.value = draftChoices.value + (question.uid to choice)
-        run { store.answer(current.header.key, question, choice) }
+        val section = current.parts.first { question in it.items }
+        if (section.id in graded.value) return
+        val selected = draftChoices.value
+        if (question.type == "blank" && section.items.any { it.uid != question.uid && selected[it.uid] == choice }) {
+            messages.tryEmit("这个词已被使用，请先取消原来的选择。")
+            return
+        }
+        draftChoices.value = if (selected[question.uid] == choice) selected - question.uid
+            else selected + (question.uid to choice)
+        saveExercise(current)
     }
+
+    fun submit(ids: Set<String>) {
+        val current = paper.value ?: return
+        val answers = draftChoices.value
+        run {
+            saveLock.withLock {
+                store.submit(current, ids, answers)
+                if (paper.value === current) graded.value += ids
+            }
+        }
+    }
+
+    fun restart(section: Part) {
+        val current = paper.value ?: return
+        draftChoices.value -= section.items.map(Question::uid).toSet()
+        graded.value -= section.id
+        saveExercise(current)
+    }
+
+    fun redo(question: Question, choice: String) {
+        val key = paper.value?.header?.key ?: return
+        run { store.redo(key, question, choice) }
+    }
+
+    fun bookmark(question: Question, active: Boolean) {
+        val key = paper.value?.header?.key ?: return
+        run { store.bookmark(key, question, active) }
+    }
+
+    fun editMark(row: JsonObject, note: String, color: String, deleted: Boolean) {
+        run { store.editMark(row, note, color, deleted) }
+    }
+
     fun resolveWrong(uid: String) { run { store.mastery(uid, true) } }
     fun saveDraft(question: Question, text: String, checks: Set<Int>, done: Boolean = false) {
         val header = paper.value?.header ?: return
@@ -207,10 +305,13 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     }
     fun loadBook(selection: Book?, personal: Boolean = false) {
         libraryLoad?.cancel()
+        loadingBook.value = selection
+        bookProgress.value = -1f
         libraryLoad = run {
+            try {
             val words = withContext(Dispatchers.IO) {
                 if (personal) archive.value.obj("snapshot").rows("vocabulary").map { Word(it.str("term"), it.str("meaning"), it.str("usphone"), it.str("ukphone")) }
-                else if (selection != null) assets.dictionary(selection)
+                else if (selection != null) assets.dictionary(selection) { ensureActive(); bookProgress.value = it }
                 else assets.asset("words.tsv").lineSequence().mapNotNull { line ->
                     val fields = line.split('\t')
                     fields.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Word(it, fields.getOrElse(1) { "" },
@@ -218,7 +319,10 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
                 }.toList()
             }
             bookWords.value = words; bookTitle.value = if (personal) "个人生词本" else selection?.name ?: "核心词表"
-            book.value = selection?.id ?: "wordbook"
+            book.value = if (personal) "personal" else selection?.id ?: "wordbook"
+            prefs.edit().putString("book-id", book.value).apply()
+            library.refresh()
+            } finally { if (isActive) loadingBook.value = null }
         }
     }
     fun review(word: Word, known: Boolean, strokes: Int = 0, errors: Int = 0, dueReview: Boolean = false) {

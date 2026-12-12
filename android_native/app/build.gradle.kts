@@ -9,6 +9,7 @@ plugins {
 val studyAssets = tasks.register<Copy>("collectStudyAssets") {
     from(rootProject.file("../qt_desktop/assets/words.tsv"))
     from(rootProject.file("../web")) { include("listening-manifest.json", "dicts-catalog.json") }
+    from(rootProject.file("../frontend/src")) { include("cet4ListeningCues.json", "cet6ListeningCues.json") }
     into(layout.buildDirectory.dir("generated/studyAssets"))
 }
 
@@ -20,9 +21,9 @@ android {
         minSdk = 26
         targetSdk = 35
         // Keep repeated CI builds of the same version installable in order.
-        versionCode = 30600 + providers.environmentVariable("VERBA_ANDROID_BUILD_NUMBER")
+        versionCode = 30700 + providers.environmentVariable("VERBA_ANDROID_BUILD_NUMBER")
             .map { it.toInt() }.getOrElse(0)
-        versionName = "3.6.0"
+        versionName = "3.7.0"
     }
     buildTypes.getByName("release") { ndk.abiFilters += "arm64-v8a" }
     val signingValues = listOf("ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD",
@@ -40,7 +41,17 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        all {
+            it.maxHeapSize = "3g"
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        }
+    }
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/studyAssets"))
 }
 
@@ -63,5 +74,11 @@ dependencies {
     implementation("androidx.media3:media3-session:1.6.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
+    implementation("androidx.lifecycle:lifecycle-process:2.9.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

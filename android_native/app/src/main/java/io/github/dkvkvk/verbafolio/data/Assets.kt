@@ -1,8 +1,7 @@
 package io.github.dkvkvk.verbafolio.data
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import java.util.concurrent.CancellationException
 import io.github.dkvkvk.verbafolio.domain.str
 import io.github.dkvkvk.verbafolio.domain.Word
 import kotlinx.serialization.Serializable
@@ -24,7 +23,24 @@ data class TrackManifest(val version: Int, val tracks: Map<String, Track>, val d
     fun find(path: String?): Track? = tracks[path?.replace('\\', '/')]
 }
 @Serializable
-data class Book(val id: String, val name: String, val length: Int, val url: String)
+data class Book(val id: String, val name: String, val length: Int, val url: String) {
+    // Uncompressed JSON sizes at the pinned dictionary revision, for offline estimates.
+    val bytes: Long get() = when (id) {
+        "CET4_T" -> 499501L
+        "CET6_T" -> 481442L
+        "KaoYan_3_T" -> 694848L
+        "KaoYan_2024" -> 786996L
+        "xinghuoqiaoji_4" -> 551289L
+        "xinghuoqiaoji_6" -> 1620008L
+        "Level4luan_2_T" -> 832667L
+        "Level8luan_2_T" -> 2513478L
+        "IELTS_3_T" -> 676470L
+        "TOEFL_3_T" -> 814216L
+        "Oxford5000" -> 3826372L
+        "common5000" -> 600325L
+        else -> 0L
+    }
+}
 
 object Sources {
     const val PAGES = "https://dkvkvk.github.io/verba-folio/"
@@ -52,28 +68,40 @@ object Sources {
     }
 }
 
-class Assets(private val context: Context) {
+class Assets(
+    private val context: Context,
+    private val http: OkHttpClient = OkHttpClient.Builder().connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS).followSslRedirects(false).build()
+) {
     val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder().connectTimeout(7, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS).build()
+    private val smallRequests = http.newBuilder().callTimeout(18, TimeUnit.SECONDS).build()
     private val cache = File(context.filesDir, "study-assets").also { it.mkdirs() }
-    val manifest: TrackManifest by lazy {
-        val saved = File(cache, "listening-manifest.json")
-        val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        val validated = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        fun parseManifest(raw: String) = json.decodeFromString<TrackManifest>(raw)
-            .also { require(it.version == 1 && it.tracks.size == 76) }
-        val remote = if (validated) runCatching {
-            val raw = read(Sources.PAGES + "listening-manifest.json", 512 * 1024).decodeToString()
-            parseManifest(raw).also { move(File(saved.path + ".part").apply { writeText(raw) }, saved) }
-        }.getOrNull() else null
-        remote ?: runCatching { parseManifest(saved.readText()) }.getOrNull() ?: parseManifest(asset("listening-manifest.json"))
+    private fun parseManifest(raw: String): TrackManifest {
+        val parsed = json.decodeFromString<TrackManifest>(raw)
+        val embedded = json.decodeFromString<TrackManifest>(asset("listening-manifest.json"))
+        require(parsed.version == 1 && parsed.tracks == embedded.tracks)
+        return parsed
     }
+    private val manifestFile = File(cache, "listening-manifest.json")
+    @Volatile private var updatedManifest: TrackManifest? = null
+    private val initialManifest by lazy {
+        runCatching { parseManifest(manifestFile.readText()) }.getOrElse {
+            json.decodeFromString<TrackManifest>(asset("listening-manifest.json"))
+        }
+    }
+    val manifest: TrackManifest get() = updatedManifest ?: initialManifest
+
+    fun refreshManifest() {
+        if (System.currentTimeMillis() - manifestFile.lastModified() < TimeUnit.DAYS.toMillis(1)) return
+        val raw = read(Sources.PAGES + "listening-manifest.json", 512 * 1024)
+        updatedManifest = parseManifest(raw.decodeToString())
+        writeAtomic(manifestFile, raw)
+    }
+
     val books by lazy { json.decodeFromString<List<Book>>(asset("dicts-catalog.json")) }
     fun asset(name: String): String = context.assets.open(name).bufferedReader().use { it.readText() }
     fun cachedAudio(track: Track): File? = audioFile(track).takeIf { it.isFile && it.length() == track.bytes }
-    private fun audioFile(track: Track): File {
+    internal fun audioFile(track: Track): File {
         require(Regex("[a-z0-9-]+\\.m4a").matches(track.filename) && Regex("[a-f0-9]{64}").matches(track.sha256))
         return File(cache, track.sha256 + "-" + track.filename)
     }
@@ -94,13 +122,16 @@ class Assets(private val context: Context) {
         val encoded = java.net.URLEncoder.encode(normalized, "UTF-8")
         val bytes = read("https://dict.youdao.com/dictvoice?audio=$encoded&type=2", 512 * 1024)
         require(bytes.size >= 100)
-        val temporary = File(file.path + ".part").apply { writeBytes(bytes) }
-        move(temporary, file)
+        writeAtomic(file, bytes)
         return file
     }
-    fun dictionary(book: Book): List<Word> {
+    val bankFile get() = File(cache, BANK_NAME)
+    fun dictionaryFile(book: Book) = File(cache, "dict-" + book.id + ".json")
+    fun voices() = cache.listFiles().orEmpty().filter { it.name.startsWith("word-") && it.extension == "mp3" }
+
+    fun dictionary(book: Book, progress: (Float) -> Unit = {}): List<Word> {
         require(Regex("[A-Za-z0-9_-]+").matches(book.id))
-        val file = File(cache, "dict-" + book.id + ".json")
+        val file = dictionaryFile(book)
         fun parse(raw: String): List<Word> =
             Json.parseToJsonElement(raw).jsonArray.mapNotNull { entry ->
                 val row = entry.jsonObject
@@ -116,26 +147,31 @@ class Assets(private val context: Context) {
         val cdn = "https://cdn.jsdelivr.net/gh/RealKai42/qwerty-learner@" + parts[2] + "/public/dicts/" + book.id + ".json"
         for (url in listOf(Sources.PAGES + "content/dicts/" + book.id + ".json", book.url, cdn)) {
             try {
-                val raw = read(url, 12 * 1024 * 1024).decodeToString().removePrefix("\uFEFF")
+                val raw = read(url, 12 * 1024 * 1024, progress).decodeToString().removePrefix("\uFEFF")
                 val parsed = parse(raw)
-                val part = File(file.path + ".part").apply { writeText(raw) }
-                move(part, file)
+                writeAtomic(file, raw.encodeToByteArray())
                 return parsed
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (_: Exception) { /* Try the next source. */ }
         }
         error("词书暂时无法加载，请联网后重试。")
     }
 
-    private fun read(url: String, max: Int): ByteArray {
+    internal fun read(url: String, max: Int, progress: (Float) -> Unit = {}): ByteArray {
         Sources.https(url)
-        return http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+        return smallRequests.newCall(Request.Builder().url(url).build()).execute().use { response ->
             check(response.isSuccessful)
             val buffer = java.io.ByteArrayOutputStream()
-            response.body!!.byteStream().copyBounded(buffer, max.toLong())
+            val body = checkNotNull(response.body)
+            val length = body.contentLength()
+            body.byteStream().copyBounded(buffer, max.toLong()) {
+                progress(if (length > 0) (it.toFloat() / length).coerceAtMost(1f) else -1f)
+            }
             buffer.toByteArray()
         }
     }
-    private fun download(file: File, urls: List<String>, size: Long, hash: String, progress: (Float) -> Unit): File {
+    internal fun download(file: File, urls: List<String>, size: Long, hash: String, progress: (Float) -> Unit): File {
         if (file.isFile && file.length() == size && sha256(file) == hash) return file
         val part = File(file.path + ".part")
         if (part.length() == size && sha256(part) == hash) { move(part, file); return file }
@@ -144,13 +180,18 @@ class Assets(private val context: Context) {
         for (url in urls) {
             try {
                 Sources.https(url)
+                if (part.length() >= size) part.delete()
                 val offset = part.length()
+                check(file.parentFile!!.usableSpace > size - offset) { "存储空间不足。" }
                 val request = Request.Builder().url(url).header("Accept-Encoding", "identity")
                 if (offset > 0) request.header("Range", "bytes=$offset-")
                 http.newCall(request.build()).execute().use { response ->
                     val append = response.code == 206 && response.header("Content-Range")?.startsWith("bytes $offset-") == true
                     check(response.code == 200 || append) { "下载响应无效。" }
+                    check(response.header("Content-Type")?.contains("text/html") != true)
                     val already = if (append) offset else 0L
+                    val length = response.body?.contentLength() ?: -1L
+                    check(length <= 0 || length == size - already) { "响应大小不匹配。" }
                     java.io.FileOutputStream(part, append).use { output ->
                         response.body!!.byteStream().copyBounded(output, size - already) {
                             progress((already + it).toFloat() / size.coerceAtLeast(1))
@@ -161,7 +202,13 @@ class Assets(private val context: Context) {
                     if (sha256(part) == hash) { move(part, file); return file }
                     part.delete()
                 }
-            } catch (error: Exception) { failure = error }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (error.message == "存储空间不足。") throw error
+                if (error is IllegalArgumentException) part.delete()
+                failure = error
+            }
         }
         throw IllegalStateException("下载未完成，可重试或选择本地素材。", failure)
     }
@@ -169,6 +216,14 @@ class Assets(private val context: Context) {
         const val BANK_NAME = "cet-question-bank-v1.5.0.zip"
         const val BANK_SIZE = 29_740_142L
         const val BANK_HASH = "df22ad30d792bbf79d9b4db9b84a49571b7930663e50cfb380df3834d11e07cc"
+        fun writeAtomic(file: File, bytes: ByteArray) {
+            val temp = File.createTempFile("incoming-", ".part", file.parentFile)
+            try {
+                temp.writeBytes(bytes)
+                move(temp, file)
+            } finally { temp.delete() }
+        }
+
         fun move(from: File, to: File) {
             Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         }
