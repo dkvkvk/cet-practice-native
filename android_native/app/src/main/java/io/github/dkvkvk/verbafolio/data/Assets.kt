@@ -136,18 +136,46 @@ class Assets(
     fun dictionaryFile(book: Book) = File(cache, "dict-" + book.id + ".json")
     fun voices() = cache.listFiles().orEmpty().filter { it.name.startsWith("word-") && it.extension == "mp3" }
 
+    val coreWords by lazy {
+        asset("words.tsv").lineSequence().mapNotNull { line ->
+            val fields = line.split('\t')
+            fields.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Word(it, fields.getOrElse(1) { "" },
+                fields.getOrElse(2) { "" }, fields.getOrElse(3) { "" }) }
+        }.toList()
+    }
+
+    // Reading and offline review must never trigger a silent dictionary download.
+    @Volatile private var lookupCache: Pair<List<Long>, Map<String, Word>>? = null
+    @Synchronized
+    fun localDictionary(): Map<String, Word> {
+        val files = books.map { dictionaryFile(it).lastModified() }
+        lookupCache?.let { if (it.first == files) return it.second }
+        val index = mutableMapOf<String, Word>()
+        fun add(words: List<Word>) {
+            words.forEach { word -> index.putIfAbsent(io.github.dkvkvk.verbafolio.domain.Practice.wordKey(word.term), word) }
+        }
+        add(coreWords)
+        books.filter { dictionaryFile(it).isFile }.forEach { book ->
+            runCatching { add(parseDictionary(book, dictionaryFile(book).readText())) }
+        }
+        lookupCache = files to index
+        return index
+    }
+
+    private fun parseDictionary(book: Book, raw: String): List<Word> =
+        Json.parseToJsonElement(raw).jsonArray.mapNotNull { entry ->
+            val row = entry.jsonObject
+            val name = row.str("name").ifBlank { row.str("word") }
+            val trans = row["trans"]
+            val meaning = if (trans is JsonArray) trans.filterIsInstance<JsonPrimitive>().joinToString("；") { it.content } else row.str("trans")
+            name.takeIf { it.isNotBlank() }?.let { Word(it, meaning, row.str("usphone"), row.str("ukphone")) }
+        }.also { require(it.size == book.length) { "词书条数校验失败。" } }
+
     fun dictionary(book: Book, progress: (Float) -> Unit = {}): List<Word> {
         require(Regex("[A-Za-z0-9_-]+").matches(book.id))
         val file = dictionaryFile(book)
-        fun parse(raw: String): List<Word> =
-            Json.parseToJsonElement(raw).jsonArray.mapNotNull { entry ->
-                val row = entry.jsonObject
-                val name = row.str("name").ifBlank { row.str("word") }
-                val trans = row["trans"]
-                val meaning = if (trans is JsonArray) trans.filterIsInstance<JsonPrimitive>().joinToString("；") { it.content } else row.str("trans")
-                name.takeIf { it.isNotBlank() }?.let { Word(it, meaning, row.str("usphone"), row.str("ukphone")) }
-            }.also { require(it.size == book.length) { "词书条数校验失败。" } }
-        if (file.isFile) runCatching { return parse(file.readText()) }
+        if (file.isFile) runCatching { return parseDictionary(book, file.readText()) }
+            .onFailure { file.delete() }
         val upstream = Sources.https(book.url)
         val parts = upstream.path.trimStart('/').split('/')
         require(upstream.host == "raw.githubusercontent.com" && parts.size == 6 && parts.take(2) == listOf("RealKai42", "qwerty-learner"))
@@ -155,7 +183,7 @@ class Assets(
         for (url in listOf(Sources.PAGES + "content/dicts/" + book.id + ".json", book.url, cdn)) {
             try {
                 val raw = read(url, 12 * 1024 * 1024, progress).decodeToString().removePrefix("\uFEFF")
-                val parsed = parse(raw)
+                val parsed = parseDictionary(book, raw)
                 writeAtomic(file, raw.encodeToByteArray())
                 return parsed
             } catch (cancel: CancellationException) {

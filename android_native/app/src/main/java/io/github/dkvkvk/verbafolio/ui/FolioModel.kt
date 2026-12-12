@@ -48,14 +48,18 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     val graded = MutableStateFlow(emptySet<String>())
     val redoUid = MutableStateFlow("")
     val markTarget = MutableStateFlow<Int?>(null)
-    val reviewDue = MutableStateFlow(false)
+    val studyRequest = MutableStateFlow("")
+    val bookFailure = MutableStateFlow<Book?>(null)
+    val reviewing = MutableStateFlow(false)
+    var focusedUid = ""
+    val submitting = MutableStateFlow(false)
     val loadingBook = MutableStateFlow<Book?>(null)
     val bookProgress = MutableStateFlow(-1f)
     private val saveLock = kotlinx.coroutines.sync.Mutex()
     val theme = MutableStateFlow(prefs.getString("palette", "paper") ?: "paper")
     val mode = MutableStateFlow(prefs.getString("appearance", "system") ?: "system")
     val scale = MutableStateFlow(prefs.getFloat("reading-scale", 1f))
-    val book = MutableStateFlow("wordbook")
+    val book = MutableStateFlow(Vocabulary.CORE)
     val bookWords = MutableStateFlow(emptyList<Word>())
     val bookTitle = MutableStateFlow("核心词表")
     val countdown = MutableStateFlow(prefs.getString("exam-date-${exam.value}", "") ?: "")
@@ -78,7 +82,8 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshList()
         val savedBook = prefs.getString("book-id", "")
-        loadBook(assets.books.find { it.id == savedBook }, personal = savedBook == "personal")
+        viewModelScope.launch { val core = withContext(Dispatchers.IO) { assets.coreWords }; if (bookWords.value.isEmpty()) bookWords.value = core }
+        assets.books.find { it.id == savedBook && assets.dictionaryFile(it).isFile }?.let { loadBook(it) }
         viewModelScope.launch(Dispatchers.IO) { runCatching { assets.refreshManifest() } }
         viewModelScope.launch {
             library.resources.collect { rows ->
@@ -171,6 +176,7 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
                     .filter { it.str("paper_key") == header.key }.sortedBy { it.num("submitted_at") }
                     .associate { it.str("uid") to it.str("chosen") }
                 graded.value = exercise?.graded().orEmpty()
+                focusedUid = ""
                 targetQuestion.value = uid
                 redoUid.value = if (redo) uid else ""
                 markTarget.value = offset
@@ -263,7 +269,7 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     fun answer(question: Question, choice: String) {
         val current = paper.value ?: return
         val section = current.parts.first { question in it.items }
-        if (section.id in graded.value) return
+        if (submitting.value || section.id in graded.value) return
         val selected = draftChoices.value
         if (question.type == "blank" && section.items.any { it.uid != question.uid && selected[it.uid] == choice }) {
             messages.tryEmit("这个词已被使用，请先取消原来的选择。")
@@ -276,16 +282,21 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
 
     fun submit(ids: Set<String>) {
         val current = paper.value ?: return
+        if (submitting.value) return
         val answers = draftChoices.value
+        submitting.value = true
         run {
-            saveLock.withLock {
-                store.submit(current, ids, answers)
-                if (paper.value === current) graded.value += ids
-            }
+            try {
+                saveLock.withLock {
+                    store.submit(current, ids, answers)
+                    if (paper.value === current) graded.value += ids
+                }
+            } finally { submitting.value = false }
         }
     }
 
     fun restart(section: Part) {
+        if (submitting.value) return
         val current = paper.value ?: return
         draftChoices.value -= section.items.map(Question::uid).toSet()
         graded.value -= section.id
@@ -306,7 +317,7 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
         run { store.editMark(row, note, color, deleted) }
     }
 
-    fun resolveWrong(uid: String) { run { store.mastery(uid, true) } }
+    fun resolveWrong(uid: String, mastered: Boolean = true) { run { store.mastery(uid, mastered) } }
     fun saveDraft(question: Question, text: String, checks: Set<Int>, done: Boolean = false) {
         val header = paper.value?.header ?: return
         pendingDrafts.remove(question.uid)?.cancel()
@@ -317,47 +328,82 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
         if (from >= to || to > passage.text.length || to - from > 8000) return
         run { store.highlight(key, passage.offset + from, passage.offset + to, passage.text.substring(from, to), color, note, target) }
     }
-    fun lookup(term: String): String {
+    suspend fun lookup(term: String): Word = withContext(Dispatchers.IO) {
         val key = Practice.wordKey(term)
-        val personal = archive.value.obj("snapshot").rows("vocabulary").find { Practice.wordKey(it.str("term")) == key }
-        return personal?.str("meaning")?.ifBlank { null }
-            ?: bookWords.value.find { Practice.wordKey(it.term) == key }?.meaning.orEmpty()
+        val personal = archive.value.obj("snapshot").rows("vocabulary").find { Practice.wordKey(it.str("term")) == key }?.word()
+        personal?.takeIf { it.meaning.isNotBlank() }
+            ?: bookWords.value.find { Practice.wordKey(it.term) == key }
+            ?: assets.localDictionary()[key]
+            ?: personal ?: Word(term.trim(), "")
     }
+
     fun collect(term: String, sentence: String = "") {
-        if (term.isBlank()) return
+        val clean = term.trim().replace(Regex("\\s+"), " ")
+        if (clean.isEmpty() || clean.length > 160 || clean.none { it.isLetter() }) {
+            messages.tryEmit("请选择 160 字以内的词或短语。")
+            return
+        }
         val header = paper.value?.header
         val section = paper.value?.parts?.find { it.id == part.value }
         val source = if (header != null && sentence.isNotBlank()) buildJsonObject {
-            put("paper_key", header.key); put("uid", section?.items?.firstOrNull()?.uid ?: header.key)
+            val uid = section?.items?.find { it.uid == focusedUid }?.uid ?: section?.items?.firstOrNull()?.uid
+            put("paper_key", header.key); put("uid", uid ?: header.key)
             put("title", header.title); put("sentence", sentence.take(800)); put("section", section?.type ?: "reading")
+            if (section?.type == "listening") put("audio_pos", player.state.value.position / 1000.0)
         } else null
-        run { store.collect(Word(term.trim().take(160), lookup(term)), source); messages.tryEmit("已收入个人词本。") }
+        run {
+            store.collect(lookup(clean), source)
+            messages.tryEmit("已收入个人词本。")
+        }
     }
-    fun loadBook(selection: Book?, personal: Boolean = false) {
+
+    fun loadBook(selection: Book?) {
         libraryLoad?.cancel()
         loadingBook.value = selection
+        bookFailure.value = null
         bookProgress.value = -1f
         libraryLoad = run {
             try {
-            val words = withContext(Dispatchers.IO) {
-                if (personal) archive.value.obj("snapshot").rows("vocabulary").map { Word(it.str("term"), it.str("meaning"), it.str("usphone"), it.str("ukphone")) }
-                else if (selection != null) assets.dictionary(selection) { ensureActive(); bookProgress.value = it }
-                else assets.asset("words.tsv").lineSequence().mapNotNull { line ->
-                    val fields = line.split('\t')
-                    fields.firstOrNull()?.takeIf { it.isNotBlank() }?.let { Word(it, fields.getOrElse(1) { "" },
-                        fields.getOrElse(2) { "" }, fields.getOrElse(3) { "" }) }
-                }.toList()
-            }
-            bookWords.value = words; bookTitle.value = if (personal) "个人生词本" else selection?.name ?: "核心词表"
-            book.value = if (personal) "personal" else selection?.id ?: "wordbook"
-            prefs.edit().putString("book-id", book.value).apply()
-            library.refresh()
-            } finally { if (isActive) loadingBook.value = null }
+                val words = withContext(Dispatchers.IO) {
+                    if (selection != null) assets.dictionary(selection) { ensureActive(); bookProgress.value = it }
+                    else assets.coreWords
+                }
+                bookWords.value = words
+                bookTitle.value = selection?.name ?: "核心词表"
+                book.value = selection?.id ?: Vocabulary.CORE
+                prefs.edit().putString("book-id", book.value).apply()
+                library.refresh()
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { bookFailure.value = selection; report(error) }
+            finally { if (isActive) loadingBook.value = null }
         }
     }
-    fun review(word: Word, known: Boolean, strokes: Int = 0, errors: Int = 0, dueReview: Boolean = false) {
-        run { store.review(word, known, book.value, strokes, errors, dueReview) }
+
+    fun cancelBook() {
+        libraryLoad?.cancel()
+        loadingBook.value = null
+        bookFailure.value = null
     }
+
+    fun startWords(mode: String = "") {
+        studyRequest.value = mode.ifBlank { "继续" }
+        page.value = Destination.Words
+    }
+
+    fun chapter(id: String, value: Int) { run { store.chapter(id, value) } }
+    fun editWord(term: String, meaning: String, tags: List<String>) { run { store.updateWord(term, meaning, tags) } }
+
+    fun review(word: Word, known: Boolean, strokes: Int, diff: Difference?, mode: String) {
+        if (reviewing.value) return
+        val due = mode == "到期" || mode == "错词"
+        val id = if (due) Vocabulary.PERSONAL else book.value
+        reviewing.value = true
+        run {
+            try { store.review(word, known, id, strokes, diff, due, mode == "错词") }
+            finally { reviewing.value = false }
+        }
+    }
+
     fun date(value: String) {
         countdown.value = value; prefs.edit().putString("exam-date-${exam.value}", value).apply()
         run { store.setting("exam_date", JsonPrimitive(value)); store.setting("exam_target", JsonPrimitive(if (exam.value == "kaoyan") "kaoyan1" else exam.value)) }

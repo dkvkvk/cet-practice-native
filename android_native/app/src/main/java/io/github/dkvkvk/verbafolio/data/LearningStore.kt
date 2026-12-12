@@ -8,6 +8,8 @@ import io.github.dkvkvk.verbafolio.BuildConfig
 import io.github.dkvkvk.verbafolio.domain.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.*
 import java.time.LocalDate
 import java.util.UUID
@@ -46,7 +48,7 @@ class LearningStore(context: Context) {
     private val device = prefs.getString("replica", null) ?: ("a-" + UUID.randomUUID().toString().replace("-", "").take(22))
         .also { prefs.edit().putString("replica", it).apply() }
     val exercises = dao.exercises()
-    val data = dao.observe().map(::decode)
+    val data = dao.observe().map(::decode).flowOn(Dispatchers.Default)
     private fun decode(row: SnapshotRow?) = row?.let { Json.parseToJsonElement(it.payload).jsonObject } ?: SyncMerge.empty
     suspend fun snapshot() = decode(dao.read())
     private suspend fun mutate(change: (JsonObject) -> JsonObject) = database.withTransaction {
@@ -72,7 +74,7 @@ class LearningStore(context: Context) {
         val attempts = questions.filter { it.options.isNotEmpty() && !it.answer.isNullOrEmpty() }.map { question ->
             val choice = choices[question.uid].orEmpty()
             buildJsonObject {
-                put("uid", question.uid); put("paper_key", paper.header.key); put("q_no", question.number)
+                put("uid", question.uid); put("paper_key", paper.header.key); put("q_no", question.number); put("stem", question.stem.take(200))
                 put("chosen", choice); put("answer", question.answer)
                 put("is_correct", if (choice == question.answer) 1 else 0)
                 put("submitted_at", time); put("round_finished", true)
@@ -93,7 +95,7 @@ class LearningStore(context: Context) {
 
     suspend fun redo(paper: String, question: Question, choice: String) = database.withTransaction {
         append("attempts", buildJsonObject {
-            put("uid", question.uid); put("paper_key", paper); put("q_no", question.number)
+            put("uid", question.uid); put("paper_key", paper); put("q_no", question.number); put("stem", question.stem.take(200))
             put("chosen", choice); put("answer", question.answer)
             put("is_correct", if (choice == question.answer) 1 else 0)
             put("submitted_at", stamp()); put("round_finished", true)
@@ -105,7 +107,7 @@ class LearningStore(context: Context) {
         val records = payload.obj("web_records")
         val kept = records.rows("bookmarks").filterNot { it.str("uid") == question.uid }
         val rows = if (!active) kept else kept + buildJsonObject {
-            put("uid", question.uid); put("paper_key", key); put("q_no", question.number)
+            put("uid", question.uid); put("paper_key", key); put("q_no", question.number); put("stem", question.stem.take(200))
             put("section", question.section); put("updated_at", stamp())
         }
         JsonObject(payload + ("web_records" to JsonObject(records + ("bookmarks" to JsonArray(rows)))))
@@ -150,7 +152,8 @@ class LearningStore(context: Context) {
         }
         withSnapshot(payload, JsonObject(snapshot + ("vocabulary" to JsonArray(rows.filter { it !== existing } + next))))
     }
-    suspend fun review(word: Word, known: Boolean, book: String, keystrokes: Int, errors: Int, dueReview: Boolean) = mutate { payload ->
+    suspend fun review(word: Word, known: Boolean, book: String, keystrokes: Int, diff: Difference?, dueReview: Boolean,
+                       drill: Boolean = false) = mutate { payload ->
         val snapshot = payload.obj("snapshot")
         val rows = snapshot.rows("vocabulary")
         val existing = rows.firstOrNull { Practice.wordKey(it.str("term")) == Practice.wordKey(word.term) }
@@ -158,7 +161,7 @@ class LearningStore(context: Context) {
         val schedule = Practice.schedule(existing?.num("stage")?.toInt() ?: 0, known, now)
         val card = buildJsonObject {
             existing?.forEach(::put)
-            put("term", word.term); put("meaning", word.meaning)
+            put("term", word.term); put("meaning", word.meaning.ifBlank { existing?.str("meaning").orEmpty() })
             if (word.us.isNotBlank()) put("usphone", word.us)
             if (word.uk.isNotBlank()) put("ukphone", word.uk)
             put("stage", schedule.stage); put("due", schedule.due); put("reviewed_at", now); put("updated_at", stamp())
@@ -174,15 +177,37 @@ class LearningStore(context: Context) {
             val field = if (dueReview) "reviews" else "words"
             put(field, ours.num(field).toInt() + 1)
             put("keystrokes", ours.num("keystrokes").toInt() + keystrokes)
-            put("errors", ours.num("errors").toInt() + errors.coerceAtMost(keystrokes))
+            put("errors", ours.num("errors").toInt() + (diff?.errors ?: 0).coerceAtMost(keystrokes))
+            diff?.edits?.filterNot(Edit::matches)?.groupBy { it.expected.uppercase() }?.forEach { (letter, rows) ->
+                if (letter.length == 1 && letter[0] in 'A'..'Z') {
+                    val name = "missed_$letter"
+                    put(name, ours.num(name).toInt() + rows.size)
+                }
+            }
         }
-        val progress = study.obj("book_progress")
-        val bookData = progress.obj(book)
-        val learned = if (known) (bookData.items("learned") + JsonPrimitive(Practice.wordKey(word.term))).distinct() else bookData.items("learned")
-        val changed = JsonObject(study + mapOf("daily_stats" to JsonObject(daily +
-            (day to JsonObject(replicas + (device to counter)))), "book_progress" to JsonObject(progress +
-            (book to JsonObject(bookData + ("learned" to JsonArray(learned)))))))
+        val updated = JsonObject(study + ("daily_stats" to JsonObject(
+            (daily + (day to JsonObject(replicas + (device to counter)))).toSortedMap().entries.toList().takeLast(366).associate { it.toPair() }
+        )))
+        val recorded = Vocabulary.record(updated, word.term, known, book, device, diff?.edits.orEmpty(), System.currentTimeMillis())
+        val changed = if (drill && known) Vocabulary.mark(recorded, word.term, true, System.currentTimeMillis()) else recorded
         withSnapshot(payload, JsonObject(snapshot + mapOf("vocabulary" to JsonArray(rows.filter { it !== existing } + card), "vocab_study" to changed)))
+    }
+
+    suspend fun chapter(id: String, value: Int) = mutate { payload ->
+        val snapshot = payload.obj("snapshot")
+        val study = Vocabulary.chapter(snapshot.obj("vocab_study"), id, value, System.currentTimeMillis())
+        withSnapshot(payload, JsonObject(snapshot + ("vocab_study" to study)))
+    }
+
+    suspend fun updateWord(term: String, meaning: String, tags: List<String>) = mutate { payload ->
+        val snapshot = payload.obj("snapshot")
+        val cards = snapshot.rows("vocabulary").map { row ->
+            if (Practice.wordKey(row.str("term")) != Practice.wordKey(term)) row
+            else JsonObject(row + mapOf("meaning" to JsonPrimitive(meaning.trim().take(3000)),
+                "tags" to JsonArray(tags.map { it.trim().take(24) }.filter(String::isNotBlank).distinct().take(12).map(::JsonPrimitive)),
+                "updated_at" to JsonPrimitive(stamp())))
+        }
+        withSnapshot(payload, JsonObject(snapshot + ("vocabulary" to JsonArray(cards))))
     }
 
     suspend fun setting(key: String, value: JsonElement) = mutate { payload ->

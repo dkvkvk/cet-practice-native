@@ -25,7 +25,12 @@ android {
             .map { it.toInt() }.getOrElse(0)
         versionName = "3.7.0"
     }
-    buildTypes.getByName("release") { ndk.abiFilters += "arm64-v8a" }
+    buildTypes.getByName("release") {
+        ndk.abiFilters += "arm64-v8a"
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
     val signingValues = listOf("ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD",
         "ANDROID_KEYSTORE_ALIAS", "ANDROID_KEYSTORE_KEY_PASSWORD").map { providers.environmentVariable(it).orNull }
     if (signingValues.all { !it.isNullOrBlank() }) {
@@ -75,7 +80,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
-    implementation("androidx.lifecycle:lifecycle-process:2.9.0")
+    testImplementation("androidx.work:work-testing:2.10.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.robolectric:robolectric:4.14.1")

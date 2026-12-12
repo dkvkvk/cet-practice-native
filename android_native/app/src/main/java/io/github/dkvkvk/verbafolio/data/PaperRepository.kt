@@ -57,6 +57,7 @@ internal object PaperJson {
         }
         val all = parts.flatMap(Part::items)
         require(all.isNotEmpty() && all.size == questions.size && all.distinctBy(Question::uid).size == all.size)
+        require(header.count == 0 || header.count == all.size) { "试卷内容不完整。" }
         require(all.all { it.uid.isNotBlank() } && parts.distinctBy(Part::id).size == parts.size)
         return Paper(header.copy(audio = row.str("listening_file").ifBlank { header.audio }), parts, row.str("transcript"))
     }
@@ -70,7 +71,10 @@ class PaperRepository(context: Context, private val assets: Assets) {
     fun header(key: String) = byKey[key]
     fun list(exam: String) = catalog.filter { it.exam == exam }
     private fun paperFile(header: PaperHeader) = File(cache, header.key + ".json")
-    fun figure(name: String): File? = bank.image(name) ?: File(cache, name).takeIf { it.isFile }
+    fun figure(name: String): File? {
+        require(Regex("[A-Za-z0-9_.-]+\\.(?:png|jpe?g|gif|webp)", RegexOption.IGNORE_CASE).matches(name))
+        return bank.image(name) ?: File(cache, name).takeIf { it.isFile }
+    }
     fun size() = cache.listFiles().orEmpty().sumOf { it.length() }
     fun cachedKeys(): Set<String> = if (bank.ready) byKey.keys else catalog.filter {
         File(cache, it.key + ".ready").exists() && paperFile(it).exists()
@@ -85,6 +89,7 @@ class PaperRepository(context: Context, private val assets: Assets) {
         val file = paperFile(header)
         val existing = if (file.isFile) runCatching { PaperJson.parse(header, file.readText()) }.getOrNull() else null
         if (existing != null) return existing
+        File(cache, header.key + ".ready").delete()
         val bytes = assets.read(Sources.PAGES + "content/papers/$key.json?v=sections-1", 2 * 1024 * 1024)
         val paper = PaperJson.parse(header, bytes.decodeToString())
         cache.mkdirs()
@@ -99,14 +104,23 @@ class PaperRepository(context: Context, private val assets: Assets) {
         }.distinct()
         for (name in names) {
             val file = File(cache, name)
-            if (file.isFile) continue
+            if (file.isFile && file.length() in 16..5L*1024*1024 && validFigure(file.readBytes())) continue
+            File(cache, paper.header.key + ".ready").delete()
+            file.delete()
             val bytes = assets.read(Sources.PAGES + "content/images/$name", 5 * 1024 * 1024)
-            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            require(bounds.outWidth in 1..10000 && bounds.outHeight in 1..10000)
+            require(validFigure(bytes)) { "题图下载不完整，点图重试。" }
+            cache.mkdirs()
             Assets.writeAtomic(file, bytes)
         }
         if (paperFile(paper.header).isFile) File(cache, paper.header.key + ".ready").createNewFile()
+    }
+
+    private fun validFigure(bytes: ByteArray): Boolean {
+        if (bytes.size < 16) return false
+        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        return options.outMimeType in setOf("image/jpeg", "image/png", "image/gif", "image/webp") &&
+            options.outWidth in 1..10000 && options.outHeight in 1..10000 && options.outWidth.toLong() * options.outHeight <= 24_000_000
     }
 
     fun clearSingles() { cache.deleteRecursively() }

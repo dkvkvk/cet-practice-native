@@ -140,6 +140,45 @@ class OfflineTest {
         assertFalse(file.exists())
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun paperAndQuestionImageRemainUsableAfterNetworkStops() {
+        val base = File(tooling, "fixtures/content")
+        val id = "1998-kaoyan-historical"
+        val article = File(base, "papers/$id.json")
+        assumeTrue(article.isFile)
+        val server = MockWebServer()
+        server.start()
+        val image = "d53f27f88fc028ce0fb938207b8596cd92cc931d260940b5fdc222e67529bf50.jpg"
+        val expected = File(base, "images/$image")
+        var offline = false
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            check(!offline) { "Unexpected network access in offline mode" }
+            val path = chain.request().url.encodedPath
+            chain.proceed(chain.request().newBuilder().url(server.url(path)).build())
+        }.build()
+        val repo = PaperRepository(context, Assets(context, http))
+        try {
+            repo.clearSingles()
+            server.enqueue(MockResponse().setBody(article.readText()))
+            server.enqueue(MockResponse().setBody("Unavailable"))
+            server.enqueue(MockResponse().setBody(okio.Buffer().write(expected.readBytes())))
+            val paper = repo.open(id)
+            assertThrows(IllegalArgumentException::class.java) { repo.cacheFigures(paper) }
+            assertFalse(id in repo.cachedKeys())
+            repo.cacheFigures(paper)
+            assertEquals(3, server.requestCount)
+            assertTrue(server.takeRequest().path!!.endsWith("/papers/$id.json"))
+            assertTrue(server.takeRequest().path!!.endsWith("/images/$image"))
+            offline = true
+            val fresh = PaperRepository(context, Assets(context, http))
+            assertTrue(id in fresh.cachedKeys())
+            val reopened = fresh.open(id)
+            assertEquals(paper, reopened)
+            fresh.cacheFigures(reopened)
+            assertArrayEquals(expected.readBytes(), fresh.figure(image)!!.readBytes())
+        } finally { repo.clearSingles(); server.shutdown() }
+    }
+
     @Test fun realDictionariesOpenFromDisk() {
         val folder = File(tooling, "fixtures/content/dicts")
         assumeTrue(folder.exists())

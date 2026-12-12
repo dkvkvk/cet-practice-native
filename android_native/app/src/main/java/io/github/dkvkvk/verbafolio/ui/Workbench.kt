@@ -20,10 +20,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.core.view.doOnLayout
 import kotlinx.coroutines.*
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
@@ -132,6 +137,7 @@ private fun PracticeDesk(model: FolioModel, paper: Paper, expanded: Boolean) {
                     if (redoUid.isEmpty()) model.prefs.edit().putInt(prefKey, pager.settledPage).apply()
                 }
                 val active = section.items[pager.currentPage]
+                SideEffect { model.focusedUid = active.uid }
                 val passage: @Composable () -> Unit = {
                     PassagePane(section, highlights, model, active.number) { number ->
                         focus(section.items.indexOfFirst { it.number == number })
@@ -162,7 +168,7 @@ private fun PracticeDesk(model: FolioModel, paper: Paper, expanded: Boolean) {
                             Text("本大题答对 ${score.correct} / ${score.total}", Modifier.padding(horizontal = 18.dp),
                                 color = MaterialTheme.colorScheme.primary)
                         }
-                        HorizontalPager(pager, Modifier.weight(1f), userScrollEnabled = redoUid.isEmpty(),
+                        HorizontalPager(pager, Modifier.weight(1f).testTag("questions"), userScrollEnabled = redoUid.isEmpty(),
                             verticalAlignment = Alignment.Top, key = { section.items[it].uid }) { page ->
                             QuestionCard(section, section.items[page], choices, grade, redoUid.isNotEmpty(), model)
                         }
@@ -221,7 +227,7 @@ private fun ReadingSplit(id: String, passage: @Composable () -> Unit, card: @Com
             Surface(Modifier.fillMaxWidth().height(height * fraction.coerceIn(minimum, .86f)),
                 shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp), shadowElevation = 8.dp) {
                 Column {
-                    Box(Modifier.fillMaxWidth().height(32.dp)
+                    Box(Modifier.fillMaxWidth().height(32.dp).testTag("handle")
                         .draggable(rememberDraggableState { delta -> fraction = (fraction - delta / pixels).coerceIn(minimum, .86f) },
                             Orientation.Vertical)
                         .clickable(onClickLabel = "切换答题卡高度") {
@@ -284,13 +290,41 @@ private fun QuestionCard(part: Part, question: Question, choices: Map<String, St
                 assigned != null -> " · " + assigned.number
                 else -> ""
             }
-            FilterChip(selected, {
+            val correct = reveal && question.answer == option.key
+            val missed = reveal && selected && !correct
+            val colors = MaterialTheme.colorScheme
+            val background = when {
+                correct -> colors.secondaryContainer
+                missed -> colors.errorContainer
+                selected -> colors.primary
+                assigned != null -> colors.surfaceVariant
+                else -> colors.surface
+            }
+            val foreground = when {
+                correct -> colors.onSecondaryContainer
+                missed -> colors.onErrorContainer
+                selected -> colors.onPrimary
+                assigned != null -> colors.onSurfaceVariant
+                else -> colors.onSurface
+            }
+            val compact = question.type == "match" || question.type == "blank"
+            Surface(selected = selected, onClick = {
                 if (redo) {
                     retried = option.key
                     model.redo(question, option.key)
                 } else model.answer(question, option.key)
-            }, enabled = !reveal && assigned == null, modifier = Modifier.fillMaxWidth(),
-                label = { Text(if (question.type == "match") option.key + suffix else "${option.key}. ${option.label}$suffix") })
+            }, enabled = !reveal && assigned == null,
+                modifier = Modifier.fillMaxWidth().fillMaxHeight().testTag("option-${question.number}-${option.key}"),
+                shape = MaterialTheme.shapes.medium, color = background, contentColor = foreground,
+                border = BorderStroke(1.dp, if (selected || correct) colors.primary else colors.outlineVariant)) {
+                Box(Modifier.defaultMinSize(minHeight = 44.dp).padding(horizontal = if (compact) 6.dp else 12.dp,
+                    vertical = if (compact) 6.dp else 11.dp), contentAlignment = if (compact) Alignment.Center else Alignment.CenterStart) {
+                    Text(if (question.type == "match") option.key + suffix else "${option.key}. ${option.label}$suffix",
+                        style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (selected || correct || assigned != null) FontWeight.SemiBold else FontWeight.Normal,
+                        textAlign = if (compact) TextAlign.Center else TextAlign.Start)
+                }
+            }
         }
         if (reveal && !question.answer.isNullOrBlank()) {
             val chosen = if (redo) retried else choices[question.uid]
@@ -306,12 +340,12 @@ private fun ChoiceGrid(options: List<Option>, type: String, content: @Composable
     BoxWithConstraints {
         val columns = when {
             type == "match" -> (maxWidth / 48.dp).toInt().coerceIn(2, 16)
-            type == "blank" || options.size >= 6 && options.all { it.label.length <= 22 } -> (maxWidth / 98.dp).toInt().coerceIn(2, 6)
+            type == "blank" || options.size >= 6 && options.all { it.label.length <= 22 } -> (maxWidth / 114.dp).toInt().coerceIn(2, 5)
             else -> 1
         }
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             options.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     row.forEach { item -> Box(Modifier.weight(1f)) { content(item) } }
                     repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
@@ -331,11 +365,21 @@ private fun PassagePane(part: Part, marks: List<JsonObject>, model: FolioModel, 
     }
     Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         part.passages.forEach { passage ->
-            val destination = if (target != null) target?.minus(passage.offset) else null
+            val explicit = target != null
+            val blank = remember(passage, part.type, number) {
+                if (part.type != "cloze") null else numberedBlank.findAll(passage.text)
+                    .firstOrNull { it.groupValues[1].toInt() == number }?.range?.first
+            }
+            val destination = target?.minus(passage.offset) ?: blank
             val scope = rememberCoroutineScope()
             PassageText(passage, marks, model, if (part.type == "cloze") number else null, pick, destination) { top ->
-                model.markTarget.value = null
-                scope.launch { scroll.scrollTo(top.coerceAtLeast(0)) }
+                if (explicit) model.markTarget.value = null
+                scope.launch {
+                    val height = scroll.viewportSize
+                    if (explicit || top !in scroll.value..(scroll.value + height * 4 / 5)) {
+                        scroll.scrollTo((top - height / 3).coerceAtLeast(0))
+                    }
+                }
             }
             passage.images.forEach { PaperImage(model, it) }
         }
@@ -377,7 +421,11 @@ internal fun PassageText(passage: Passage, marks: List<JsonObject>, model: Folio
             }
         }
     }
-    AndroidView(modifier = Modifier.fillMaxWidth(), factory = { context ->
+    val yOffset = remember { IntArray(1) }
+    val lastLocated = remember(passage) { intArrayOf(-1) }
+    AndroidView(modifier = Modifier.fillMaxWidth().testTag("passage").onPlaced {
+        yOffset[0] = it.positionInParent().y.toInt()
+    }, factory = { context ->
         TextView(context).apply {
             setTextIsSelectable(true)
             setOnTouchListener { view, event ->
@@ -411,8 +459,13 @@ internal fun PassageText(passage: Passage, marks: List<JsonObject>, model: Folio
     }, update = { view ->
         view.setTextColor(color); view.textSize = 17f * scale
         if (view.tag !== formatted) { view.text = formatted; view.tag = formatted }
-        if (destination != null && destination in passage.text.indices) view.post {
-            view.layout?.let { layout -> currentLocate.value(view.top + layout.getLineTop(layout.getLineForOffset(destination))) }
+        if (destination != null && destination in passage.text.indices && lastLocated[0] != destination) {
+            lastLocated[0] = destination
+            view.doOnLayout {
+                view.post {
+                    view.layout?.let { layout -> currentLocate.value(yOffset[0] + layout.getLineTop(layout.getLineForOffset(destination))) }
+                }
+            }
         }
     })
     edited?.let { row ->
@@ -433,15 +486,20 @@ internal fun PassageText(passage: Passage, marks: List<JsonObject>, model: Folio
     }
     selection?.let { range ->
         val quote = passage.text.substring(range)
-        val definition = model.lookup(quote.trim())
+        val definition by produceState<String?>(null, quote) { value = model.lookup(quote.trim()).meaning }
+        val speak = rememberPronounce(model)
         var note by remember(range) { mutableStateOf("") }
         AlertDialog(onDismissRequest = { selection = null },
             title = { Text("查词与标注") }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(quote.take(500))
-                    if (definition.isNotBlank()) Text(definition)
-                    TextButton({ model.collect(quote.trim(), passage.text.substring((range.first - 90).coerceAtLeast(0),
-                        (range.last + 91).coerceAtMost(passage.text.length))); selection = null }) { Text("收入词本") }
+                    Text(definition?.ifBlank { "本地暂无释义，收入词本后可补充。" } ?: "查找本地词书…")
+                    Row {
+                        if (quote.length <= 160) TextButton({ speak(quote.trim()) }) { Text("发音") }
+                        TextButton({ model.collect(quote.trim(), passage.text.substring((range.first - 90).coerceAtLeast(0),
+                            (range.last + 91).coerceAtMost(passage.text.length))); selection = null },
+                            enabled = quote.length <= 160) { Text("收入词本") }
+                    }
                     OutlinedTextField(note, { note = it.take(4000) }, label = { Text("批注") })
                 }
             }, confirmButton = {
@@ -492,7 +550,7 @@ private fun Subjective(paper: String, part: Part, records: Map<String, JsonObjec
                 OutlinedTextField(draft, {
                     draft = it
                     model.saveDraft(question, draft, checks.toSet())
-                }, label = { Text("我的作答") }, modifier = Modifier.fillMaxWidth(), minLines = 7)
+                }, label = { Text("我的作答") }, modifier = Modifier.fillMaxWidth().testTag("draft"), minLines = 7)
                 Text("${Regex("\\S+").findAll(draft).count()} 词 · ${draft.length} 字符")
                 listOf("回应题目要求", "表达准确、连贯", "检查拼写和标点").forEachIndexed { index, title ->
                     Row(verticalAlignment = Alignment.CenterVertically) {

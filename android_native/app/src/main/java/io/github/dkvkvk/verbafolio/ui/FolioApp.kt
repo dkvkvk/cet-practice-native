@@ -48,7 +48,10 @@ private fun FolioTheme(palette: String, dark: Boolean, content: @Composable () -
         secondaryContainer = if (moss) Color(0xFF314739) else Color(0xFF4D412B),
         onSecondaryContainer = Color(0xFFF3EADB), outline = Color(0xFFAC9C84))
     val defaults = Typography()
-    MaterialTheme(colorScheme = if (dark) night else light, typography = defaults.copy(
+    val paletteColors = if (dark) night else light
+    MaterialTheme(colorScheme = paletteColors.copy(onSurfaceVariant = paletteColors.onSurface.copy(alpha = .8f),
+        surfaceContainer = paletteColors.surface, surfaceContainerHigh = paletteColors.surfaceVariant,
+        surfaceContainerLow = paletteColors.surface, outlineVariant = paletteColors.outline.copy(alpha = .45f)), typography = defaults.copy(
         headlineMedium = defaults.headlineMedium.copy(fontFamily = FontFamily.Serif),
         titleLarge = defaults.titleLarge.copy(fontFamily = FontFamily.Serif)), content = content)
 }
@@ -92,7 +95,7 @@ fun FolioApp(model: FolioModel) {
         Scaffold(containerColor = MaterialTheme.colorScheme.background, snackbarHost = { SnackbarHost(snackbar) },
             contentWindowInsets = WindowInsets.safeDrawing,
             bottomBar = {
-                if (compact && !immersive) NavigationBar {
+                if (compact && !immersive) NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     Destination.entries.forEachIndexed { index, item ->
                         NavigationBarItem(page == item, { model.page.value = item },
                             icon = { Icon(icons[index], null) }, label = { Text(item.label) })
@@ -144,6 +147,8 @@ private fun Dashboard(model: FolioModel, expanded: Boolean) {
     val date by model.countdown.collectAsStateWithLifecycle()
     val goal by model.goal.collectAsStateWithLifecycle()
     val lastPaper by model.lastPaper.collectAsStateWithLifecycle()
+    val book by model.bookTitle.collectAsStateWithLifecycle()
+    val count = remember(state) { Review.mistakes(state).count { !it.mastered } }
     val context = LocalContext.current
     val today = LocalDate.now()
     val snapshot = state.obj("snapshot")
@@ -179,9 +184,13 @@ private fun Dashboard(model: FolioModel, expanded: Boolean) {
                 CircularProgressIndicator(progress = { (learned.toFloat() / goal).coerceIn(0f, 1f) }, Modifier.size(54.dp))
                 Column { Text("$learned / $goal 词"); Text("连续学习 $streak 天") }
             }
+            val recent = model.repository.header(lastPaper)
+            if (recent != null) Text(recent.title, style = MaterialTheme.typography.labelLarge)
+            Button(model::resumePaper, Modifier.fillMaxWidth()) { Text(if (lastPaper.isEmpty()) "打开试卷" else "继续上次试卷") }
+            OutlinedButton({ model.startWords() }, Modifier.fillMaxWidth()) { Text("继续背词 · " + book) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(model::resumePaper) { Text(if (lastPaper.isEmpty()) "打开试卷" else "继续上次试卷") }
-                OutlinedButton({ model.page.value = Destination.Words }) { Text("去背词") }
+                TextButton({ model.page.value = Destination.Review }) { Text("待重做 $count 题") }
+                TextButton({ model.offline.value = true }) { Text("离线管理") }
             }
         }
     }
@@ -192,7 +201,7 @@ private fun Dashboard(model: FolioModel, expanded: Boolean) {
             dailyCard(Modifier.weight(1f)); targetCard(Modifier.weight(1f))
         } else { dailyCard(Modifier); targetCard(Modifier) }
         StudyCard {
-            Text("近 7 天复习负荷", style = MaterialTheme.typography.titleLarge)
+            Text("近 7 天待复习词卡", style = MaterialTheme.typography.titleLarge)
             val loads = (0L..6L).map { day ->
                 val start = today.plusDays(day).atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
                 val end = today.plusDays(day + 1).atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
@@ -203,38 +212,6 @@ private fun Dashboard(model: FolioModel, expanded: Boolean) {
                     Text(if (index == 0) "今天" else today.plusDays(index.toLong()).toString().substring(5), Modifier.width(51.dp))
                     LinearProgressIndicator(progress = { count.toFloat() / (loads.maxOrNull() ?: 1).coerceAtLeast(1) }, Modifier.weight(1f))
                     Text(count.toString())
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReviewPage(model: FolioModel) {
-    val archive by model.archive.collectAsStateWithLifecycle()
-    val records = archive.obj("web_records")
-    val chosen = records.rows("attempts").sortedBy { it.num("submitted_at") }.associateBy { it.str("uid") }
-    val mastered = records.rows("mastery").filter { (it["resolved"] as? JsonPrimitive)?.booleanOrNull == true }.map { it.str("uid") }.toSet()
-    val nativeWrong = archive.obj("snapshot").obj("study").rows("wrong_book").filter {
-        (it["resolved"] as? JsonPrimitive)?.booleanOrNull != true && it.str("uid").isNotBlank()
-    }
-    val mistakes = (chosen.values.filter { row -> row.str("chosen").isNotBlank() && row.str("chosen") != row.str("answer") } +
-        nativeWrong).distinctBy { it.str("uid") }.filter { it.str("uid") !in mastered }.reversed()
-    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(PageSpace),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Heading("复习", "整理错题与到期词卡") }
-        item { Button({ model.reviewDue.value = true; model.page.value = Destination.Words }) { Text("开始间隔复习") } }
-        if (mistakes.isEmpty()) item { StudyCard { Text("当前没有待复习的错题。") } }
-        items(mistakes.size, key = { mistakes[it].str("uid") }) { index ->
-            val row = mistakes[index]
-            StudyCard {
-                Text("${row.str("paper_key").ifBlank { row.str("uid").substringBefore(':') }} · 第 ${row.str("q_no").ifBlank {
-                    row.str("uid").substringAfterLast(':')
-                }} 题")
-                if (row.str("chosen").isNotBlank()) Text("作答 ${row.str("chosen")} · 答案 ${row.str("answer")}")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton({ model.openWrong(row) }) { Text("打开原题") }
-                    TextButton({ model.resolveWrong(row.str("uid")) }) { Text("标记已掌握") }
                 }
             }
         }
