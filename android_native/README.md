@@ -1,4 +1,4 @@
-# 素笺研习 · Android 原生版 3.7.0
+# 素笺研习 · Android 原生版 3.7.1
 
 应用 ID 为 `io.github.dkvkvk.verbafolio`。支持 Android 8.0（API 26）及以上，目标 API 35。界面由 Kotlin、Jetpack Compose、Material 3 和 Material 3 Adaptive 构建。阅读划词使用 Android 原生文本选择控件。
 
@@ -12,12 +12,13 @@
 - **背词**支持按 20 词一章续学。点「换词书」可按需加载 12 本词书，也可在离线管理多选。卡片翻面后左滑标记还不熟，右滑标记记得。支持释义、拼写、听写、到期复习和错词重练。首次听发音会获取并缓存语音，断网时可用已安装的系统英语语音包。
 - **复习**按考试和题型筛选错题、收藏与摘抄。重做会隐藏上次答案，答对后移入已掌握，再次答错会回到待复习。长按原文可查本地词义、用三色高亮、添加批注或将原句收入个人词本。词本支持搜索、修改释义和标签、返回原题。
 - **备份和同步**通过系统文件选择器读写明文或加密 JSON。未交卷的客观题选项与当前页只存本机，提交后生成跨端作答记录。GitHub Gist 可填现有私密 Gist 编号，也可自动寻找同名档案。WebDAV 目录会使用 `verba-folio-sync.json`，也可填完整 JSON 地址。两种云端同步均需填写与其他设备相同的口令。账户凭证和口令在本次设置页面内使用，Gist 编号可记在本机。
+- **应用内检查更新**（`v3.7.1` 新增）：在「我的 → 检查更新」可直接向本项目 GitHub Releases 查询最新 Android 正式版（优先匹配带 `SHA256SUMS.txt` 的 `arm64` 签名包），下载时校验受信任域名与 SHA-256 哈希，通过 `FileProvider` 调起系统安装器完成覆盖升级，并提供「打开 Releases」兜底跳转。
 
 ## 工程结构
 
 | 层 | 职责 |
 | --- | --- |
-| `data/` | 单卷 JSON 和 SQLite 查询、Room 快照与练习草稿、WorkManager 下载队列、加密同步、Media3 播放与缓存 |
+| `data/` | 单卷 JSON 和 SQLite 查询、Room 快照与练习草稿（`JournalMode.TRUNCATE`）、WorkManager 下载队列、加密同步、Media3 播放与缓存、GitHub Releases 应用内更新校验（`AppUpdater.kt`） |
 | `domain/` | 题型分组与评分、听写与拼写对齐、SRS 调度、错题与学习记录合并 |
 | `ui/` | 页面状态与 ViewModel、窗口自适应导航、练习界面和主题 |
 
@@ -48,7 +49,7 @@ python3 prepare-fixtures.py
 
 脚本校验 v1.5.0 题库包和一套真实录音，生成 168 个单卷 JSON、46 张题图并准备 12 本词书。素材放在忽略的 `.tooling/` 中，不随应用打包。素材齐备后可用 `python3 prepare-fixtures.py --offline` 离线重建。缺少真实样本时只跳过相应测试。
 
-回归覆盖 Android 8、14、15 上的 Room 迁移、跨端加密向量、SRS、LWW、作答与重做、图片重试、断点续传、Media3 读取与定位。Robolectric 在原生图形模式运行 Compose 交互测试，截图保存到 `app/build/reports/screens/`。系统锁屏、耳机、真实扬声器输出及在线云账户仍需设备验收。
+回归覆盖 Android 8、14、15 上的 Room 迁移、跨端加密向量、SRS、LWW、作答与重做、图片重试、断点续传、Media3 读取与定位、应用内更新版本比较与 SHA-256 校验（`UpdaterTest.kt`）。Robolectric 在原生图形模式运行 Compose 交互测试，截图保存到 `app/build/reports/screens/`。系统锁屏、耳机、真实扬声器输出及在线云账户仍需设备验收。
 
 ## GitHub Actions 出包
 
