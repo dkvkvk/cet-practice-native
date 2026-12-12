@@ -38,6 +38,7 @@ abstract class LearningDatabase : RoomDatabase() { abstract fun snapshots(): Sna
 
 class LearningStore(context: Context) : java.io.Closeable {
     private val database = Room.databaseBuilder(context, LearningDatabase::class.java, "folio-learning.db")
+        .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onOpen(db: SupportSQLiteDatabase) {
                 db.query("PRAGMA busy_timeout = 5000").close()
