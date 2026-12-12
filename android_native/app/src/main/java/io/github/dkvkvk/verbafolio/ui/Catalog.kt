@@ -16,6 +16,8 @@ import kotlinx.serialization.json.JsonObject
 
 @Composable
 internal fun Catalog(model: FolioModel) {
+    var studio by rememberSaveable { mutableStateOf(false) }
+    if (studio) { WritingStudio(model) { studio = false }; return }
     val papers by model.papers.collectAsStateWithLifecycle()
     val exam by model.exam.collectAsStateWithLifecycle()
     val library = model.library
@@ -48,6 +50,7 @@ internal fun Catalog(model: FolioModel) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
             Text("真题文库", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+            TextButton({ studio = true }) { Text("写译专项") }
             TextButton({ model.offline.value = true }) {
                 Text(if (job?.active == true) job.message else "离线管理")
             }

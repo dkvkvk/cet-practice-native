@@ -49,6 +49,7 @@
     }
 
     function renderPage() {
+      window.Writing?.stop();
       clearPageClock();
       const root = document.getElementById("page-root");
       root.onpointerup = root.ondblclick = root.onkeydown = root.scanSelection = null;

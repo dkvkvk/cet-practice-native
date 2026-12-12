@@ -20,6 +20,26 @@ class StoreTest {
     private val store get() = db.value
     @org.junit.After fun close() { if (db.isInitialized()) store.close() }
 
+    @Test fun studioArchiveAndOfflineChecks() = runBlocking {
+        val crypto = io.github.dkvkvk.verbafolio.data.Crypto
+        val vector = crypto.parse(javaClass.getResourceAsStream("/writing-vector.json")!!.use { it.readBytes() })
+        val pass = vector.str("passphrase")
+        val incoming = crypto.decrypt(vector.obj("envelope"), pass)
+        assertEquals(vector.obj("payload"), incoming)
+        val row = incoming.obj("web_records").rows("compositions").single()
+        store.studio(JsonObject(row + ("updated_at" to JsonPrimitive(1))))
+        store.merge(incoming)
+        val exported = store.wire(store.snapshot())
+        val back = crypto.decrypt(crypto.encrypt(exported, pass), pass)
+        assertEquals(row, back.obj("web_records").rows("compositions").single())
+        val guide = Json.parseToJsonElement(context.assets.open("writing-guide.json").bufferedReader().use { it.readText() }).jsonObject
+        val result = Writing.check("good good good,word. End.", row, guide)
+        assertEquals(5, result.count)
+        assertEquals(150..200, result.target)
+        assertEquals(4, result.notes.size)
+        assertEquals("We −read +write", Writing.diff("We read", "We write"))
+    }
+
     @Test @Config(sdk = [26, 34, 35])
     fun upgradeFromV36PreservesExistingSnapshotAndSupportsDrafts() = runBlocking {
         val original = Json.parseToJsonElement("""{"format":"verba-folio-sync-1","snapshot":{"vocabulary":[{"term":"reading","meaning":"阅读"}]},"web_records":{"attempts":[]}}""").jsonObject

@@ -762,7 +762,7 @@ def normalize_web_records(raw=None, *, strict=False):
                             for row in result["highlights"]]
     result["mastery"] = [{key: row[key] for key in ("uid", "resolved", "updated_at")} for row in result["mastery"]]
     result["compositions"] = [
-        {**{key: row[key] for key in ("uid", "paper_key", "type", "draft", "ai_feedback", "updated_at")},
+        {**row,
          "rubric_checks": sorted({int(index) for index in row["rubric_checks"]}),
          **({"completed_at": row["completed_at"]} if "completed_at" in row else {})}
         for row in result["compositions"]

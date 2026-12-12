@@ -127,9 +127,13 @@ class LearningStore(context: Context) : java.io.Closeable {
     suspend fun mastery(uid: String, resolved: Boolean) = append("mastery", buildJsonObject {
         put("uid", uid); put("resolved", resolved); put("updated_at", stamp())
     }, "uid")
+    suspend fun studio(row: JsonObject) = mutate { payload ->
+        withRecord(payload, "compositions", row, "uid")
+    }
     suspend fun draft(paper: String, question: Question, text: String, rubric: Set<Int>, completed: Boolean) = mutate { payload ->
-        val previous = payload.obj("web_records").rows("compositions").firstOrNull { it.str("uid") == question.uid }
+        val previous = payload.obj("web_records").rows("compositions").firstOrNull { it.str("uid") == question.uid && it.str("paper_key") == paper }
         val row = buildJsonObject {
+            previous?.forEach { (key, value) -> put(key, value) }
             put("uid", question.uid); put("paper_key", paper); put("type", question.section)
             put("draft", text); put("ai_feedback", ""); put("updated_at", stamp())
             put("rubric_checks", JsonArray(rubric.sorted().map(::JsonPrimitive)))
@@ -228,7 +232,8 @@ class LearningStore(context: Context) : java.io.Closeable {
     private suspend fun append(field: String, row: JsonObject, replace: String? = null) = mutate { withRecord(it, field, row, replace) }
     private fun withRecord(payload: JsonObject, field: String, row: JsonObject, replace: String?): JsonObject {
         val records = payload.obj("web_records")
-        val rows = records.rows(field).filter { replace == null || it[replace] != row[replace] }
+        val rows = records.rows(field).filter { replace == null || it[replace] != row[replace] ||
+            (field == "compositions" && it["paper_key"] != row["paper_key"]) }
         return JsonObject(payload + ("web_records" to JsonObject(records + (field to JsonArray(rows + row)))))
     }
     private fun withSnapshot(payload: JsonObject, snapshot: JsonObject) = JsonObject(payload + ("snapshot" to snapshot))

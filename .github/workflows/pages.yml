@@ -10,6 +10,7 @@ on:
       - "scripts/check-responsive-browser.cjs"
       - "scripts/check-web-learning.cjs"
       - "scripts/check-web-state.cjs"
+      - "scripts/check-writing.cjs"
       - "scripts/build-web-content.py"
       - "scripts/publish-listening-tracks.py"
       - "scripts/check-listening-publish.py"
@@ -54,7 +55,7 @@ jobs:
           node -e 'JSON.parse(require("node:fs").readFileSync("web/manifest.webmanifest", "utf8"))'
 
       - name: Run vocabulary regression tests before deployment
-        run: node --test scripts/check-vocab-web.cjs scripts/check-web-state.cjs scripts/check-web-learning.cjs
+        run: node --test scripts/check-writing.cjs scripts/check-vocab-web.cjs scripts/check-web-state.cjs scripts/check-web-learning.cjs
 
       - name: Verify optional listening publication settings
         run: python -B scripts/check-listening-publish.py

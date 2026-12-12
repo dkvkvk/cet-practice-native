@@ -1513,3 +1513,27 @@ html[data-theme="dark"] .qwerty-key[data-level="3"] { border-color: var(--bad); 
 .paper-builder-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .paper-builder output { color: var(--bad); overflow-wrap: anywhere; }
 .paper-builder output:empty { display: none; }
+
+/* Writing studio */
+.ws {max-width:1320px;margin:auto;line-height:1.65;overflow-wrap:anywhere}
+.ws :is(input,textarea,button,select){background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 14px;max-width:100%;min-width:0;font:inherit}
+.ws :is(button,summary){cursor:pointer}
+.ws button:hover,.ws summary{color:var(--accent);background:var(--accent-soft)}
+.ws :is(#ws-finish,#ws-random,#ws-rate){background:var(--accent);color:var(--on-accent)}
+.ws-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-block:12px}
+.ws-bar :is(strong,h2){margin:0 auto 0 0}
+.ws-split,.ws-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:16px 0;align-items:start}
+.ws>.ws-split{grid-template-columns:minmax(0,4fr) minmax(0,6fr)}
+.ws>.ws-split>section{max-height:calc(100dvh - 130px);overflow:auto;padding:22px}
+.ws .ws-list button,.ws #ws-phrases button{text-align:left;padding:16px;width:100%}
+.ws small{display:block;color:var(--muted);margin-top:6px}
+.ws details{margin-top:22px}
+.ws #ws-bank :is(input,select){flex:1 1 120px}.ws summary{padding:12px;border-radius:10px}
+.ws textarea,.ws progress{width:100%;accent-color:var(--accent)}
+.ws textarea{min-height:100px}
+.ws #ws-editor{height:clamp(250px,49dvh,620px);font:18px/1.72 var(--font-reading);padding:22px;resize:vertical}
+.ws-pre{white-space:pre-wrap;font:18px/1.75 var(--font-reading)}
+.ws img{max-width:100%;cursor:zoom-in}
+.ws dialog img{max-height:80dvh}
+.ws ins{color:var(--ok)}.ws del{color:var(--bad)}
+@media(max-width:900px){.ws .ws-split,.ws .ws-list{grid-template-columns:minmax(0,1fr)}.ws>.ws-split>section{max-height:none;padding:14px}.ws #ws-editor{scroll-margin:20px;height:44dvh}}

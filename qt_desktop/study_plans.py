@@ -352,6 +352,8 @@ class StudyReport(QWidget):
         layout.addLayout(toolbar(label("学情析微", "Title"), None, self.period))
         prep, prep_body = box("Card", 18, 10)
         prep_body.addWidget(label("备考准备度总览", "Heading"))
+        self.writing_summary = label("")
+        prep_body.addWidget(self.writing_summary)
         strip, self.prep_values = metric_strip(("词库掌握率", "错题清零率", "近 30 天正确率", "写译沉淀篇数"))
         prep_body.addLayout(strip)
         layout.addWidget(prep)
@@ -591,6 +593,8 @@ class StudyReport(QWidget):
 
         rows = report["sections"]
         records = loaded_web_records(self.window)
+        from writing_studio import stats
+        self.writing_summary.setText(stats(records))
         native_wrong, wrong = wrong_status(self.window, records)
         self.period_records = merge_web_records(records, {"mastery": native_mastery({"study": {"wrong_book": native_wrong}})})
         self.refresh_period()

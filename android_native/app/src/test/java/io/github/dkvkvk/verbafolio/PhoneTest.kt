@@ -71,6 +71,23 @@ class PhoneTest {
         Assert.assertTrue(bitmap.width > 0 && bitmap.height > 0)
     }
 
+    private fun studio(wide: Boolean) {
+        compose.onNodeWithText("真题").performClick()
+        compose.onNodeWithText("写译专项").performClick()
+        compose.waitUntil(15000) { compose.onAllNodesWithTag("studio-task-0").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("studio-task-0").performClick()
+        compose.onNodeWithTag("studio-draft").performTextReplacement("A student who finishes a laboratory class at nine often has a simple problem. Where can she find a quiet desk and a warm meal?\n\nI propose that our university open an evening study room beside the library.")
+        compose.onNodeWithText("高分表达").performScrollTo().assertIsDisplayed()
+        capture(if (wide) "tablet-writing" else "phone-writing")
+        compose.onNodeWithText("保存稿件").performScrollTo().performClick()
+        compose.onNodeWithText("完成与复盘").performScrollTo().performClick()
+        compose.onNodeWithText("记录自评").performScrollTo().performClick()
+        compose.onNodeWithText("历史趋势",substring=true).assertExists()
+    }
+    @Test fun phoneStudio() = studio(false)
+    @Test @Config(qualifiers = "zh-rCN-w1280dp-h800dp-land-mdpi")
+    fun tabletStudio() = studio(true)
+
     @Test fun browseAndManageWithoutTheBank() {
         capture("today")
         compose.onNodeWithText("真题").performClick()

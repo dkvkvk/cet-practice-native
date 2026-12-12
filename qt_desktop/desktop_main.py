@@ -1023,7 +1023,7 @@ class Window(QMainWindow):
         sidebar_body.addSpacing(8)
         self.navigation = {}
         for group, entries in (
-            ("研习", (("today", "今日日课"), ("words", "拾词温故"), ("listening", "听音辨微"), ("papers", "真题文库"))),
+            ("研习", (("today", "今日日课"), ("words", "拾词温故"), ("listening", "听音辨微"), ("papers", "真题文库"), ("studio", "写译专项"))),
             ("省思", (("review", "错题拾遗"), ("study", "学情析微"), ("report", "题库总览"))),
             ("器用", (("assistant", "AI 研习助教"), ("settings", "书斋设置"))),
         ):
@@ -1663,6 +1663,14 @@ class Window(QMainWindow):
             self.go(self.current)
 
     def go(self, section):
+        if section == "studio":
+            from writing_studio import Studio
+            studio = Studio(self)
+            studio.exec()
+            studio.deleteLater()
+            if self.current == "study":
+                self.study.refresh()
+            return
         if section == "listening" and self.exam == "kaoyan":
             self.selector.blockSignals(True)
             self.selector.setCurrentIndex(self.selector.findData("cet6"))

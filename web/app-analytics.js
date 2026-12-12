@@ -62,6 +62,7 @@
         </section>
         <section class="card" aria-labelledby="readiness-title">
           <h2 class="card-title" id="readiness-title">备考准备度总览</h2>
+          <p>写译专项 · ${window.Writing.stats(state.webRecords.compositions)}</p>
           <dl class="readiness-grid">
             ${[[rateLabel(mastered), "词库掌握率"], [rateLabel(resolved), "错题清零率"],
               [rateLabel(accuracy), "近 30 天正确率"], [essays, "写译沉淀篇数"]].map(([value, title]) =>

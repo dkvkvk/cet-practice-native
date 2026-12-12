@@ -114,7 +114,8 @@
         typeof row.ai_feedback === "string" && stamp(row.updated_at) &&
         (!("completed_at" in row) || stamp(row.completed_at)) && Array.isArray(row.rubric_checks) &&
         row.rubric_checks.every((i) => Number.isInteger(i) && i >= 0 && i < 20))
-        .map(({ uid, paper_key, type, draft, rubric_checks, ai_feedback, updated_at, completed_at }) => ({
+        .map(({ uid, paper_key, type, draft, rubric_checks, ai_feedback, updated_at, completed_at, ...studio }) => ({
+          ...studio,
           uid, paper_key, type, draft, rubric_checks: [...new Set(rubric_checks)].sort((a, b) => a - b), ai_feedback, updated_at,
           ...(completed_at === undefined ? {} : { completed_at }),
         })),

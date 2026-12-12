@@ -252,8 +252,8 @@ object SyncMerge {
                                     listOf(row["updated_at"], row["type"], row["draft"], row["ai_feedback"],
                                         JsonPrimitive(row.items("rubric_checks").joinToString(",")), row["completed_at"])
                                 }
-                                val completed = max(previous.num("completed_at", -1.0), next.num("completed_at", -1.0))
-                                if (completed < 0) winner else JsonObject(winner + ("completed_at" to JsonPrimitive(completed)))
+                                val latest = if (previous.num("completed_at", -1.0) > next.num("completed_at", -1.0)) previous else next
+                                latest["completed_at"]?.let { JsonObject(winner + ("completed_at" to it)) } ?: winner
                             }
                             else -> lww(previous, next)
                         }

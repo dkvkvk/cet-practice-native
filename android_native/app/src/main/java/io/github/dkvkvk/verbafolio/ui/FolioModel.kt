@@ -202,6 +202,11 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun loadStudioImages(key: String) = run {
+        withContext(Dispatchers.IO) { repository.cacheFigures(repository.open(key)) }
+        imageRevision.value++
+        library.refresh()
+    }
     fun retryImages() = run {
         val current = paper.value ?: return@run
         withContext(Dispatchers.IO) { repository.cacheFigures(current) }
@@ -321,6 +326,7 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resolveWrong(uid: String, mastered: Boolean = true) { run { store.mastery(uid, mastered) } }
+    fun saveStudio(row: JsonObject) { run { store.studio(row) } }
     fun saveDraft(question: Question, text: String, checks: Set<Int>, done: Boolean = false) {
         val header = paper.value?.header ?: return
         pendingDrafts.remove(question.uid)?.cancel()
@@ -450,9 +456,11 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
             try {
                 val provider = if (mode == "gist") GitHubGist(token, target) else WebDav(target, user, token)
                 val remote = withContext(Dispatchers.IO) { provider.pull() }
-                if (remote.payload != null) store.merge(withContext(Dispatchers.Default) {
-                    Crypto.decrypt(remote.payload, passphrase, Crypto.CLOUD_LIMIT)
-                })
+                if (remote.payload != null) {
+                    store.merge(withContext(Dispatchers.Default) {
+                        Crypto.decrypt(remote.payload, passphrase, Crypto.CLOUD_LIMIT)
+                    })
+                }
                 val merged = store.wire(store.snapshot())
                 val locator = withContext(Dispatchers.IO) {
                     provider.push(Crypto.encrypt(merged, passphrase, Crypto.CLOUD_LIMIT), remote)

@@ -43,6 +43,7 @@ internal fun ReviewPage(model: FolioModel) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
+            Text(Writing.stats(archive.obj("web_records")))
             Heading("温故复习", "待重做 ${mistakes.count { !it.mastered }} 题 · 到期 $due 词")
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

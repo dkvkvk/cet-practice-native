@@ -8,7 +8,7 @@ plugins {
 
 val studyAssets = tasks.register<Copy>("collectStudyAssets") {
     from(rootProject.file("../qt_desktop/assets/words.tsv"))
-    from(rootProject.file("../web")) { include("listening-manifest.json", "dicts-catalog.json") }
+    from(rootProject.file("../web")) { include("writing-guide.json", "writing-tasks.json", "listening-manifest.json", "dicts-catalog.json") }
     from(rootProject.file("../frontend/src")) { include("cet4ListeningCues.json", "cet6ListeningCues.json") }
     into(layout.buildDirectory.dir("generated/studyAssets"))
 }

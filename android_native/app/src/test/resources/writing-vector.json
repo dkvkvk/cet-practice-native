@@ -1,0 +1,75 @@
+{
+  "passphrase": "Folio test 写译",
+  "payload": {
+    "format": "verba-folio-sync-1",
+    "lan_format": "cet-lan-snapshot-1",
+    "updated_at": 1797050162,
+    "client": "web",
+    "user": "",
+    "version": "3.6.0",
+    "snapshot": {
+      "format": "cet-lan-snapshot-1",
+      "study": null,
+      "vocabulary": []
+    },
+    "web_records": {
+      "bookmarks": [],
+      "notes": [],
+      "attempts": [],
+      "highlights": [],
+      "compositions": [
+        {
+          "taskType": "writing",
+          "exam": "cet6",
+          "customPrompt": "Reading",
+          "durationSec": 73,
+          "reflection": "举例",
+          "revisions": [
+            {
+              "text": "We read.",
+              "at": 700
+            },
+            {
+              "text": "Books bring people together.",
+              "at": 880
+            }
+          ],
+          "rubric": [
+            2,
+            3,
+            2,
+            2,
+            3
+          ],
+          "selfScore": 12,
+          "scoreHistory": [
+            10,
+            12
+          ],
+          "uid": "custom-demo",
+          "paper_key": "custom",
+          "type": "writing",
+          "draft": "Books bring people together.",
+          "rubric_checks": [
+            0,
+            2
+          ],
+          "ai_feedback": "保留反馈",
+          "updated_at": 900,
+          "completed_at": 890
+        }
+      ],
+      "mastery": []
+    }
+  },
+  "envelope": {
+    "format": "verba-folio-encrypted-1",
+    "version": 1,
+    "kdf": "PBKDF2-SHA256",
+    "iterations": 210000,
+    "salt": "Sibz5nUiQYdjXrHrsi8nLQ==",
+    "cipher": "AES-256-GCM",
+    "iv": "ZUfvuaqKyT6fDfHC",
+    "ciphertext": "60x5C2TBo12QugPapB1JSFzN49sdYWjZqTIKPCdNnXfm4eeLAeghzCKyifyLDmSDS9p7mxlp441lRgw9TctmGIxxjN1x5HLHTb0K5NT/yvG0LePw5B3iHAjrHWm0HALxXidem324+M791ZQrZcm20RuSzsMmU6yFvYVx2btGlfYlpT2RX4YUFBjslUQ6aN/tJFjQOGJxqG0ZICsBIhjHZDpNs8dzYpDyX+oNGR5eqztu5xN03XTHnO9ONQZ5MW+leRK0nNzV+UhRbeFRNPJlsgnuRlOFBrfBQ2MEMXxKAosoydOr4zaqSNSAMhbQc9gZS8UJrC5nBvHBL2SDKTxsbiv3GKaOqYUW8o3AWyXyiXwbk8bVSDwGoukHtIQOhhZ1yYVRCwB710YZgehLyngWNZwqYUjmgIm6QbwdMvQp6Q1KiZda9fvIe5OQbmLU7WdKU6VYI/buy01CvfJiOM2jnOuVT+ZNq5qKhFZpylfweGMQGDCGlKJYtYQhA42m0PTxHpQdijRtvsLhXSw2hSnBaILRWA1LMvqdT4eBboCIz6nMEIggV1ul+pdrkoaL1DLRFmOumH7bEosqgOLw3Vj7HbJxl4HuIg7rRpJvytAHa0ffTxAqKNBnt3Jvkc+f9DTJdFFZmdh0/9wDmQhXQDoINU19Xtfv3Qs9YdFyfyKy1aaUALXlLTQzpRzn1sZAvqovAceL1s8PYsqZiZnwJYe8tx8nuMOtFqGzGUH5KFN9bJMHhyH/Jz33xtdbedh+YEfdMTAQt00w4mRXPf7VmkSgr7XD8KJ68tgsm1QZhSevj4yVANkyLrVva/G+gKhVJMAJ0R2iWise3kqYW4HpOJbofT/et+EJPJGCYf83SrMqWAJmty4VwjDkB25wVDvz7uXWe9kblVCMuvmsT1qsLCzQ65xnQavY3GMkNuhxWD+Q0NmnXPOkug4TtsXE6VqOW7izQROOVyRttxXvx+n1hzNpqorrqYfir2tW6IIpNJeUNBX6VyIIqL0="
+  }
+}

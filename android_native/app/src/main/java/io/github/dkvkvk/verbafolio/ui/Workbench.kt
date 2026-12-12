@@ -520,14 +520,14 @@ internal fun PassageText(passage: Passage, marks: List<JsonObject>, model: Folio
 }
 
 @Composable
-private fun PaperImage(model: FolioModel, name: String) {
+internal fun PaperImage(model: FolioModel, name: String, load: () -> Unit = model::retryImages) {
     val revision by model.imageRevision.collectAsStateWithLifecycle()
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, name, revision) {
         value = withContext(Dispatchers.IO) {
             model.repository.figure(name)?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
         }
     }
-    if (bitmap == null) TextButton({ model.retryImages() }) { Text("加载题图") }
+    if (bitmap == null) TextButton(load) { Text("加载题图") }
     val image = bitmap ?: return
     var enlarge by rememberSaveable(name) { mutableStateOf(false) }
     Image(image, "真题附图", Modifier.fillMaxWidth().aspectRatio(image.width.toFloat() / image.height)

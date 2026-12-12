@@ -8,7 +8,7 @@ const shellFiles = [
   "index.html", "styles-tokens.css", "styles-base.css", "styles.css", "styles-responsive.css",
   "app-icon-32.png", "manifest.webmanifest", "app-icon-192.png", "app-icon-512.png",
   "sample-papers.js", "paper.schema.json", "vocab-core.js", "study-tools.js", "paper-builder.js", "vocab-study.js", "dicts-store.js", "dicts-catalog.json",
-  "assets-config.js", "web-content.js", "date-field.js", "listening-manifest.json",
+  "writing.js", "writing-guide.json", "writing-tasks.json", "assets-config.js", "web-content.js", "date-field.js", "listening-manifest.json",
   "vocab-audio.js", "ambient-audio.js", "experience.js", "focus-timer.js", "palette.js", "listening.js", "assistant.js",
   "sync-envelope.js", "sync-merge.js", "sync-providers.js", "sync.js", "sync-page.js", "state-storage.js",
   "highlights.js", "word-collector.js", "vocab-library.js", "vocab-quick.js", "workbench-reading.js", "workbench-writing.js", "workbench-page.js",

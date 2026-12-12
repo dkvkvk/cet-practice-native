@@ -126,6 +126,7 @@
       leaveVocab: () => vocabularyPage.leave(), leaveWorkbench: () => workbenchPage.leave(),
       renderers: {
         today: renderToday, vocab: (root) => vocabularyPage.render(root),
+        studio: (root) => window.Writing.render(root, { state, saveState: saveInMemoryOnFailure, scheduleSave, mergeSavedProgress, openAssistant, escapeHtml, showToast }),
         workbench: renderWorkbench, mistakes: renderMistakes, analytics: renderAnalytics,
         assistant: renderAssistant, settings: renderSettings,
         sync: (root) => window.VerbaSyncPage.render(root,

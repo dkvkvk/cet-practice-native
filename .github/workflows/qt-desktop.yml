@@ -61,6 +61,8 @@ jobs:
         run: |
           python qt_desktop/check_vocabulary.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python qt_desktop/check_writing.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python qt_desktop/check_updater.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python qt_desktop/check_flows.py "$env:RUNNER_TEMP/qa" "$env:RUNNER_TEMP/qa-profile"
@@ -87,7 +89,7 @@ jobs:
             '--exclude-module','PySide6.QtWebEngineCore','--exclude-module','PySide6.QtWebEngineWidgets',
             '--exclude-module','PySide6.QtWebEngineQuick','--exclude-module','PySide6.QtWebChannel'
           )
-          foreach ($asset in @('app.ico','content-index.json','upstream-index.json','words.tsv','cet4ListeningCues.json','cet6ListeningCues.json')) {
+          foreach ($asset in @('app.ico','content-index.json','upstream-index.json','words.tsv','writing-guide.json','writing-tasks.json','cet4ListeningCues.json','cet6ListeningCues.json')) {
             $opts += '--add-data', ((Join-Path $assets $asset) + ':assets')
           }
           $opts += '--add-data', ((Resolve-Path -LiteralPath web/dicts-catalog.json).Path + ':assets')

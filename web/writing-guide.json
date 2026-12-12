@@ -1,0 +1,217 @@
+{
+  "phrases": [
+    {
+      "group": "开头引入",
+      "en": "In recent years,",
+      "zh": "近年来",
+      "example": "In recent years, libraries have become community hubs.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "开头引入",
+      "en": "One question worth asking is",
+      "zh": "值得探讨的问题是",
+      "example": "One question worth asking is how we measure progress.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "观点论证",
+      "en": "A case in point is",
+      "zh": "一个恰当的例子是",
+      "example": "A case in point is the campus bike scheme.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "观点论证",
+      "en": "This is particularly true of",
+      "zh": "对……尤其如此",
+      "example": "This is particularly true of first-year students.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "图表与图画描述",
+      "en": "The chart shows a steady rise in",
+      "zh": "图表显示……稳步增长",
+      "example": "The chart shows a steady rise in rail travel.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "图表与图画描述",
+      "en": "In the foreground,",
+      "zh": "在画面前景中",
+      "example": "In the foreground, two children are planting a tree.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "让步与对比",
+      "en": "Admittedly,",
+      "zh": "诚然",
+      "example": "Admittedly, the plan is costly.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "让步与对比",
+      "en": "By contrast,",
+      "zh": "相比之下",
+      "example": "By contrast, rural schools have fewer options.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "因果与建议",
+      "en": "This can be attributed to",
+      "zh": "这可以归因于",
+      "example": "This can be attributed to better access to books.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "因果与建议",
+      "en": "One practical step would be to",
+      "zh": "可行的措施之一是",
+      "example": "One practical step would be to extend library hours.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "结尾总结",
+      "en": "Taken together,",
+      "zh": "综合来看",
+      "example": "Taken together, these findings support the proposal.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "结尾总结",
+      "en": "In the long run,",
+      "zh": "从长远来看",
+      "example": "In the long run, prevention costs less.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "翻译高频文化与社会表达",
+      "en": "intangible cultural heritage",
+      "zh": "非物质文化遗产",
+      "example": "Paper cutting is part of our intangible cultural heritage.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    },
+    {
+      "group": "翻译高频文化与社会表达",
+      "en": "access to public services",
+      "zh": "获得公共服务的机会",
+      "example": "The project improves access to public services.",
+      "exams": [
+        "cet4",
+        "cet6",
+        "kaoyan"
+      ]
+    }
+  ],
+  "stop": [
+    "a",
+    "an",
+    "the",
+    "to",
+    "of",
+    "and",
+    "in",
+    "is",
+    "are",
+    "for",
+    "we",
+    "our",
+    "it",
+    "this",
+    "that",
+    "be",
+    "have",
+    "has",
+    "with",
+    "can",
+    "on",
+    "at",
+    "by",
+    "or",
+    "as",
+    "from",
+    "i",
+    "you",
+    "they",
+    "their",
+    "was",
+    "were",
+    "will",
+    "should",
+    "not",
+    "more",
+    "its",
+    "but",
+    "if",
+    "also",
+    "which"
+  ],
+  "replace": {
+    "important": "essential / significant",
+    "good": "beneficial / effective",
+    "many": "numerous / a range of",
+    "people": "individuals / residents",
+    "think": "believe / argue",
+    "use": "adopt / employ",
+    "make": "create / produce"
+  },
+  "dimensions": [
+    "审题切题",
+    "结构连贯",
+    "词汇丰富",
+    "句式多样",
+    "语法准确"
+  ]
+}
