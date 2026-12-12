@@ -109,7 +109,7 @@ object AppUpdater {
 
             val apkUrl = apk.str("browser_download_url")
             if (!apkUrl.startsWith(trustedDownloadPrefix)) continue
-            val apkSize = apk.num("size")
+            val apkSize = apk.num("size").toLong()
             if (apkSize <= 0L || apkSize > MAX_APK_BYTES) continue
 
             val sumsAsset = assets.firstOrNull { it.str("name") == "SHA256SUMS.txt" }
