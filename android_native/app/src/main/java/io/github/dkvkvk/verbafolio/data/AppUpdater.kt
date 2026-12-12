@@ -40,6 +40,8 @@ sealed interface UpdateUiState {
 object AppUpdater {
     const val REPOSITORY = "dkvkvk/verba-folio"
     const val RELEASES_URL = "https://github.com/$REPOSITORY/releases"
+    const val RELEASES_ATOM_URL = "https://github.com/$REPOSITORY/releases.atom"
+    const val EXPANDED_ASSETS_PREFIX = "https://github.com/$REPOSITORY/releases/expanded_assets/"
     const val API_RELEASES_URL = "https://api.github.com/repos/$REPOSITORY/releases?per_page=15"
     private const val TRUSTED_DOWNLOAD_PREFIX = "https://github.com/$REPOSITORY/releases/download/"
     private const val TRUSTED_RELEASE_PREFIX = "https://github.com/$REPOSITORY/releases/tag/"
@@ -48,6 +50,17 @@ object AppUpdater {
     private val VERSION_RE = Regex("""(?:android-)?v?(\d+)\.(\d+)\.(\d+)""")
     private val ARM64_APK_RE = Regex("""^VerbaFolio-[0-9][A-Za-z0-9.-]*-android-arm64\.apk$""")
     private val ANY_APK_RE = Regex("""^VerbaFolio-[0-9][A-Za-z0-9.-]*-android-[A-Za-z0-9.-]+\.apk$""")
+    private val ENTRY_RE = Regex("<entry>([\\s\\S]*?)</entry>")
+    private val LINK_HREF_RE = Regex("<link\\b[^>]*\\bhref=\"([^\"]+)\"")
+    private val TITLE_RE = Regex("<title[^>]*>([^<]+)</title>")
+    private val HREF_RE = Regex("href=\"([^\"]+)\"")
+
+    private data class AtomCandidate(
+        val versionParts: List<Int>,
+        val tag: String,
+        val releaseUrl: String,
+        val title: String,
+    )
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -132,23 +145,158 @@ object AppUpdater {
         return best?.second
     }
 
-    suspend fun checkLatest(
-        currentVersion: String = BuildConfig.VERSION_NAME,
-        apiUrl: String = API_RELEASES_URL,
-        http: OkHttpClient = client,
-        trustedDownloadPrefix: String = TRUSTED_DOWNLOAD_PREFIX,
-        trustedReleasePrefix: String = TRUSTED_RELEASE_PREFIX,
-    ): AppUpdate? = withContext(Dispatchers.IO) {
+    private fun parseAtomCandidates(
+        xml: String,
+        currentVersion: String,
+        trustedReleasePrefix: String,
+    ): List<AtomCandidate> {
+        val current = parseVersion(currentVersion) ?: return emptyList()
+        val results = mutableListOf<AtomCandidate>()
+        for (match in ENTRY_RE.findAll(xml)) {
+            val block = match.groupValues[1]
+            val linkUrl = LINK_HREF_RE.find(block)?.groupValues?.get(1)?.trim() ?: continue
+            if (!linkUrl.startsWith(trustedReleasePrefix)) continue
+            val tag = linkUrl.removePrefix(trustedReleasePrefix).trim().trimEnd('/')
+            if (tag.isEmpty() || tag.contains('/') || tag.contains('?') || tag.contains('#')) continue
+            val versionParts = parseVersion(tag) ?: continue
+            if (compareVersions(versionParts, current) <= 0) continue
+            val title = TITLE_RE.find(block)?.groupValues?.get(1)?.trim()
+                ?.replace("&amp;", "&")
+                ?.replace("&lt;", "<")
+                ?.replace("&gt;", ">")
+                .orEmpty()
+            results += AtomCandidate(versionParts, tag, linkUrl, title)
+        }
+        return results.sortedWith { a, b -> compareVersions(b.versionParts, a.versionParts) }
+    }
+
+    private fun parseExpandedAssets(
+        html: String,
+        candidate: AtomCandidate,
+        trustedDownloadPrefix: String,
+        downloadOrigin: String,
+    ): AppUpdate? {
+        val origin = downloadOrigin.trimEnd('/')
+        val tagSegment = "/${candidate.tag}/"
+        val assets = mutableListOf<Pair<String, String>>()
+        for (match in HREF_RE.findAll(html)) {
+            val rawHref = match.groupValues[1].trim()
+            val url = if (rawHref.startsWith("/")) "$origin$rawHref" else rawHref
+            if (!url.startsWith(trustedDownloadPrefix) || !url.contains(tagSegment)) continue
+            val fileName = url.substringAfterLast('/').substringBefore('?').substringBefore('#')
+            if (fileName.isNotEmpty()) assets += fileName to url
+        }
+        val apk = assets.firstOrNull { ARM64_APK_RE.matches(it.first) }
+            ?: assets.firstOrNull { ANY_APK_RE.matches(it.first) }
+            ?: return null
+        val sumsUrl = assets.firstOrNull { it.first == "SHA256SUMS.txt" }?.second
+        return AppUpdate(
+            version = candidate.versionParts.joinToString("."),
+            tag = candidate.tag,
+            releaseUrl = candidate.releaseUrl,
+            apkName = apk.first,
+            apkUrl = apk.second,
+            apkSize = 0L,
+            sumsUrl = sumsUrl,
+            notes = candidate.title,
+        )
+    }
+
+    private fun checkViaAtom(
+        currentVersion: String,
+        atomUrl: String,
+        expandedAssetsPrefix: String,
+        http: OkHttpClient,
+        trustedDownloadPrefix: String,
+        trustedReleasePrefix: String,
+        downloadOrigin: String,
+    ): AppUpdate? {
+        val atomReq = Request.Builder()
+            .url(atomUrl)
+            .header("Accept", "application/atom+xml, application/xml;q=0.9, */*;q=0.8")
+            .header("User-Agent", "VerbaFolio-Android/$currentVersion")
+            .build()
+        val xml = http.newCall(atomReq).execute().use { res ->
+            if (!res.isSuccessful) error(formatHttpError(res.code))
+            res.body?.string() ?: error("更新服务未返回数据。")
+        }
+        val candidates = parseAtomCandidates(xml, currentVersion, trustedReleasePrefix)
+        for (candidate in candidates) {
+            val assetsReq = Request.Builder()
+                .url("${expandedAssetsPrefix.trimEnd('/')}/${candidate.tag}")
+                .header("Accept", "text/html, */*;q=0.8")
+                .header("User-Agent", "VerbaFolio-Android/$currentVersion")
+                .build()
+            val html = http.newCall(assetsReq).execute().use { res ->
+                if (!res.isSuccessful) error(formatHttpError(res.code))
+                res.body?.string().orEmpty()
+            }
+            val found = parseExpandedAssets(html, candidate, trustedDownloadPrefix, downloadOrigin)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun checkViaApi(
+        currentVersion: String,
+        apiUrl: String,
+        http: OkHttpClient,
+        trustedDownloadPrefix: String,
+        trustedReleasePrefix: String,
+    ): AppUpdate? {
         val req = Request.Builder()
             .url(apiUrl)
             .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "VerbaFolio-Android/$currentVersion")
             .build()
-        http.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) error("检查更新失败（HTTP ${res.code}），请稍后重试。")
+        return http.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) error(formatHttpError(res.code))
             val body = res.body?.string() ?: error("更新服务未返回数据。")
             val array = Json.parseToJsonElement(body) as? JsonArray ?: error("更新清单格式无效。")
             selectAndroidRelease(array, currentVersion, trustedDownloadPrefix, trustedReleasePrefix)
+        }
+    }
+
+    private fun formatHttpError(code: Int): String = when (code) {
+        403, 429 -> "GitHub 访问受限（HTTP $code），请稍后重试或点击「打开 Releases」手动下载。"
+        else -> "检查更新失败（HTTP $code），请稍后重试。"
+    }
+
+    suspend fun checkLatest(
+        currentVersion: String = BuildConfig.VERSION_NAME,
+        apiUrl: String = API_RELEASES_URL,
+        atomUrl: String = RELEASES_ATOM_URL,
+        expandedAssetsPrefix: String = EXPANDED_ASSETS_PREFIX,
+        http: OkHttpClient = client,
+        trustedDownloadPrefix: String = TRUSTED_DOWNLOAD_PREFIX,
+        trustedReleasePrefix: String = TRUSTED_RELEASE_PREFIX,
+        downloadOrigin: String = "https://github.com",
+    ): AppUpdate? = withContext(Dispatchers.IO) {
+        var primaryError: Throwable? = null
+        try {
+            return@withContext checkViaAtom(
+                currentVersion = currentVersion,
+                atomUrl = atomUrl,
+                expandedAssetsPrefix = expandedAssetsPrefix,
+                http = http,
+                trustedDownloadPrefix = trustedDownloadPrefix,
+                trustedReleasePrefix = trustedReleasePrefix,
+                downloadOrigin = downloadOrigin,
+            )
+        } catch (t: Throwable) {
+            primaryError = t
+        }
+        try {
+            return@withContext checkViaApi(
+                currentVersion = currentVersion,
+                apiUrl = apiUrl,
+                http = http,
+                trustedDownloadPrefix = trustedDownloadPrefix,
+                trustedReleasePrefix = trustedReleasePrefix,
+            )
+        } catch (fallbackError: Throwable) {
+            error(primaryError?.message ?: fallbackError.message ?: "检查更新失败，请稍后重试。")
         }
     }
 

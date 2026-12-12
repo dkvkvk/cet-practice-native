@@ -108,4 +108,87 @@ class UpdaterTest {
             server.shutdown()
         }
     }
+
+    @Test fun checksUpdatesViaAtomFeedWithoutApiRateLimitAndFallsBackToApi() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            val releasePrefix = "$base/dkvkvk/verba-folio/releases/tag/"
+            val downloadPrefix = "$base/dkvkvk/verba-folio/releases/download/"
+            val atomXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <feed xmlns="http://www.w3.org/2005/Atom">
+                  <entry>
+                    <link rel="alternate" type="text/html" href="${releasePrefix}v3.9.0"/>
+                    <title>Windows Only 3.9.0</title>
+                  </entry>
+                  <entry>
+                    <link rel="alternate" type="text/html" href="${releasePrefix}android-v3.7.2"/>
+                    <title>Verba Folio Android v3.7.2 &amp; Fix</title>
+                  </entry>
+                </feed>
+            """.trimIndent()
+            val winOnlyHtml = """<a href="/dkvkvk/verba-folio/releases/download/v3.9.0/CET-Practice-Setup-3.9.0-win-x64.exe">exe</a>"""
+            val androidHtml = """
+                <a href="/dkvkvk/verba-folio/releases/download/android-v3.7.2/SHA256SUMS.txt">SHA256SUMS.txt</a>
+                <a href="/dkvkvk/verba-folio/releases/download/android-v3.7.2/VerbaFolio-3.7.2-android-arm64.apk">apk</a>
+            """.trimIndent()
+
+            // Primary path: Atom + expanded_assets (skips Windows-only v3.9.0, picks android-v3.7.2)
+            server.enqueue(MockResponse().setBody(atomXml))
+            server.enqueue(MockResponse().setBody(winOnlyHtml))
+            server.enqueue(MockResponse().setBody(androidHtml))
+
+            val picked = AppUpdater.checkLatest(
+                currentVersion = "3.7.1",
+                apiUrl = "$base/api/releases",
+                atomUrl = "$base/releases.atom",
+                expandedAssetsPrefix = "$base/expanded_assets/",
+                http = OkHttpClient(),
+                trustedDownloadPrefix = downloadPrefix,
+                trustedReleasePrefix = releasePrefix,
+                downloadOrigin = base,
+            )
+            assertNotNull(picked)
+            assertEquals("3.7.2", picked!!.version)
+            assertEquals("android-v3.7.2", picked.tag)
+            assertEquals("VerbaFolio-3.7.2-android-arm64.apk", picked.apkName)
+            assertEquals("Verba Folio Android v3.7.2 & Fix", picked.notes)
+            assertEquals("${downloadPrefix}android-v3.7.2/SHA256SUMS.txt", picked.sumsUrl)
+
+            // Fallback path: Atom fails -> falls back to GitHub API JSON
+            val apiJson = """
+                [
+                  {
+                    "tag_name": "android-v3.8.0",
+                    "draft": false,
+                    "prerelease": false,
+                    "html_url": "${releasePrefix}android-v3.8.0",
+                    "body": "API fallback release",
+                    "assets": [
+                      { "name": "VerbaFolio-3.8.0-android-arm64.apk", "size": 4096, "browser_download_url": "${downloadPrefix}android-v3.8.0/VerbaFolio-3.8.0-android-arm64.apk" }
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(MockResponse().setBody(apiJson))
+
+            val fallback = AppUpdater.checkLatest(
+                currentVersion = "3.7.1",
+                apiUrl = "$base/api/releases",
+                atomUrl = "$base/releases.atom",
+                expandedAssetsPrefix = "$base/expanded_assets/",
+                http = OkHttpClient(),
+                trustedDownloadPrefix = downloadPrefix,
+                trustedReleasePrefix = releasePrefix,
+                downloadOrigin = base,
+            )
+            assertNotNull(fallback)
+            assertEquals("3.8.0", fallback!!.version)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
