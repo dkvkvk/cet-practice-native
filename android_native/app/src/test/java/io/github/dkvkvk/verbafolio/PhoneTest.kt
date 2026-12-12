@@ -27,6 +27,7 @@ import java.io.File
 class TestApp : android.app.Application() {
     private val case = java.util.UUID.randomUUID().toString()
     override fun getFilesDir() = File(super.getFilesDir(), case).apply { mkdirs() }
+    override fun getDatabasePath(name: String) = File(File(filesDir, "db").apply { mkdirs() }, name)
     override fun getSharedPreferences(name: String?, mode: Int) =
         super.getSharedPreferences(if (name == "folio") "$name-$case" else name, mode)
 
