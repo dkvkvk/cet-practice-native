@@ -8,7 +8,7 @@
   · <a href="#界面预览">界面预览</a>
 </p>
 
-支持**大学英语四级（46 套）**、**六级（76 套）**与**考研英语（46 套）**真题，集**分大题精读作答、三色荧光标注与摘抄本、听力 A–B 复读与逐句听写、离线 SRS 间隔复习词卡、错题重做、AI 研习助教与端到端加密（E2EE）多端同步**于一体。零自建服务器、无账号绑定、无付费订阅，所有素材按需缓存，断网也可全程练习。
+支持**大学英语四级（46 套）**、**六级（76 套）**与**考研英语（46 套）**真题，集**分大题精读作答、写译工坊、三色荧光标注与摘抄本、听力 A–B 复读与逐句听写、离线 SRS 间隔复习词卡、错题重做、AI 研习助教与端到端加密（E2EE）多端同步**于一体。零自建服务器、无账号绑定、无付费订阅，所有素材按需缓存，断网也可全程练习。
 
 ![素笺研习案台：听力精听、期刊排版原文与即时判分](docs/screenshots/workbench-light.png)
 
@@ -28,32 +28,51 @@
 
 ## 界面预览
 
+### Web · 研习案台与写译工坊
+
+| 分大题阅读 · 原文与共享词库 | 写译专项 · 题目、进度和表达抽屉 |
+| --- | --- |
+| ![六级选词填空双栏练习](docs/screenshots/web-reading-section.png) | ![四级写作与高分表达](docs/screenshots/web-writing-studio.png) |
+
+<details>
+<summary>查看学情析微与写译统计</summary>
+
+![学习统计与七天复习负荷](docs/screenshots/web-vocab-analytics.png)
+
+</details>
+
+### Windows · 原生 Qt 桌面版
+
+| 阅读练习与题号定位 | 写译工坊与多稿修订 |
+| --- | --- |
+| ![Windows 仔细阅读](docs/screenshots/windows-reading.png) | ![Windows 写作工作台](docs/screenshots/windows-writing-studio.png) |
+
+### Android · 手机与平板
+
 <table>
   <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/today-light.png" alt="今日日课：考试倒计时、三步日课与打卡进度"><br>
-      <sub><b>今日日课</b> · 目标考试倒计时、三步学习清单与连续专注统计</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/vocab-light.png" alt="拾词温故：离线闪卡、美英发音与间隔复习"><br>
-      <sub><b>拾词温故</b> · 闪卡回忆、拼写/默写、选义速刷与美英双音朗读</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/analytics-light.png" alt="学情析微：记忆曲线四阶段分布与未来 7 天复习负荷"><br>
-      <sub><b>学情析微</b> · 记忆曲线四档分布、未来 7 天复习负荷与近 7/30 天复盘</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/workbench-dark.png" alt="素笺研习墨砚暗色精读案台"><br>
-      <sub><b>墨砚暗色模式</b> · 暖纸/青苔 × 浅色/深色跨端同步与沉浸书斋</sub>
-    </td>
+    <td width="25%" valign="top"><img src="docs/screenshots/android-phone-reading.png" alt="原文常驻和可拖动答题卡"><br>手机 · 左右滑动切题</td>
+    <td width="25%" valign="top"><img src="docs/screenshots/android-phone-writing.png" alt="原生 Compose 写译工坊"><br>手机 · 计时写作</td>
+    <td width="50%" valign="top"><img src="docs/screenshots/android-tablet-split.png" alt="平板独立滚动双栏"><br>平板 · 左侧精读，右侧作答</td>
   </tr>
 </table>
+
+截图使用独立的演示档案。Web 由 Playwright 在 1440 × 900 窗口采集，Windows 使用 Qt 窗口截图，Android 使用 Robolectric 原生图形模式渲染。预览展示本分支功能，已发布版本可能有所不同。
 
 ---
 
 ## 核心功能一览
+
+### 写作与翻译专项 · 写译工坊
+
+在 Web 或 Windows 侧栏点「写译专项」，在 Android 打开「真题 → 写译专项」。内置 **207 道写作、284 道翻译**，可按考试、题型、年份和进度筛选，也可随机抽题或自拟题目。
+
+1. **起草**　按需开启 30 分钟计时，查看词数进度。七类离线表达支持中英文搜索，点击即可插入光标位置。草稿与原卷对应题目共用。
+2. **自检**　点「完成与复盘」，对照范文或参考译文，检查段落、句长、实词重复、标点和大写。选中参考作答中的英文可查本地词义、加入词本。提示采用离线规则，不代表考试评分。
+3. **修订**　从审题、结构、词汇、句式、语法五方面各评 0–3 分，保存反思和历次评分。在每次修改前后点「保存稿件」，即可任选两版查看词级增删。Web 和 Qt 可调用已配置的 AI 助教，Android 可复制含题目与习作的批改提示词。
+4. **回顾**　学情或复习页汇总已练题数、最近十篇已评分习作的均分和当前稿累计词数。同题多次修订按一篇计算。
+
+写译记录仍由 `web_records.compositions` 承载，使用 `paper_key` 与 `uid` 识别同一题。原有同步和加密格式不变。建议参与写译同步的设备均更新到包含工坊的版本，旧客户端重新保存档案时可能忽略新增字段。
 
 ### 1. 真题精读与分大题作答
 - **题库覆盖**：四级 46 套（最新至 2026 年 6 月）、六级 76 套（最新至 2026 年 6 月）、考研英语 46 套（含英语一/二与早年统考）。
