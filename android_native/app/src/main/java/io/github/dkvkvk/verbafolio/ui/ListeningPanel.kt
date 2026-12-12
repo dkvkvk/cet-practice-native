@@ -1,147 +1,197 @@
 package io.github.dkvkvk.verbafolio.ui
 
-import android.content.ComponentName
-import android.net.Uri
-import android.os.Bundle
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
-import io.github.dkvkvk.verbafolio.data.ListeningService
-import io.github.dkvkvk.verbafolio.domain.Paper
-import kotlinx.coroutines.delay
-import java.io.File
+import androidx.work.WorkInfo
+import io.github.dkvkvk.verbafolio.data.*
+import io.github.dkvkvk.verbafolio.domain.*
+import kotlinx.coroutines.launch
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ListeningPanel(model: FolioModel, paper: Paper) {
-    val context = LocalContext.current
     val track by model.track.collectAsStateWithLifecycle()
     val nodes by model.nodes.collectAsStateWithLifecycle()
     val cached by model.cached.collectAsStateWithLifecycle()
+    val resolving by model.resolvingTrack.collectAsStateWithLifecycle()
+    val state by model.player.state.collectAsStateWithLifecycle()
     val jobs by model.library.transfers.collectAsStateWithLifecycle()
-    val transfer = jobs[track?.filename]?.takeIf { it.active }?.percent?.div(100f)
-    var player by remember { mutableStateOf<MediaController?>(null) }
-    var index by remember(paper.header.key, nodes) { mutableIntStateOf(0) }
-    var revision by remember { mutableIntStateOf(0) }
-    var ready by remember(paper.header.key) { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(false) }
-    var position by remember { mutableLongStateOf(0L) }
-    var length by remember { mutableLongStateOf(0L) }
-    var intended by remember(paper.header.key) { mutableStateOf(false) }
-    var a by rememberSaveable(paper.header.key) { mutableLongStateOf(-1L) }
-    var b by rememberSaveable(paper.header.key) { mutableLongStateOf(-1L) }
-    var speed by rememberSaveable { mutableFloatStateOf(1f) }
-    var transcript by rememberSaveable(paper.header.key) { mutableStateOf(false) }
-    val local = cached
-    val candidates = remember(local, nodes) { listOfNotNull(local?.let { Uri.fromFile(File(it)).toString() }) + nodes }
-    val source = candidates.getOrNull(index)
-    DisposableEffect(context) {
-        val connection = MediaController.Builder(context, SessionToken(context, ComponentName(context, ListeningService::class.java))).buildAsync()
-        connection.addListener({ player = runCatching { connection.get() }.getOrNull() }, ContextCompat.getMainExecutor(context))
-        onDispose { MediaController.releaseFuture(connection) }
+    val job = jobs[track?.filename]
+    val groups by model.cues.collectAsStateWithLifecycle()
+    val target by model.markTarget.collectAsStateWithLifecycle()
+    var expanded by rememberSaveable(paper.header.key) { mutableStateOf(target != null) }
+    var page by rememberSaveable(paper.header.key) { mutableIntStateOf(if (target != null) 2 else 0) }
+    LaunchedEffect(paper.header.key, track, nodes, cached) {
+        track?.let { model.player.attach(paper.header, it, nodes, cached) }
     }
-    fun loop(controller: MediaController) {
-        controller.sendCustomCommand(ListeningService.LOOP, Bundle().apply { putLong("a", a); putLong("b", b) })
+    val status = when {
+        resolving -> "正在准备录音…"
+        track == null -> "本套暂无录音"
+        state.failed -> "网络较慢，请重试"
+        !state.ready -> "正在加载听力…"
+        else -> timer(state.position) + " / " + timer(state.duration)
     }
-    LaunchedEffect(player, source, revision, paper.header.key) {
-        val controller = player ?: return@LaunchedEffect
-        val url = source ?: return@LaunchedEffect
-        val prior = controller.currentMediaItem
-        if (prior?.mediaId != paper.header.key || prior.localConfiguration?.uri?.toString() != url || revision > 0) {
-            ready = false
-            controller.setMediaItem(MediaItem.Builder().setMediaId(paper.header.key).setUri(url)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(paper.header.title).setArtist("素笺研习").build()).build(), position)
-            controller.playbackParameters = PlaybackParameters(speed, 1f)
-            controller.prepare()
-            if (intended) controller.play()
-        } else {
-            intended = controller.playWhenReady
-            ready = controller.playbackState == Player.STATE_READY
+    val cacheTitle = when {
+        cached != null -> "已离线"
+        job?.active == true -> if (job.percent < 0) "排队中" else "缓存 ${job.percent}%"
+        job?.state == WorkInfo.State.FAILED -> "重试缓存"
+        job?.state == WorkInfo.State.CANCELLED -> "继续缓存"
+        else -> "离线本套"
+    }
+    @Composable fun controls(full: Boolean) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Button(model.player::toggle, enabled = track != null, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                    Text(when {
+                        state.failed -> "重试"
+                        state.playing || state.pending -> "暂停"
+                        else -> "播放"
+                    })
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(status, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                if (track != null) TextButton(model::cacheAudio, enabled = cached == null && job?.active != true,
+                    contentPadding = PaddingValues(horizontal = 5.dp)) { Text(cacheTitle) }
+                if (!full) TextButton({ expanded = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("精听") }
+            }
+            if (track != null && (full || state.ready)) {
+                var seek by remember { mutableStateOf<Float?>(null) }
+                val total = state.duration.coerceAtLeast(1).toFloat()
+                Slider(seek ?: state.position.toFloat().coerceIn(0f, total), { seek = it },
+                    modifier = Modifier.fillMaxWidth().height(if (full) 40.dp else 30.dp),
+                    valueRange = 0f..total, enabled = state.ready,
+                    onValueChangeFinished = { seek?.let { model.player.seek(it.toLong()) }; seek = null })
+                seek?.let { Text("定位至 " + timer(it.toLong()), style = MaterialTheme.typography.labelSmall) }
+            }
         }
-        delay(7500)
-        if (!ready && controller.currentMediaItem?.mediaId == paper.header.key) index++
     }
-    DisposableEffect(player, source, paper.header.key) {
-        val controller = player
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (controller?.currentMediaItem?.mediaId != paper.header.key) return
-                if (playbackState == Player.STATE_READY) {
-                    ready = true
-                    loop(controller)
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
+        Box(Modifier.padding(horizontal = 10.dp, vertical = 3.dp)) { controls(false) }
+    }
+    if (!expanded) return
+    ModalBottomSheet(
+        onDismissRequest = { expanded = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        val scroll = rememberScrollState()
+        val scope = rememberCoroutineScope()
+        Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll).padding(horizontal = 18.dp)
+            .padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            controls(true)
+            if (track != null) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (speed in listOf(.75f, 1f, 1.25f, 1.5f)) {
+                        FilterChip(state.speed == speed, { model.player.speed(speed) }, { Text("$speed×") })
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton({ model.player.seek(state.position - 3000) }, enabled = state.ready) { Text("−3 秒") }
+                    TextButton({ model.player.seek(state.position + 3000) }, enabled = state.ready) { Text("+3 秒") }
+                    TextButton({ model.player.repeat(state.position, -1) }, enabled = state.ready) {
+                        Text(if (state.a < 0) "设 A" else "A " + timer(state.a))
+                    }
+                    TextButton({ model.player.repeat(state.a, state.position) },
+                        enabled = state.ready && state.a >= 0 && state.position >= state.a + 300) {
+                        Text(if (state.b < 0) "设 B" else "B " + timer(state.b))
+                    }
+                    if (state.a >= 0) TextButton({ model.player.repeat(-1, -1) }) { Text("清除复读") }
+                }
+                if (job?.state == WorkInfo.State.FAILED && cached == null)
+                    Text(job.message, style = MaterialTheme.typography.bodySmall)
+            }
+            HorizontalDivider()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("题组定位", "逐句听写", "原文").forEachIndexed { index, title ->
+                    FilterChip(page == index, { page = index }, { Text(title) })
                 }
             }
-            override fun onPlayerError(error: PlaybackException) {
-                if (controller?.currentMediaItem?.mediaId == paper.header.key) { ready = false; index++ }
+            when {
+                page == 0 -> {
+                    if (groups.isEmpty()) Text("暂无题组时间点，可以在播放时设 A、B 两点复听。")
+                    val active = groups.lastOrNull { state.position >= it.millis }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        groups.forEach { cue ->
+                            FilterChip(active == cue, {
+                                model.player.repeat(-1, -1)
+                                model.player.seek(cue.millis)
+                                if (!state.playing && !state.pending) model.player.toggle()
+                            }, { Text("第 ${cue.label} 题  ·  " + timer(cue.millis)) }, enabled = state.ready)
+                        }
+                    }
+                }
+                paper.transcript.isBlank() -> Text("本套暂未收录听力原文。")
+                page == 1 -> Dictation(model, paper)
+                else -> {
+                    val archive by model.archive.collectAsStateWithLifecycle()
+                    val marks = archive.obj("web_records").rows("highlights").filter {
+                        it.str("paper_key") == paper.header.key && it.str("target") == "transcript" && it.str("deleted") != "true"
+                    }
+                    PassageText(Passage(paper.transcript, 0), marks, model, null, {}, target, "transcript") { top ->
+                        scope.launch { scroll.scrollTo(top); model.markTarget.value = null }
+                    }
+                }
             }
-        }
-        controller?.addListener(listener)
-        onDispose { controller?.removeListener(listener) }
-    }
-    LaunchedEffect(player, a, b) { player?.let(::loop) }
-    LaunchedEffect(player, paper.header.key) {
-        while (true) {
-            player?.takeIf { it.currentMediaItem?.mediaId == paper.header.key }?.let {
-                playing = it.isPlaying
-                if (it.duration > 0) length = it.duration
-                if (it.playbackState == Player.STATE_READY) position = it.currentPosition
-            }
-            delay(175)
-        }
-    }
-    StudyCard {
-        Text("听力精听", style = MaterialTheme.typography.titleMedium)
-        if (paper.header.audio == null) Text("本套暂无录音。")
-        else if (!ready) Text(if (source != null || track == null && nodes.isEmpty()) "正在加载听力…" else "当前网络较慢，可重新加载。")
-        val total = length.takeIf { it > 0 } ?: ((track?.duration ?: 0.0) * 1000).toLong()
-        if (total > 0) {
-            var seek by remember { mutableStateOf<Float?>(null) }
-            Slider(seek ?: position.toFloat().coerceIn(0f, total.toFloat()), { seek = it }, valueRange = 0f..total.toFloat(),
-                enabled = ready, onValueChangeFinished = { seek?.let { player?.seekTo(it.toLong()) }; seek = null })
-            Text("${timer(position)} / ${timer(total)}")
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Button({
-                if (source == null) { index = 0; revision++ }
-                intended = !playing
-                if (intended) player?.play() else player?.pause()
-            }, enabled = paper.header.audio != null && player != null) { Text(if (playing) "暂停" else if (source == null && track != null) "重新加载" else "播放") }
-            TextButton({ player?.seekTo((position - 3000).coerceAtLeast(0)) }, enabled = ready) { Text("−3 秒") }
-            TextButton({ player?.seekTo((position + 3000).coerceAtMost(total)) }, enabled = ready) { Text("+3 秒") }
-            TextButton({ a = position; b = -1 }, enabled = ready) { Text(if (a >= 0) "A ${timer(a)}" else "设 A") }
-            TextButton({ b = position }, enabled = ready && a >= 0 && position >= a + 300) { Text(if (b >= 0) "B ${timer(b)}" else "设 B") }
-            if (a >= 0) TextButton({ a = -1; b = -1 }) { Text("清除复读") }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(.75f, 1f, 1.25f, 1.5f).forEach { value ->
-                FilterChip(speed == value, { speed = value; player?.playbackParameters = PlaybackParameters(value, 1f) },
-                    { Text(value.toString() + "×") })
-            }
-            if (cached != null) TextButton({}, enabled = false) { Text("已离线缓存") }
-            else if (source != null && track != null) TextButton({ model.cacheAudio() }, enabled = transfer == null) {
-                Text(if (transfer == null) "离线缓存本套" else "正在缓存 ${(transfer!! * 100).toInt()}%")
-            }
-            if (paper.transcript.isNotBlank()) TextButton({ transcript = true }) { Text("听力原文") }
         }
     }
-    if (transcript) AlertDialog(onDismissRequest = { transcript = false }, title = { Text("听力原文") },
-        text = { androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 380.dp)) { item {
-            Text(paper.transcript)
-        } } }, confirmButton = { TextButton({ transcript = false }) { Text("完成") } })
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Dictation(model: FolioModel, paper: Paper) {
+    val lines = remember(paper.header.key) { Listening.lines(paper.transcript) }
+    if (lines.isEmpty()) return
+    val key = "dictation-" + paper.header.key
+    var line by rememberSaveable(key) { mutableIntStateOf(model.prefs.getInt(key, 0).coerceIn(lines.indices)) }
+    fun go(index: Int) {
+        line = index
+        model.prefs.edit().putInt(key, index).apply()
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        TextButton({ go(line - 1) }, enabled = line > 0) { Text("上一句") }
+        Text("第 ${line + 1} / ${lines.size} 句")
+        TextButton({ go(line + 1) }, enabled = line < lines.lastIndex) { Text("下一句") }
+    }
+    key(line) {
+        val draft = "$key-$line"
+        var input by rememberSaveable { mutableStateOf(model.prefs.getString(draft, "").orEmpty()) }
+        var checked by rememberSaveable { mutableStateOf(false) }
+        Text("用 A–B 圈定要复听的片段。切句只更换核对文本。", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(input, {
+            input = it.take(1800)
+            model.prefs.edit().putString(draft, input).apply()
+            checked = false
+        }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6, label = { Text("写下听到的内容") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
+        TextButton({ checked = !checked }) { Text(if (checked) "收起原句" else if (input.isBlank()) "查看原句" else "核对听写") }
+        if (checked) {
+            val diff = remember(input) { Listening.dictation(lines[line], input) }
+            Text(lines[line])
+            if (input.isNotBlank()) {
+                Text("匹配度 ${diff.percent}%", color = MaterialTheme.colorScheme.primary)
+                if (diff.missed.isNotEmpty()) {
+                    Text("漏写与错写 · 点词收录", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        diff.missed.forEach { word ->
+                            AssistChip({ model.collect(word, lines[line]) }, { Text("+ $word") })
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun timer(ms: Long) = String.format(Locale.ROOT, "%d:%02d", ms.coerceAtLeast(0) / 60000, ms.coerceAtLeast(0) / 1000 % 60)

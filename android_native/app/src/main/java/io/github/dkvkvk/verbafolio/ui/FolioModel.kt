@@ -63,7 +63,10 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     val gist = MutableStateFlow(prefs.getString("gist", "") ?: "")
     val audioBase = MutableStateFlow(prefs.getString("audio-base", "") ?: "")
     val lastPaper = MutableStateFlow(prefs.getString("paper", "") ?: "")
+    val player = ListeningSession(app, viewModelScope)
     val track = MutableStateFlow<Track?>(null)
+    val resolvingTrack = MutableStateFlow(false)
+    val cues = MutableStateFlow<List<AudioCue>>(emptyList())
     val nodes = MutableStateFlow(emptyList<String>())
     val cached = MutableStateFlow<String?>(null)
     val draftChoices = MutableStateFlow(emptyMap<String, String>())
@@ -102,6 +105,11 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    override fun onCleared() {
+        player.close()
+        super.onCleared()
+    }
+
     private fun report(failure: Throwable) { messages.tryEmit(failure.message?.take(130) ?: "操作未完成，请重试。") }
     private fun run(block: suspend CoroutineScope.() -> Unit) = viewModelScope.launch {
         try { block() } catch (error: CancellationException) { throw error } catch (error: Exception) { report(error) }
@@ -112,6 +120,7 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
         opening.value = null
         failedPaper.value = null
         trackLoad?.cancel()
+        player.close()
         paper.value = null; track.value = null; nodes.value = emptyList(); cached.value = null
         exam.value = value
         countdown.value = prefs.getString("exam-date-$value", "") ?: ""
@@ -129,6 +138,7 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     fun closePaper() {
         currentLoad?.cancel()
         trackLoad?.cancel()
+        player.close()
         opening.value = null
         failedPaper.value = null
         paper.value = null
@@ -139,6 +149,7 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
 
     fun open(header: PaperHeader, uid: String = "", redo: Boolean = false, offset: Int? = null) {
         currentLoad?.cancel()
+        player.close()
         if (page.value != Destination.Workbench) returnTo = page.value
         selectExam(header.exam)
         page.value = Destination.Workbench
@@ -150,7 +161,8 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
                 val loaded = withContext(Dispatchers.IO) { repository.open(header.key) }
                 val exercise = saveLock.withLock { store.exercise(header.key) }
                 val requested = loaded.parts.find { section ->
-                    if (offset != null) section.passages.any { offset in it.offset until it.offset + it.text.length }
+                    if (offset != null && uid == "@transcript") section.type == "listening"
+                    else if (offset != null) section.passages.any { offset in it.offset until it.offset + it.text.length }
                     else section.items.any { it.uid == uid }
                 }
                 val saved = prefs.getString("part-" + header.key, "")
@@ -198,27 +210,45 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
         val key = row.str("paper_key").ifBlank { row.str("uid").substringBefore(':') }
         val found = withContext(Dispatchers.IO) { repository.header(key) }
         if (found == null) messages.tryEmit("找不到对应的真题。")
-        else open(found, row.str("uid"), redo, if (highlight) row.num("start").toInt() else null)
+        else open(found, if (row.str("target") == "transcript") "@transcript" else row.str("uid"), redo, if (highlight) row.num("start").toInt() else null)
     }
 
     fun choosePart(id: String) {
+        if (part.value == "listening" && id != "listening") player.pause()
         part.value = id
         paper.value?.let { prefs.edit().putString("part-" + it.header.key, id).apply() }
     }
     private fun resolveAudio() {
         trackLoad?.cancel()
-        track.value = null; nodes.value = emptyList(); cached.value = null
-        val path = paper.value?.header?.audio ?: return
+        resolvingTrack.value = false
+        track.value = null
+        nodes.value = emptyList()
+        cached.value = null
+        cues.value = emptyList()
+        val header = paper.value?.header ?: return
+        val path = header.audio ?: return
+        resolvingTrack.value = true
         trackLoad = run {
-            val result = withContext(Dispatchers.IO) {
-                val manifest = assets.manifest
-                manifest.find(path)?.let { Triple(it, Sources.audio(it, manifest.defaultBase, audioBase.value), assets.cachedAudio(it)?.path) }
-            }
-            if (result != null && paper.value?.header?.audio == path) {
-                track.value = result.first; nodes.value = result.second; cached.value = result.third
-            }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val manifest = assets.manifest
+                    val found = manifest.find(path) ?: return@withContext null
+                    val groups = runCatching {
+                        Listening.cues(assets.asset(header.exam + "ListeningCues.json"), header.key, found.duration)
+                    }.getOrDefault(emptyList())
+                    val file = runCatching { assets.verifiedAudio(found) }.getOrNull()
+                    Triple(found, groups, file)
+                }
+                if (result != null && paper.value?.header?.key == header.key) {
+                    cues.value = result.second
+                    nodes.value = Sources.audio(result.first, assets.manifest.defaultBase, audioBase.value)
+                    cached.value = result.third?.path
+                    track.value = result.first
+                }
+            } finally { if (isActive) resolvingTrack.value = false }
         }
     }
+
     fun cacheAudio() {
         val selected = track.value ?: return
         library.download(listOf(Resource(selected.filename, paper.value?.header?.title ?: "听力", selected.bytes)))

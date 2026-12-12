@@ -101,6 +101,13 @@ class Assets(
     val books by lazy { json.decodeFromString<List<Book>>(asset("dicts-catalog.json")) }
     fun asset(name: String): String = context.assets.open(name).bufferedReader().use { it.readText() }
     fun cachedAudio(track: Track): File? = audioFile(track).takeIf { it.isFile && it.length() == track.bytes }
+    fun verifiedAudio(track: Track): File? {
+        val file = audioFile(track)
+        if (!file.isFile) return null
+        if (file.length() == track.bytes && sha256(file) == track.sha256) return file
+        file.delete()
+        return null
+    }
     internal fun audioFile(track: Track): File {
         require(Regex("[a-z0-9-]+\\.m4a").matches(track.filename) && Regex("[a-f0-9]{64}").matches(track.sha256))
         return File(cache, track.sha256 + "-" + track.filename)

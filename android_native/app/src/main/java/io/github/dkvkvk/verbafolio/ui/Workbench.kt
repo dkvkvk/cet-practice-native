@@ -346,8 +346,8 @@ private val numberedBlank = Regex("""_+\s*\((\d{1,3})\)\s*_+""")
 
 @Composable
 internal fun PassageText(passage: Passage, marks: List<JsonObject>, model: FolioModel,
-                         number: Int?, pick: (Int) -> Unit, destination: Int?, locate: (Int) -> Unit) {
-    val target = "passage"
+                         number: Int?, pick: (Int) -> Unit, destination: Int?, target: String = "passage",
+                         locate: (Int) -> Unit) {
     val currentPick = rememberUpdatedState(pick)
     val currentLocate = rememberUpdatedState(locate)
     val accent = MaterialTheme.colorScheme.primary.toArgb()
