@@ -38,6 +38,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
@@ -103,7 +109,7 @@ private fun PracticeDesk(model: FolioModel, paper: Paper, expanded: Boolean) {
         if (redoUid.isEmpty()) {
             val tabs = rememberLazyListState()
             LaunchedEffect(section.id) { tabs.scrollToItem(paper.parts.indexOf(section)) }
-            LazyRow(Modifier.fillMaxWidth(), state = tabs, contentPadding = PaddingValues(horizontal = 12.dp),
+            LazyRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), state = tabs,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(paper.parts, key = Part::id) { part ->
                     val n = part.items.count(::done)
@@ -275,10 +281,17 @@ private fun AnswerSheet(paper: Paper, choices: Map<String, String>, graded: Set<
 private fun QuestionCard(part: Part, question: Question, choices: Map<String, String>, grade: Boolean, redo: Boolean, model: FolioModel) {
     var retried by rememberSaveable(question.uid, redo) { mutableStateOf("") }
     val reveal = grade || retried.isNotEmpty()
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp),
+    val scroll = rememberScrollState()
+    LaunchedEffect(reveal) { if (reveal) scroll.scrollTo(0) }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp).padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(question.stem, style = MaterialTheme.typography.bodyLarge)
-        if (question.type == "blank") Text("共享词库 · 再点已选词可取消", style = MaterialTheme.typography.labelMedium)
+        if (reveal && !question.answer.isNullOrBlank()) {
+            val chosen = if (redo) retried else choices[question.uid]
+            Text("你的答案 ${chosen.orEmpty().ifBlank { "未答" }}  ·  正确答案 ${question.answer}", color = MaterialTheme.colorScheme.primary)
+            if (question.explanation.isNotBlank()) Text(question.explanation)
+            if (redo) Button(model::closePaper) { Text("返回复习") }
+        } else if (question.type == "blank") Text("共享词库 · 再点已选词可取消", style = MaterialTheme.typography.labelMedium)
         ChoiceGrid(question.options, question.type) { option ->
             val assigned = if (!redo && question.type == "blank") part.items.firstOrNull {
                 it.uid != question.uid && choices[it.uid] == option.key
@@ -325,12 +338,6 @@ private fun QuestionCard(part: Part, question: Question, choices: Map<String, St
                         textAlign = if (compact) TextAlign.Center else TextAlign.Start)
                 }
             }
-        }
-        if (reveal && !question.answer.isNullOrBlank()) {
-            val chosen = if (redo) retried else choices[question.uid]
-            Text("你的答案 ${chosen.orEmpty().ifBlank { "未答" }}  ·  正确答案 ${question.answer}", color = MaterialTheme.colorScheme.primary)
-            if (question.explanation.isNotBlank()) Text(question.explanation)
-            if (redo) Button(model::closePaper) { Text("返回复习") }
         }
     }
 }
@@ -431,7 +438,7 @@ internal fun PassageText(passage: Passage, marks: List<JsonObject>, model: Folio
             setOnTouchListener { view, event ->
                 if (event.actionMasked == MotionEvent.ACTION_UP && event.eventTime - event.downTime < 240 && !hasSelection()) {
                     val at = (view as TextView).getOffsetForPosition(event.x, event.y)
-                    blanks.firstOrNull { at in it.first }?.let { currentPick.value(it.second) }
+                    blanks.firstOrNull { at in it.first }?.let { view.performClick(); currentPick.value(it.second) }
                     currentMarks.value.firstOrNull { mark ->
                         at + passage.offset in mark.num("start").toInt() until mark.num("end").toInt()
                     }?.let { edited = it }
@@ -442,7 +449,7 @@ internal fun PassageText(passage: Passage, marks: List<JsonObject>, model: Folio
             typeface = android.graphics.Typeface.SERIF
             customSelectionActionModeCallback = object : ActionMode.Callback {
                 override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                    menu.add(0, 71, 0, "查词 / 标注").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                    menu.add(0, 71, 0, "查词 / 标注").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                     return true
                 }
                 override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
@@ -522,8 +529,40 @@ private fun PaperImage(model: FolioModel, name: String) {
     }
     if (bitmap == null) TextButton({ model.retryImages() }) { Text("加载题图") }
     val image = bitmap ?: return
-    Image(image, "真题附图", Modifier.fillMaxWidth().aspectRatio(image.width.toFloat() / image.height),
-        contentScale = ContentScale.Fit)
+    var enlarge by rememberSaveable(name) { mutableStateOf(false) }
+    Image(image, "真题附图", Modifier.fillMaxWidth().aspectRatio(image.width.toFloat() / image.height)
+        .clickable(onClickLabel = "放大题图") { enlarge = true }, contentScale = ContentScale.Fit)
+    if (enlarge) Dialog(onDismissRequest = { enlarge = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        var zoom by remember { mutableFloatStateOf(1f) }
+        var pan by remember { mutableStateOf(Offset.Zero) }
+        fun reset() { pan = Offset.Zero; zoom = 1f }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                    val width = constraints.maxWidth.toFloat()
+                    val height = constraints.maxHeight.toFloat()
+                    val fit = minOf(width / image.width, height / image.height)
+                    val transform = rememberTransformableState { factor, delta, _ ->
+                        zoom = (zoom * factor).coerceIn(1f, 6f)
+                        val x = ((image.width * fit * zoom - width) / 2).coerceAtLeast(0f)
+                        val y = ((image.height * fit * zoom - height) / 2).coerceAtLeast(0f)
+                        pan = Offset((pan.x + delta.x).coerceIn(-x, x), (pan.y + delta.y).coerceIn(-y, y))
+                    }
+                    Image(image, "放大的真题附图", Modifier.fillMaxSize()
+                        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (zoom > 1f) reset() else zoom = 2.5f }) }
+                        .transformable(transform)
+                        .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y },
+                        contentScale = ContentScale.Fit)
+                }
+                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton({ if (zoom > 1f) reset() else zoom = 2.5f }) { Text(if (zoom > 1f) "还原" else "放大") }
+                    Text("双指缩放 · 拖动查看", style = MaterialTheme.typography.labelMedium)
+                    TextButton({ enlarge = false }) { Text("关闭") }
+                }
+            }
+        }
+    }
 }
 
 @Composable

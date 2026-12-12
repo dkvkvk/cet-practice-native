@@ -2,6 +2,11 @@ name: Build Verba Folio Android
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_content:
+        description: Test against the official question bank, dictionaries and a listening track
+        type: boolean
+        default: true
   push:
     branches: [main]
     paths:
@@ -10,6 +15,8 @@ on:
       - 'qt_desktop/assets/words.tsv'
       - 'web/dicts-catalog.json'
       - 'web/listening-manifest.json'
+      - 'frontend/src/cet4ListeningCues.json'
+      - 'frontend/src/cet6ListeningCues.json'
   pull_request:
     paths:
       - 'android_native/**'
@@ -42,8 +49,21 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Run JVM tests
-        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Prepare verified fixtures for a full material check
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_content
+        run: python3 prepare-fixtures.py
+      - name: Run JVM and native UI tests
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug
+      - name: Upload Android test results and rendered screens
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VerbaFolio-Android-Checks
+          path: |
+            android_native/app/build/reports/tests/testDebugUnitTest/
+            android_native/app/build/reports/screens/
+            android_native/app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
       - name: Build APK without signing credentials
         run: |
           set -euo pipefail

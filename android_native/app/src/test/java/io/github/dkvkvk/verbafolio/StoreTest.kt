@@ -16,15 +16,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class StoreTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val db = lazy { LearningStore(context) }
+    private val store get() = db.value
+    @org.junit.After fun close() { if (db.isInitialized()) store.close() }
 
-    @Test fun upgradeFromV36PreservesExistingSnapshotAndSupportsDrafts() = runBlocking {
+    @Test @Config(sdk = [26, 34, 35])
+    fun upgradeFromV36PreservesExistingSnapshotAndSupportsDrafts() = runBlocking {
         val original = Json.parseToJsonElement("""{"format":"verba-folio-sync-1","snapshot":{"vocabulary":[{"term":"reading","meaning":"阅读"}]},"web_records":{"attempts":[]}}""").jsonObject
         context.openOrCreateDatabase("folio-learning.db", Context.MODE_PRIVATE, null).use {
             it.execSQL("CREATE TABLE learning_snapshot (id INTEGER NOT NULL PRIMARY KEY, payload TEXT NOT NULL)")
             it.execSQL("INSERT INTO learning_snapshot VALUES(1,?)", arrayOf(original.toString()))
             it.version = 1
         }
-        val store = LearningStore(context)
         assertEquals(original, store.snapshot())
         val answer = mapOf("cet4-2025-12-1:cloze:26" to "C")
         store.saveExercise("sample", answer, emptySet())
@@ -33,7 +36,6 @@ class StoreTest {
     }
 
     @Test fun gradingDoesNotDuplicateAndDrillsDoNotOverwriteThePaper() = runBlocking {
-        val store = LearningStore(context)
         val key = "cet4-2025-12-1"
         val q = Question("$key:cloze:26", 26, "cloze", "", "blank", "26", "B", "解析",
             listOf(Option("A","have"), Option("B","has")))
@@ -61,7 +63,6 @@ class StoreTest {
     }
 
     @Test fun spellingProgressAndWordMistakesRoundTrip() = runBlocking {
-        val store = LearningStore(context)
         val word = Word("science", "科学")
         val book = "CET4_T"
         val source = buildJsonObject {

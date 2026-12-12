@@ -54,11 +54,18 @@ class PhoneTest {
         WorkManagerTestInitHelper.closeWorkDatabase()
     }
 
-    private fun capture(name: String) {
+    private fun capture(name: String, sheet: Boolean = false) {
         val output = File("build/reports/screens/$name.png")
         output.parentFile!!.mkdirs()
         compose.waitForIdle()
-        val bitmap = compose.runOnIdle { compose.activity.window.decorView.drawToBitmap() }
+        val bitmap = compose.runOnIdle {
+            val base = compose.activity.window.decorView.drawToBitmap()
+            if (sheet) {
+                val dialog = checkNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog().window)
+                dialog.decorView.draw(android.graphics.Canvas(base))
+            }
+            base
+        }
         output.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         Assert.assertTrue(bitmap.width > 0 && bitmap.height > 0)
     }
@@ -90,13 +97,34 @@ class PhoneTest {
         val key = "cet4-2025-12-1"
         val source = File("../.tooling/fixtures/content/papers/$key.json")
         Assume.assumeTrue(source.isFile)
-        val file = File(compose.activity.filesDir, "papers-sections-1/$key.json")
+        val file = File(model.getApplication<android.app.Application>().filesDir, "papers-sections-1/$key.json")
         file.parentFile!!.mkdirs()
         source.copyTo(file, overwrite = true)
         compose.runOnIdle { model.open(checkNotNull(model.repository.header(key)), "$key:$id:$number") }
         compose.waitUntil(15000) { model.paper.value != null || model.failedPaper.value != null }
         compose.waitForIdle()
         Assert.assertEquals(id, model.part.value)
+    }
+
+    @Test fun offlineWritingImageCanBeMagnifiedAndDismissed() {
+        val key = "1998-kaoyan-historical"
+        val image = "d53f27f88fc028ce0fb938207b8596cd92cc931d260940b5fdc222e67529bf50.jpg"
+        val base = File("../.tooling/fixtures/content")
+        Assume.assumeTrue(File(base, "papers/$key.json").isFile)
+        val cache = File(model.getApplication<android.app.Application>().filesDir, "papers-sections-1")
+        cache.mkdirs()
+        File(base, "papers/$key.json").copyTo(File(cache, "$key.json"), overwrite = true)
+        File(base, "images/$image").copyTo(File(cache, image), overwrite = true)
+        compose.runOnIdle { model.open(checkNotNull(model.repository.header(key)), "$key:writing:36") }
+        compose.waitUntil(15000) { model.paper.value != null }
+        compose.waitUntil(15000) { compose.onAllNodesWithContentDescription("真题附图").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("真题附图").performScrollTo().performClick()
+        compose.onNodeWithText("放大").performClick()
+        compose.onNodeWithText("还原").assertIsDisplayed()
+        compose.onNodeWithContentDescription("放大的真题附图").assertIsDisplayed()
+        capture("question-image", sheet = true)
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithTag("draft").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun phoneReadingDragSwipeAndRedo() {
@@ -210,13 +238,31 @@ class PhoneTest {
             openPart("listening", 1)
             compose.waitUntil(15000) { model.track.value != null }
             compose.onNodeWithText("精听").assertIsDisplayed()
+            if (audio.isFile) {
+                compose.waitUntil(15000) { model.player.state.value.ready }
+                Assert.assertEquals(1369025L.toDouble(), model.player.state.value.duration.toDouble(), 500.0)
+                compose.onNodeWithText("已离线").assertExists()
+            }
             capture("listening")
             compose.onNodeWithText("精听").performClick()
             compose.onNodeWithText("1.25×").performClick()
             Assert.assertEquals(1.25f, model.player.state.value.speed)
+            capture("precision", sheet = true)
+            if (audio.isFile) {
+                compose.runOnIdle { model.player.seek(42000) }
+                compose.waitUntil(8000) { model.player.state.value.position in 41500..42500 }
+                compose.onNodeWithText("设 A").performClick()
+                compose.onNodeWithText("+3 秒").performClick()
+                compose.waitUntil(8000) { model.player.state.value.position >= 44500 && model.player.state.value.ready }
+                compose.onNodeWithText("设 B").performClick()
+                Assert.assertTrue(model.player.state.value.b - model.player.state.value.a in 2500..3500)
+                compose.onNodeWithText("清除复读").performClick()
+                Assert.assertEquals(-1L, model.player.state.value.b)
+            }
             compose.onNodeWithText("逐句听写").performClick()
             compose.onNodeWithText("查看原句").performScrollTo().performClick()
             compose.onNodeWithText("收起原句").assertIsDisplayed()
+            capture("dictation", sheet = true)
             compose.onNodeWithText("下一句").performClick()
             compose.onNodeWithText("第 2 /", substring = true).assertExists()
         } finally {

@@ -1,6 +1,6 @@
 package io.github.dkvkvk.verbafolio.ui
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.app.DatePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -62,7 +62,7 @@ fun FolioApp(model: FolioModel) {
     val palette by model.theme.collectAsStateWithLifecycle()
     val mode by model.mode.collectAsStateWithLifecycle()
     val dark = mode == "dark" || (mode == "system" && isSystemInDarkTheme())
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     SideEffect {
         activity?.window?.let { window ->
             WindowCompat.getInsetsController(window, window.decorView).apply {

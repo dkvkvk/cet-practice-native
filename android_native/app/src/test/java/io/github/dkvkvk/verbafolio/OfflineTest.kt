@@ -1,6 +1,10 @@
 package io.github.dkvkvk.verbafolio
 
 import android.content.Context
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.ListenableWorker
+import androidx.work.workDataOf
+import kotlinx.coroutines.runBlocking
 import io.github.dkvkvk.verbafolio.data.*
 import io.github.dkvkvk.verbafolio.domain.*
 import okhttp3.mockwebserver.MockResponse
@@ -81,6 +85,39 @@ class OfflineTest {
         }
     }
 
+    @Test fun pausedDownloadCanResumeWithExactRangeAndWithoutLosingBytes() {
+        MockWebServer().use { server ->
+            server.start()
+            val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().url(server.url("/sample")).build())
+            }.build()
+            val assets = Assets(context, http)
+            val output = File(context.cacheDir, "resume.bin")
+            val bytes = ByteArray(200000) { (it % 97).toByte() }
+            val original = File(context.cacheDir, "original.bin").also { it.writeBytes(bytes) }
+            val hash = Assets.sha256(original)
+            val urls = listOf("https://example.org/audio")
+            server.enqueue(MockResponse().setBody(okio.Buffer().write(bytes)))
+            assertThrows(java.util.concurrent.CancellationException::class.java) {
+                assets.download(output, urls, bytes.size.toLong(), hash) { throw java.util.concurrent.CancellationException() }
+            }
+            assertFalse(output.exists())
+            val offset = File(output.path + ".part").length().toInt()
+            assertTrue(offset in 1 until bytes.size)
+            server.takeRequest()
+            server.enqueue(MockResponse().setResponseCode(206)
+                .addHeader("Content-Range", "bytes $offset-199999/200001").setBody("bad range"))
+            server.enqueue(MockResponse().setResponseCode(206)
+                .addHeader("Content-Range", "bytes $offset-199999/200000")
+                .setBody(okio.Buffer().write(bytes, offset, bytes.size - offset)))
+            assets.download(output, urls + "https://second.example.org/audio", bytes.size.toLong(), hash) {}
+            assertEquals("bytes=$offset-", server.takeRequest().getHeader("Range"))
+            assertEquals("bytes=$offset-", server.takeRequest().getHeader("Range"))
+            assertArrayEquals(bytes, output.readBytes())
+            assertFalse(File(output.path + ".part").exists())
+        }
+    }
+
     @Test fun realArchiveAndSinglePapersAgree() {
         val zip = File(tooling, Assets.BANK_NAME)
         assumeTrue("Supply the official fixture under android_native/.tooling", zip.isFile)
@@ -88,7 +125,13 @@ class OfflineTest {
         val assets = Assets(context)
         val repo = PaperRepository(context, assets)
         val bank = repo.bank
-        zip.inputStream().use { bank.install(it) }
+        zip.copyTo(assets.bankFile, overwrite = true)
+        assertEquals(0L, Resource(BANK, "全部真题与题图", Assets.BANK_SIZE, partial = assets.bankPartial()).remaining)
+        val worker = TestListenableWorkerBuilder<AssetWorker>(context)
+            .setInputData(workDataOf("asset" to BANK, "title" to "全部真题与题图")).build()
+        val result = runBlocking { worker.doWork() }
+        assertEquals(ListenableWorker.Result.success(), result)
+        assertFalse(assets.bankFile.exists())
         assertTrue(bank.ready)
         assertEquals(168, repo.cachedKeys().size)
         val papers = File(tooling, "fixtures/content/papers")

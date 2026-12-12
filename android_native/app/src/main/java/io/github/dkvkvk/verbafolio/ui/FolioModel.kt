@@ -112,6 +112,7 @@ class FolioModel(app: Application) : AndroidViewModel(app) {
     }
     override fun onCleared() {
         player.close()
+        store.close()
         super.onCleared()
     }
 

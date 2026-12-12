@@ -49,7 +49,7 @@ class ListeningService : MediaSessionService() {
             override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand,
                 args: Bundle): ListenableFuture<SessionResult> {
                 if (customCommand.customAction != LOOP.customAction || controller.packageName != packageName) {
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
                 }
                 val a = args.getLong("a", -1)
                 val b = args.getLong("b", -1)

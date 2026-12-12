@@ -25,7 +25,7 @@ class MediaTest {
         assumeTrue(audio.isFile)
         val assets = Assets(RuntimeEnvironment.getApplication())
         val track = assets.manifest.tracks.values.single { it.filename == audio.name }
-        val extractor = Mp4Extractor()
+        val extractor = Mp4Extractor(androidx.media3.extractor.text.DefaultSubtitleParserFactory())
         var hasAudio = false
         var mapping: SeekMap? = null
         extractor.init(object : ExtractorOutput {

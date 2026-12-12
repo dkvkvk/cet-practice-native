@@ -1,25 +1,27 @@
-# 素笺研习 · Android 原生版
+# 素笺研习 · Android 原生版 3.7.0
 
 应用 ID 为 `io.github.dkvkvk.verbafolio`。支持 Android 8.0（API 26）及以上，目标 API 35。界面由 Kotlin、Jetpack Compose、Material 3 和 Material 3 Adaptive 构建。阅读划词使用 Android 原生文本选择控件。
 
 ## 使用方式
 
-- **手机**使用底部导航。研习案台按大题切换，通过「查看原文与选项」打开可拖动的原文抽屉。
-- **平板与分屏**根据窗口尺寸使用侧栏导航。Expanded 窗口中，原文和小题分别滚动。两栏、原文抽屉、导航方式随旋转和分屏调整。
-- **安装真题库**。在案台点「下载真题」，应用校验并解压 v1.5.0 的题库与题图。也可通过系统文件选择器打开同一 Release 的 `cet-question-bank-v1.5.0.zip`。题库安装完毕后可离线做题。
-- **听力与词书**。听力按套在线播放，支持倍速、A-B、锁屏媒体控制和校验后的单套缓存。核心词表随包提供。12 本精选词书按需加载后留在本机，发音可使用在线音频或设备上已安装的英文语音。
-- **学习记录**。可按卷继续练习，选词填空会标出已选词和题号。原文长按后可查找本机词义、使用三色标注和添加批注。写译草稿及检查项逐次保存。
-- **备份和同步**。通过系统文件选择器读写明文或加密 JSON。GitHub Gist 可填现有私密 Gist 编号，也可自动寻找同名档案。WebDAV 目录会使用 `verba-folio-sync.json`，也可填完整 JSON 地址。两种云端同步均需填写与其他设备相同的口令。账户凭证和口令在本次设置页面内使用，Gist 编号可记在本机。
+- **第一次打开**就能浏览四级、六级、考研的 168 套试卷。选择年份和试卷后，仅获取这一套及其题图。打开过且题图已齐的试卷可以从「已离线」筛选中找到。目录、核心词表和听力清单内置，无需登录。
+- **手机阅读**时原文始终在上方。上下拖动答题卡把手改变比例，点把手可收起或展开，左右滑动切换小题。点原文中的空格可定位到对应题号。选过的词会标上题号，回到原题再点一次可取消。点题图可全屏双指缩放。
+- **平板与分屏**按窗口宽度切换底栏和导航侧栏。宽屏阅读采用原文和答题卡分别滚动的双栏。大题进度、选项和写译草稿保存在本机。用「判分」提交当前大题，或用「交卷」查看整卷报告。
+- **离线管理**可从首页、真题文库或「我的」进入。整库含 168 套真题和 46 张题图，下载约 28.4 MiB，安装时请预留 180 MiB。支持断点续传、缓存文件继续安装和系统文件选择器导入 `cet-question-bank-v1.5.0.zip`。清理素材会保留学习记录和笔记。
+- **听力**按套播放。95 套含听力的试卷共用 76 条录音，全部约 839 MiB。录音可在播放条单独缓存，或在离线管理按年份多选下载。精听面板提供无变调倍速、前后 3 秒、A–B 复读、按题组跳转、听写核对和漏词收录。官方时间点对应题组，逐句听写请自行圈定复读片段。系统锁屏控制由 Media3 提供。
+- **背词**支持按 20 词一章续学。点「换词书」可按需加载 12 本词书，也可在离线管理多选。卡片翻面后左滑标记还不熟，右滑标记记得。支持释义、拼写、听写、到期复习和错词重练。首次听发音会获取并缓存语音，断网时可用已安装的系统英语语音包。
+- **复习**按考试和题型筛选错题、收藏与摘抄。重做会隐藏上次答案，答对后移入已掌握，再次答错会回到待复习。长按原文可查本地词义、用三色高亮、添加批注或将原句收入个人词本。词本支持搜索、修改释义和标签、返回原题。
+- **备份和同步**通过系统文件选择器读写明文或加密 JSON。未交卷的客观题选项与当前页只存本机，提交后生成跨端作答记录。GitHub Gist 可填现有私密 Gist 编号，也可自动寻找同名档案。WebDAV 目录会使用 `verba-folio-sync.json`，也可填完整 JSON 地址。两种云端同步均需填写与其他设备相同的口令。账户凭证和口令在本次设置页面内使用，Gist 编号可记在本机。
 
 ## 工程结构
 
 | 层 | 职责 |
 | --- | --- |
-| `data/` | 题库 ZIP 导入与 SQLite 只读查询、Room 学习快照事务、HTTP 与缓存、加密信封、Gist/WebDAV、Media3 服务 |
-| `domain/` | 题型分组与评分、SRS 到期时间、学习记录与设备计数合并 |
+| `data/` | 单卷 JSON 和 SQLite 查询、Room 快照与练习草稿、WorkManager 下载队列、加密同步、Media3 播放与缓存 |
+| `domain/` | 题型分组与评分、听写与拼写对齐、SRS 调度、错题与学习记录合并 |
 | `ui/` | 页面状态与 ViewModel、窗口自适应导航、练习界面和主题 |
 
-Gradle 从项目内已有的 `words.tsv`、`dicts-catalog.json` 和 `listening-manifest.json` 收集资源。题目沿用原有 UID，阅读标注沿用整卷 UTF-16 偏移。跨端档案沿用 `verba-folio-sync-1` 和 `verba-folio-encrypted-1`。`CloudProvider` 是其他同步通道的接入点。
+Gradle 只收集核心词表、轻量真题目录、词书与听力清单、题组时间点。应用直接解析 JSON 和 SQLite，界面没有 WebView 或网页运行时。题目沿用原有 UID，阅读标注沿用整卷 UTF-16 偏移。跨端档案沿用 `verba-folio-sync-1` 和 `verba-folio-encrypted-1`。`CloudProvider` 是其他同步通道的接入点。
 
 ## 本地构建
 
@@ -33,11 +35,24 @@ cd android_native
 
 Windows PowerShell 使用 `.\gradlew.bat testDebugUnitTest assembleRelease assembleDebug`。无生产密钥时，可安装的包为 `app/build/outputs/apk/debug/app-debug.apk`。
 
-JVM 测试覆盖现有 Web Crypto 实现生成的中文与 emoji 向量、加密参数校验、SRS、分组判分、LWW、听力清单和候选源校验。Android 真机上的媒体后台行为、折叠屏和在线云账户需要设备验收。
+正式构建启用 R8 和资源压缩，面向 arm64-v8a。Debug 构建保留模拟器所需架构。
+
+### 完整素材回归
+
+使用支持 SQLite 反序列化的 Python 3.11 或更高版本，在 `android_native` 目录执行以下命令。
+
+```bash
+python3 prepare-fixtures.py
+./gradlew testDebugUnitTest lintDebug --rerun-tasks
+```
+
+脚本校验 v1.5.0 题库包和一套真实录音，生成 168 个单卷 JSON、46 张题图并准备 12 本词书。素材放在忽略的 `.tooling/` 中，不随应用打包。素材齐备后可用 `python3 prepare-fixtures.py --offline` 离线重建。缺少真实样本时只跳过相应测试。
+
+回归覆盖 Android 8、14、15 上的 Room 迁移、跨端加密向量、SRS、LWW、作答与重做、图片重试、断点续传、Media3 读取与定位。Robolectric 在原生图形模式运行 Compose 交互测试，截图保存到 `app/build/reports/screens/`。系统锁屏、耳机、真实扬声器输出及在线云账户仍需设备验收。
 
 ## GitHub Actions 出包
 
-`.github/workflows/android-native.yml` 在 Ubuntu 上先运行 JVM 单测，再构建 APK 并校验签名。下载 `VerbaFolio-Android` artifact 可获得 APK 和 `SHA256SUMS.txt`。
+`.github/workflows/android-native.yml` 在 Ubuntu 上先运行 JVM 单测，再构建 APK 并校验签名。手动触发时默认执行完整素材检查，可取消 `verify_content` 以跳过外部素材准备。下载 `VerbaFolio-Android` artifact 可获得 APK 和 `SHA256SUMS.txt`，另一个 `VerbaFolio-Android-Checks` artifact 提供测试报告与截图。
 
 | 仓库 Secret | 内容 |
 | --- | --- |

@@ -118,6 +118,7 @@ class ListeningSession(private val context: Context, private val scope: Coroutin
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (number != attempt || player.currentMediaItem?.mediaId != paper.key) return
                 when (playbackState) {
+                    Player.STATE_IDLE -> Unit
                     Player.STATE_READY -> {
                         guard?.cancel()
                         current = current.copy(ready = true, pending = false, playing = player.isPlaying,

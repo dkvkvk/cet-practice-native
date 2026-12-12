@@ -29,8 +29,10 @@ data class Transfer(val state: WorkInfo.State, val percent: Int, val message: St
     val active get() = !state.isFinished
 }
 
-data class Resource(val id: String, val title: String, val bytes: Long, val installed: Long = 0) {
+data class Resource(val id: String, val title: String, val bytes: Long, val installed: Long = 0, val partial: Long = 0) {
     val ready get() = installed > 0
+    val remaining get() = if (ready) 0L else (bytes - partial).coerceAtLeast(0)
+    val occupied get() = installed + partial
 }
 
 class OfflineQueue(context: Context) {
@@ -44,7 +46,12 @@ class OfflineQueue(context: Context) {
                 WorkInfo.State.CANCELLED -> "已暂停"
                 WorkInfo.State.FAILED -> info.outputData.getString(MESSAGE) ?: "下载失败，请重试"
                 WorkInfo.State.RUNNING -> info.progress.getString(MESSAGE) ?: "准备中"
-                else -> if (info.runAttemptCount > 0) "等待重试" else "等待网络或排队中"
+                else -> when {
+                    info.runAttemptCount > 0 -> "等待重试"
+                    "wifi" in info.tags -> "排队中，需非计费网络"
+                    "local" in info.tags -> "等待安装"
+                    else -> "排队中，需网络"
+                }
             }
             id to Transfer(state, info.progress.getInt(PERCENT, -1), text)
         }
@@ -52,7 +59,7 @@ class OfflineQueue(context: Context) {
 
     fun enqueue(resource: Resource, wifi: Boolean, uri: Uri? = null) {
         val network = when {
-            uri != null -> NetworkType.NOT_REQUIRED
+            uri != null || resource.remaining == 0L -> NetworkType.NOT_REQUIRED
             wifi -> NetworkType.UNMETERED
             else -> NetworkType.CONNECTED
         }
@@ -60,6 +67,11 @@ class OfflineQueue(context: Context) {
             .setInputData(workDataOf(KEY to resource.id, LABEL to resource.title, "uri" to uri?.toString()))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
             .addTag(GROUP).addTag("id:" + resource.id).addTag("time:" + System.currentTimeMillis())
+            .addTag(when (network) {
+                NetworkType.UNMETERED -> "wifi"
+                NetworkType.NOT_REQUIRED -> "local"
+                else -> "network"
+            })
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .build()
         manager.enqueueUniqueWork("offline-" + resource.id, ExistingWorkPolicy.KEEP, request)
@@ -94,7 +106,9 @@ class AssetWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             .setSmallIcon(if (complete) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_sys_download)
             .setOnlyAlertOnce(true).setOngoing(!complete).setAutoCancel(complete)
         if (!complete) notification.setProgress(100, percent.coerceAtLeast(0), percent < 0)
-        notifications.notify(notificationId, notification.build())
+        // Keep only one completed download notice in the shade, even for a full batch.
+        if (complete) notifications.cancel(notificationId)
+        notifications.notify(if (complete) FINISHED_NOTICE else notificationId, notification.build())
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -109,13 +123,17 @@ class AssetWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     key == BANK -> {
                         val bank = PaperBank(applicationContext)
                         if (!bank.ready) {
-                            val required = BankArchive.MIN_SPACE + if (local == null) Assets.BANK_SIZE else 0
-                            check(applicationContext.filesDir.usableSpace >= required) { "空间不足，请至少预留 180 MiB。" }
+                            val remaining = if (local == null) Assets.BANK_SIZE - assets.bankPartial() else 0L
+                            val required = BankArchive.MIN_SPACE + remaining
+                            check(applicationContext.filesDir.usableSpace >= required) {
+                                "空间不足，请至少预留 ${(required + 1_048_575) / 1_048_576} MiB。"
+                            }
                             val input = if (local == null) assets.bankArchive(progress).inputStream()
                                 else applicationContext.contentResolver.openInputStream(local) ?: error("请重新选择题库文件。")
                             bank.install(input) { update(it) }
                         }
                         assets.bankFile.delete()
+                        java.io.File(assets.bankFile.path + ".part").delete()
                     }
                     key.startsWith("book:") -> assets.dictionary(assets.books.first { it.id == key.substringAfter(':') }, progress)
                     else -> {
@@ -149,8 +167,14 @@ class AssetWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             }
         } finally {
             if (isStopped) notifications.cancel(notificationId)
+            if (local != null) runCatching {
+                applicationContext.contentResolver.releasePersistableUriPermission(local, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
     }
 
-    companion object { private val slots = Semaphore(2) }
+    companion object {
+        private val slots = Semaphore(2)
+        private const val FINISHED_NOTICE = 734120
+    }
 }

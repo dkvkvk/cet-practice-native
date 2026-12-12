@@ -36,13 +36,14 @@ interface SnapshotDao {
 @Database(entities = [SnapshotRow::class, ExerciseRow::class], version = 2, exportSchema = false)
 abstract class LearningDatabase : RoomDatabase() { abstract fun snapshots(): SnapshotDao }
 
-class LearningStore(context: Context) {
+class LearningStore(context: Context) : java.io.Closeable {
     private val database = Room.databaseBuilder(context, LearningDatabase::class.java, "folio-learning.db")
         .addMigrations(object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS exercise (paper TEXT NOT NULL PRIMARY KEY, answers TEXT NOT NULL, submitted TEXT NOT NULL)")
             }
         }).build()
+    override fun close() = database.close()
     private val dao = database.snapshots()
     val prefs = context.getSharedPreferences("folio", Context.MODE_PRIVATE)
     private val device = prefs.getString("replica", null) ?: ("a-" + UUID.randomUUID().toString().replace("-", "").take(22))

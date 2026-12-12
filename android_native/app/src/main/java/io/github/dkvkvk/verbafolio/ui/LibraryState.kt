@@ -36,17 +36,20 @@ class LibraryState(
             val snapshot = withContext(Dispatchers.IO) {
                 val bank = papers.bank
                 val entries = buildList {
-                    add(Resource(BANK, "全部真题与题图", Assets.BANK_SIZE, if (bank.ready) bank.size() else 0))
+                    add(Resource(BANK, "全部真题与题图", Assets.BANK_SIZE, if (bank.ready) bank.size() else 0, assets.bankPartial()))
                     assets.books.forEach {
                         add(Resource("book:" + it.id, it.name, it.bytes, assets.dictionaryFile(it).length()))
                     }
                     val tracks = assets.manifest.tracks
                     val titles = papers.catalog.filter { it.audio != null }.groupBy { tracks[it.audio]?.filename }
-                    tracks.values.distinctBy { it.filename }.sortedByDescending { it.filename.substringAfter('-') }.forEach {
+                    tracks.values.distinctBy { it.filename }.sortedWith(compareByDescending<Track> {
+                        it.filename.substring(5, 12)
+                    }.thenBy { it.filename }).forEach {
                         val related = titles[it.filename].orEmpty()
                         val name = related.firstOrNull()?.title ?: "听力录音"
                         val label = if (related.size > 1) name + " 等 " + related.size + " 套共用" else name
-                        add(Resource(it.filename, label, it.bytes, assets.cachedAudio(it)?.length() ?: 0))
+                        val partial = File(assets.audioFile(it).path + ".part").length().coerceAtMost(it.bytes)
+                        add(Resource(it.filename, label, it.bytes, assets.cachedAudio(it)?.length() ?: 0, partial))
                     }
                 }
                 val available = papers.cachedKeys()
@@ -61,7 +64,8 @@ class LibraryState(
     }
 
     fun download(items: List<Resource>, wifi: Boolean = false) {
-        items.filterNot(Resource::ready).forEach { queue.enqueue(it, wifi) }
+        items.filterNot(Resource::ready).filterNot { transfers.value[it.id]?.active == true }
+            .distinctBy(Resource::id).forEach { queue.enqueue(it, wifi) }
     }
 
     fun import(uri: Uri) {

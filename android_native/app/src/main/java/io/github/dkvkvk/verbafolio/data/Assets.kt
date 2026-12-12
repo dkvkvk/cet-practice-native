@@ -133,6 +133,7 @@ class Assets(
         return file
     }
     val bankFile get() = File(cache, BANK_NAME)
+    fun bankPartial() = maxOf(bankFile.length(), File(bankFile.path + ".part").length()).coerceAtMost(BANK_SIZE)
     fun dictionaryFile(book: Book) = File(cache, "dict-" + book.id + ".json")
     fun voices() = cache.listFiles().orEmpty().filter { it.name.startsWith("word-") && it.extension == "mp3" }
 
@@ -221,7 +222,7 @@ class Assets(
                 val request = Request.Builder().url(url).header("Accept-Encoding", "identity")
                 if (offset > 0) request.header("Range", "bytes=$offset-")
                 http.newCall(request.build()).execute().use { response ->
-                    val append = response.code == 206 && response.header("Content-Range")?.startsWith("bytes $offset-") == true
+                    val append = response.code == 206 && response.header("Content-Range") == "bytes $offset-${size - 1}/$size"
                     check(response.code == 200 || append) { "下载响应无效。" }
                     check(response.header("Content-Type")?.contains("text/html") != true)
                     val already = if (append) offset else 0L
@@ -236,7 +237,7 @@ class Assets(
                 if (part.length() == size) {
                     if (sha256(part) == hash) { move(part, file); return file }
                     part.delete()
-                }
+                } else failure = java.io.IOException("文件传输中断。")
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
