@@ -21,9 +21,9 @@ android {
         minSdk = 26
         targetSdk = 35
         // Keep repeated CI builds of the same version installable in order.
-        versionCode = 30701 + providers.environmentVariable("VERBA_ANDROID_BUILD_NUMBER")
+        versionCode = 30800 + providers.environmentVariable("VERBA_ANDROID_BUILD_NUMBER")
             .map { it.toInt() }.getOrElse(0)
-        versionName = "3.7.1"
+        versionName = "3.8.0"
     }
     buildTypes.getByName("release") {
         ndk.abiFilters += "arm64-v8a"

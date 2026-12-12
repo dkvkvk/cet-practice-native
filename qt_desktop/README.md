@@ -51,7 +51,7 @@
 ## v3.6.0 品牌图标统一与三端互通
 
 - 全端统一换用全新品牌图标（Windows 桌面程序、安装向导与系统托盘同步更新）。
-- 云端端到端加密同步与本地加密备份全面兼容 **网页版（Web PWA）** 与 **Android 原生版（`android-v3.7.1`）**，跨端共享 `verba-folio-sync-1` / `verba-folio-encrypted-1` 档案格式。
+- 云端端到端加密同步与本地加密备份全面兼容 **网页版（Web PWA）** 与 **Android 原生版（`v3.8.0`）**，跨端共享 `verba-folio-sync-1` / `verba-folio-encrypted-1` 档案格式。
 - 更多全端对比与部署说明见 [项目总览](../README.md) 与 [Android 原生版说明](../android_native/README.md)。
 
 ## v3.5.0 加密备份与记忆负荷预测

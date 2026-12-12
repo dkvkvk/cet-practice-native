@@ -858,7 +858,7 @@ test("Completion markers preserve legacy data and survive a newer edit and repla
   const attempt = { uid: "q", chosen: "A", submitted_at: 7, is_correct: 1, round_finished: true };
   const payload = sync.buildPayload(snapshot, { compositions: [old], attempts: [attempt] });
   const newer = sync.buildPayload(snapshot, { compositions: [next] });
-  assert.equal(payload.version, "3.6.0");
+  assert.equal(payload.version, "3.8.0");
   const result = sync.mergeState(snapshot, payload.web_records, sync.parseBackup(JSON.stringify(newer)));
   assert.deepEqual(result.web_records.compositions, [{ ...next, completed_at: 8 }]);
   assert.deepEqual(result.web_records.attempts, [attempt]);
