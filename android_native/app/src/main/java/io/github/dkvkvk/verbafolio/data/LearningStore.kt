@@ -38,6 +38,11 @@ abstract class LearningDatabase : RoomDatabase() { abstract fun snapshots(): Sna
 
 class LearningStore(context: Context) : java.io.Closeable {
     private val database = Room.databaseBuilder(context, LearningDatabase::class.java, "folio-learning.db")
+        .addCallback(object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                db.query("PRAGMA busy_timeout = 5000").close()
+            }
+        })
         .addMigrations(object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS exercise (paper TEXT NOT NULL PRIMARY KEY, answers TEXT NOT NULL, submitted TEXT NOT NULL)")
